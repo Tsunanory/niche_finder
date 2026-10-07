@@ -27,6 +27,7 @@ MAX_AGE_DAYS = 90
 MIN_DURATION = 3600
 MAX_DURATION = 14400
 SEARCH_WINDOW_HOURS = 24
+NEW_WINDOW_HOURS = 24  # a report row is NEW while it was first seen less than this long ago
 MAX_SEARCH_PAGES = 5
 MAX_PLAYLIST_PAGES = 200
 RETENTION_DAYS = 30
@@ -240,15 +241,17 @@ def run(keywords: list[str], db_path: Path, report_path: Path, now: datetime) ->
         rows = con.execute("SELECT * FROM anomalies WHERE first_video_at > ?", (stamp(cutoff),)).fetchall()
     new_ids = {a["channel_id"] for a in anomalies} - known
 
+    new_since = stamp(now - timedelta(hours=NEW_WINDOW_HOURS))  # later runs of the day keep the main run's badges
     report = []
     for r in rows:
         age = max(1, (now - datetime.fromisoformat(r["first_video_at"])).days)
-        report.append(dict(r, age=age, per_day=None if r["hidden"] else r["subs"] / age))
+        report.append(dict(r, age=age, per_day=None if r["hidden"] else r["subs"] / age,
+                           is_new=r["first_seen"] > new_since))
     report.sort(key=lambda r: (r["per_day"] is None, -(r["per_day"] or 0)))  # hidden last
 
     trs = []
     for r in report:
-        new = r["channel_id"] in new_ids
+        new = r["is_new"]
         hours, minutes = divmod(r["found_video_duration"] // 60, 60)
         cell = {k: html.escape(str(v)) for k, v in r.items()}  # every stored value is escaped; the rest is ours
         cell.update(cls=' class="new"' if new else "", badge=' <span class="badge">NEW</span>' if new else "",
@@ -257,10 +260,11 @@ def run(keywords: list[str], db_path: Path, report_path: Path, now: datetime) ->
                     first_video_at=r["first_video_at"][:10], first_seen=r["first_seen"][:10],
                     duration=f"{hours}:{minutes:02d}")
         trs.append(ROW.format_map(cell))
+    new_count = sum(r["is_new"] for r in report)  # the rows that carry the badge
     report_path.write_text(
         f'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>YouTube anomalies</title>'
         f"<style>{CSS}</style></head><body>"
-        f"<h1>{len(report)} anomalies, {len(new_ids)} new — generated {now:%Y-%m-%d %H:%M} UTC</h1>"
+        f"<h1>{len(report)} anomalies, {new_count} new — generated {now:%Y-%m-%d %H:%M} UTC</h1>"
         f"<table>{THEAD}\n" + "\n".join(trs) + "</table></body></html>\n", encoding="utf-8")
 
     return {"videos": len(video_ids), "long": len(long), "big": len(big), "anomalies": len(anomalies),

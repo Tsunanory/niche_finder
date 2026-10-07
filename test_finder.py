@@ -383,6 +383,40 @@ class RunTest(unittest.TestCase):
         self.assertEqual(stats["reported"], 0)
         self.assertEqual([ep for ep, _ in self.fake.calls[before:]], ["search"])  # no empty enrichment calls
 
+    def test_new_badge_means_first_seen_in_the_last_24_hours(self):
+        self.run_finder(["a"], NOW)  # C_new and C_hidden are first seen here
+        stats = self.run_finder(["a"], NOW + timedelta(hours=2))  # a later run of the day finds nothing new ...
+        html = self.report.read_text(encoding="utf-8")
+        self.assertEqual(stats["new"], 0)  # the per-run figure keeps its meaning
+        self.assertIn("2 anomalies, 2 new", html)  # ... yet the report keeps the badges of the main run
+        self.assertEqual(html.count('<span class="badge">NEW</span>'), 2)
+        self.run_finder(["a"], NOW + timedelta(hours=25))
+        html = self.report.read_text(encoding="utf-8")
+        self.assertIn("2 anomalies, 0 new", html)
+        self.assertNotIn("NEW", html)
+        self.assertNotIn('class="new"', html)
+
+    def test_new_window_ends_exactly_24_hours_after_first_seen(self):
+        self.run_finder(["a"], NOW)
+        self.run_finder(["a"], NOW + timedelta(hours=24) - timedelta(seconds=1))
+        self.assertIn("2 anomalies, 2 new", self.report.read_text(encoding="utf-8"))
+        self.run_finder(["a"], NOW + timedelta(hours=24))
+        self.assertIn("2 anomalies, 0 new", self.report.read_text(encoding="utf-8"))
+
+    def test_header_counts_the_badged_rows_not_this_runs_inserts(self):
+        self.run_finder(["a"], NOW)
+        self.fake.search[("a", "n2")] = search_page(["v_new", "v_fresh"])  # a channel that only appears later
+        self.fake.videos["v_fresh"] = video("v_fresh", "C_fresh", "PT2H")
+        self.fake.channels["C_fresh"] = channel("C_fresh", 4000, "UU_fresh", title="Fresh Channel")
+        self.fake.playlists[("UU_fresh", None)] = page(["2026-10-05T00:00:00Z"])
+        stats = self.run_finder(["a"], NOW + timedelta(hours=25))
+        html = self.report.read_text(encoding="utf-8")
+        self.assertEqual(stats["new"], 1)
+        self.assertIn("3 anomalies, 1 new", html)
+        badged = [line for line in html.split("\n") if 'class="new"' in line]
+        self.assertEqual(len(badged), 1)
+        self.assertIn("Fresh Channel", badged[0])
+
     def searches(self):
         return [p["q"] for ep, p in self.fake.calls if ep == "search"]
 
