@@ -383,25 +383,34 @@ class RunTest(unittest.TestCase):
         self.assertEqual(stats["reported"], 0)
         self.assertEqual([ep for ep, _ in self.fake.calls[before:]], ["search"])  # no empty enrichment calls
 
-    def test_new_badge_means_first_seen_in_the_last_24_hours(self):
+    def test_new_badge_means_first_seen_in_the_last_20_hours(self):
         self.run_finder(["a"], NOW)  # C_new and C_hidden are first seen here
         stats = self.run_finder(["a"], NOW + timedelta(hours=2))  # a later run of the day finds nothing new ...
         html = self.report.read_text(encoding="utf-8")
         self.assertEqual(stats["new"], 0)  # the per-run figure keeps its meaning
         self.assertIn("2 anomalies, 2 new", html)  # ... yet the report keeps the badges of the main run
         self.assertEqual(html.count('<span class="badge">NEW</span>'), 2)
-        self.run_finder(["a"], NOW + timedelta(hours=25))
+        self.run_finder(["a"], NOW + timedelta(hours=21))
         html = self.report.read_text(encoding="utf-8")
         self.assertIn("2 anomalies, 0 new", html)
         self.assertNotIn("NEW", html)
         self.assertNotIn('class="new"', html)
 
-    def test_new_window_ends_exactly_24_hours_after_first_seen(self):
+    def test_new_window_ends_exactly_20_hours_after_first_seen(self):
         self.run_finder(["a"], NOW)
-        self.run_finder(["a"], NOW + timedelta(hours=24) - timedelta(seconds=1))
+        self.run_finder(["a"], NOW + timedelta(hours=20) - timedelta(seconds=1))
         self.assertIn("2 anomalies, 2 new", self.report.read_text(encoding="utf-8"))
-        self.run_finder(["a"], NOW + timedelta(hours=24))
+        self.run_finder(["a"], NOW + timedelta(hours=20))
         self.assertIn("2 anomalies, 0 new", self.report.read_text(encoding="utf-8"))
+
+    def test_a_days_tries_keep_its_badges_and_the_next_day_drops_them(self):
+        self.run_finder(["a"], NOW)  # the 12:00 main run
+        for hours in (2, 4, 6, 8):  # the 14:00 to 20:00 tries of the same day
+            self.run_finder(["a"], NOW + timedelta(hours=hours))
+            self.assertIn("2 anomalies, 2 new", self.report.read_text(encoding="utf-8"))
+        for jitter in (-300, 0, 300):  # the next day's main run, a few minutes either side of 24 h later
+            self.run_finder(["a"], NOW + timedelta(hours=24, seconds=jitter))
+            self.assertIn("2 anomalies, 0 new", self.report.read_text(encoding="utf-8"))
 
     def test_header_counts_the_badged_rows_not_this_runs_inserts(self):
         self.run_finder(["a"], NOW)
@@ -409,7 +418,7 @@ class RunTest(unittest.TestCase):
         self.fake.videos["v_fresh"] = video("v_fresh", "C_fresh", "PT2H")
         self.fake.channels["C_fresh"] = channel("C_fresh", 4000, "UU_fresh", title="Fresh Channel")
         self.fake.playlists[("UU_fresh", None)] = page(["2026-10-05T00:00:00Z"])
-        stats = self.run_finder(["a"], NOW + timedelta(hours=25))
+        stats = self.run_finder(["a"], NOW + timedelta(hours=21))
         html = self.report.read_text(encoding="utf-8")
         self.assertEqual(stats["new"], 1)
         self.assertIn("3 anomalies, 1 new", html)
