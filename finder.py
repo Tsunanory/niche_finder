@@ -84,7 +84,7 @@ def stamp(dt: datetime) -> str:
 
 
 def api(endpoint: str, **params) -> dict:
-    # ponytail: no retries or backoff, a failed run is simply started again
+    # ponytail: no retries; re-running the same day spends search quota again
     url = "https://www.googleapis.com/youtube/v3/%s?%s" % (endpoint, urllib.parse.urlencode(params))
     request = urllib.request.Request(url, headers={"X-Goog-Api-Key": API_KEY})
     with urllib.request.urlopen(request, timeout=30) as response:
@@ -172,14 +172,16 @@ def run(keywords: list[str], db_path: Path, report_path: Path, now: datetime) ->
     video_ids = {}  # a dict is an ordered set
     quota_hit = False
     try:
-        for keyword in keywords:
-            for video_id in search_video_ids(keyword, published_after):  # one by one, so a quota error keeps the rest
+        for index, keyword in enumerate(keywords, 1):
+            for video_id in search_video_ids(keyword, published_after):  # one by one, so a failure keeps the rest
                 video_ids[video_id] = None
-    except urllib.error.HTTPError as err:
-        if err.code != 403 or "quota" not in error_reason(err).lower():
-            raise
-        quota_hit = True
-        log.warning("search quota exhausted after %d videos, finishing with what was collected", len(video_ids))
+    except OSError as err:  # HTTPError, timeouts, dropped connections
+        if not video_ids:
+            raise  # nothing collected: bad key or config, or no quota left, stay loud
+        reason = error_reason(err) if isinstance(err, urllib.error.HTTPError) else type(err).__name__
+        quota_hit = "quota" in reason.lower()
+        log.warning("search stopped at keyword %d of %d (%s), finishing with %d videos",
+                    index, len(keywords), reason, len(video_ids))
 
     long = long_videos(list(video_ids))
     big = big_channels(list(long))

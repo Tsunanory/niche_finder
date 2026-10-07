@@ -107,6 +107,21 @@ class ParseDurationTest(unittest.TestCase):
             self.assertEqual(finder.parse_duration(text), seconds, text)
 
 
+class ApiTest(unittest.TestCase):
+    def test_key_is_sent_only_in_the_header(self):
+        sent = []
+
+        def fake_urlopen(request, timeout=None):
+            sent.append(request)
+            return io.BytesIO(b"{}")
+
+        with mock.patch.object(finder.urllib.request, "urlopen", fake_urlopen), \
+                mock.patch.object(finder, "API_KEY", "SECRETKEY"):
+            self.assertEqual(finder.api("videos", id="x"), {})
+        self.assertEqual(sent[0].get_header("X-goog-api-key"), "SECRETKEY")  # urllib capitalizes header names
+        self.assertNotIn("SECRETKEY", sent[0].full_url)
+
+
 class OldestUploadTest(unittest.TestCase):
     cutoff = NOW - timedelta(days=90)
 
@@ -243,6 +258,55 @@ class RunTest(unittest.TestCase):
         self.assertEqual(self.rows(), {})
         self.assertEqual(stats["reported"], 0)
         self.assertEqual([ep for ep, _ in self.fake.calls[before:]], ["search"])  # no empty enrichment calls
+
+    def searches(self):
+        return [p["q"] for ep, p in self.fake.calls if ep == "search"]
+
+    def run_with_search_error_on_b(self, error):
+        """Keywords a, b, c where searching b raises `error`. Returns (stats, log text)."""
+
+        def flaky(endpoint, **params):
+            if endpoint == "search" and params["q"] == "b":
+                raise error
+            return self.fake(endpoint, **params)
+
+        with mock.patch.object(finder, "api", flaky), self.assertLogs("finder", level="WARNING") as logs:
+            stats = finder.run(["a", "b", "c"], self.db, self.report, NOW)
+        return stats, " ".join(logs.output)
+
+    def test_search_pages_are_capped_at_five(self):
+        endless = search_page(["v_new"], "t")
+        self.fake.search = {("a", None): endless, ("a", "t"): endless}
+        self.run_finder(["a"], NOW)
+        self.assertEqual(len(self.searches()), 5)
+
+    def test_search_stops_at_an_error_on_a_middle_keyword(self):
+        self.fake.search[("c", None)] = search_page(["v_c"])
+        with self.assertLogs("finder", level="WARNING"):
+            stats = self.run_finder(["a", "b", "c"], NOW)
+        self.assertNotIn("c", self.searches())
+        self.assertTrue(stats["quota_hit"])
+        self.assertEqual(set(self.rows()), {"C_new", "C_hidden"})  # what "a" found is still stored
+
+    def test_error_before_anything_was_collected_raises(self):
+        with self.assertRaises(urllib.error.HTTPError):
+            self.run_finder(["b", "a"], NOW)
+
+    def test_rate_limit_mid_run_keeps_collected_results(self):
+        stats, text = self.run_with_search_error_on_b(http_error(429, "rateLimitExceeded"))
+        self.assertIn("2 of 3", text)
+        self.assertIn("rateLimitExceeded", text)
+        self.assertTrue(text.isascii())
+        self.assertFalse(stats["quota_hit"])
+        self.assertEqual(self.searches(), ["a", "a"])  # b raised, c never searched
+        self.assertEqual(set(self.rows()), {"C_new", "C_hidden"})
+
+    def test_network_error_mid_run_keeps_collected_results(self):
+        stats, text = self.run_with_search_error_on_b(TimeoutError("timed out"))
+        self.assertIn("2 of 3", text)
+        self.assertIn("TimeoutError", text)
+        self.assertFalse(stats["quota_hit"])
+        self.assertEqual(set(self.rows()), {"C_new", "C_hidden"})
 
 
 if __name__ == "__main__":
