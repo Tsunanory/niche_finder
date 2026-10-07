@@ -115,15 +115,21 @@ def search_video_ids(keyword: str, published_after: str) -> Iterator[str]:
 
 
 def long_videos(video_ids: list[str]) -> dict[str, dict]:
-    found = {}
+    found, no_duration = {}, []
     for i in range(0, len(video_ids), 50):
         response = api("videos", part="contentDetails,snippet", id=",".join(video_ids[i:i + 50]))
         for v in response.get("items", []):
             snippet = v["snippet"]
-            duration = parse_duration(v["contentDetails"]["duration"])
-            if MIN_DURATION <= duration <= MAX_DURATION and snippet["liveBroadcastContent"] == "none":
+            raw = v.get("contentDetails", {}).get("duration")
+            if raw is None:  # real items sometimes have none: skip them, and log which, to learn what they are
+                no_duration.append(v["id"])
+                continue
+            duration = parse_duration(raw)
+            if MIN_DURATION <= duration <= MAX_DURATION and snippet.get("liveBroadcastContent", "none") == "none":
                 found.setdefault(snippet["channelId"],
                                  {"video_id": v["id"], "title": snippet["title"], "duration": duration})
+    if no_duration:
+        log.info("%d videos without a duration, first 10: %s", len(no_duration), ",".join(no_duration[:10]))
     return found
 
 
@@ -137,7 +143,7 @@ def big_channels(channel_ids: list[str]) -> list[dict]:
             subs = None if hidden else int(stats.get("subscriberCount", 0))
             if hidden or subs >= MIN_SUBS:
                 big.append({"channel_id": ch["id"], "title": ch["snippet"]["title"], "subs": subs, "hidden": hidden,
-                            "video_count": int(stats["videoCount"]),
+                            "video_count": int(stats.get("videoCount", 0)),
                             "uploads": ch["contentDetails"]["relatedPlaylists"]["uploads"]})
     return big
 
@@ -182,7 +188,8 @@ def run(keywords: list[str], db_path: Path, report_path: Path, now: datetime) ->
         if not video_ids:
             raise  # nothing collected: bad key or config, or no quota left, stay loud
         reason = error_reason(err)
-        quota_hit = "quota" in reason.lower()
+        # an exhausted search bucket answers 429 rateLimitExceeded (probed), not 403 quotaExceeded
+        quota_hit = "quota" in reason.lower() or (isinstance(err, urllib.error.HTTPError) and err.code == 429)
         log.warning("search stopped at keyword %d of %d (%s), finishing with %d videos",
                     index, len(keywords), reason, len(video_ids))
 

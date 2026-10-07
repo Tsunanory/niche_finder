@@ -135,6 +135,53 @@ class ErrorReasonTest(unittest.TestCase):
             self.assertEqual(finder.error_reason(err), reason)
 
 
+class EnrichmentTest(unittest.TestCase):
+    """Optional API fields can be missing in real responses; one odd item must not crash the day's run."""
+
+    def long_videos(self, items):
+        with mock.patch.object(finder, "api", FakeAPI(videos={i["id"]: i for i in items})):
+            return finder.long_videos([i["id"] for i in items])
+
+    def test_videos_without_duration_are_skipped_and_logged(self):
+        no_duration = video("v_nodur", "C_nodur", "PT2H")
+        del no_duration["contentDetails"]["duration"]
+        no_details = video("v_nodetails", "C_nodetails", "PT2H")
+        del no_details["contentDetails"]
+        with self.assertLogs("finder", level="INFO") as logs:
+            found = self.long_videos([video("v_ok", "C_ok", "PT2H"), no_duration, no_details])
+        self.assertEqual(list(found), ["C_ok"])
+        self.assertEqual([r.levelname for r in logs.records], ["INFO"])
+        message = logs.records[0].getMessage()
+        self.assertIn("v_nodur,v_nodetails", message)  # the skipped ids, comma-joined, in order
+        self.assertIn("2", message)  # and their count
+        self.assertTrue(message.isascii())
+
+    def test_missing_duration_log_names_at_most_ten_ids(self):
+        items = []
+        for n in range(12):
+            item = video("m%02d" % n, "C%02d" % n, "PT2H")
+            del item["contentDetails"]["duration"]
+            items.append(item)
+        with self.assertLogs("finder", level="INFO") as logs:
+            self.assertEqual(self.long_videos(items), {})
+        message = logs.records[0].getMessage()
+        self.assertIn(",".join("m%02d" % n for n in range(10)), message)
+        self.assertNotIn("m10", message)
+        self.assertIn("12", message)
+
+    def test_missing_live_flag_counts_as_not_live(self):
+        item = video("v", "C", "PT2H")
+        del item["snippet"]["liveBroadcastContent"]
+        self.assertEqual(list(self.long_videos([item])), ["C"])
+
+    def test_channel_without_video_count_gets_zero(self):
+        no_count = channel("C_nocount", 5000, "UU_nocount")
+        del no_count["statistics"]["videoCount"]
+        with mock.patch.object(finder, "api", FakeAPI(channels={"C_nocount": no_count})):
+            big = finder.big_channels(["C_nocount"])
+        self.assertEqual([c["video_count"] for c in big], [0])
+
+
 class OldestUploadTest(unittest.TestCase):
     cutoff = NOW - timedelta(days=90)
 
@@ -310,8 +357,14 @@ class RunTest(unittest.TestCase):
         self.assertIn("2 of 3", text)
         self.assertIn("rateLimitExceeded", text)
         self.assertTrue(text.isascii())
-        self.assertFalse(stats["quota_hit"])
+        self.assertTrue(stats["quota_hit"])  # an exhausted search bucket answers 429 rateLimitExceeded, not "quota"
         self.assertEqual(self.searches(), ["a", "a"])  # b raised, c never searched
+        self.assertEqual(set(self.rows()), {"C_new", "C_hidden"})
+
+    def test_other_http_errors_mid_run_are_not_quota(self):
+        stats, text = self.run_with_search_error_on_b(http_error(500, "backendError"))
+        self.assertIn("backendError", text)
+        self.assertFalse(stats["quota_hit"])
         self.assertEqual(set(self.rows()), {"C_new", "C_hidden"})
 
     def test_network_error_mid_run_keeps_collected_results(self):
