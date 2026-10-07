@@ -1,0 +1,6 @@
+.env
+*.db
+report.html
+*.log
+__pycache__/
+.superpowers/
