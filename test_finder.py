@@ -353,6 +353,12 @@ class ParseTaTest(unittest.TestCase):
         self.assertEqual(finder.NO_TA, finder.parse_ta([]))
         self.assertFalse(finder.ta_hit(finder.NO_TA, "हिंदी اردو ہے Hindi India OPM", ["hi", "en-IN", "ur"], "IN"))
 
+    def test_a_term_without_a_letter_or_a_digit_is_ignored(self):
+        self.assertIsNone(ta_list("-", "|", " . . ")["words"])  # such a term would match half of all titles
+        ta = ta_list("-", "|", " . . ", "hindi")
+        self.assertFalse(finder.ta_hit(ta, "Desire - Piano Cover | Relaxing . . ."))
+        self.assertTrue(finder.ta_hit(ta, "Hindi songs"))  # the real term next to them still works
+
     def test_the_order_of_the_terms_does_not_matter(self):
         for terms in (["india", "indian"], ["indian", "india"]):
             ta = ta_list(*terms)
@@ -421,6 +427,24 @@ class TaHitTest(unittest.TestCase):
             self.assertTrue(finder.ta_hit(india, char), hex(ord(char)))
         for char in ("\u08ff", "\u0980", "\u09ff", "\u0d80"):  # just outside them, Bengali among them
             self.assertFalse(finder.ta_hit(india, char), hex(ord(char)))
+
+    def test_the_om_sign_and_the_dandas_are_no_signal_but_the_letters_around_them_are(self):
+        india = ta_list("страна: IN")
+        for text in ("ॐ Deep Meditation Music ॐ", "বাংলা গান। আধুনিক"):  # an om sign; a Bengali title with a danda
+            self.assertFalse(finder.ta_hit(india, text), text)
+        for text in ("हिंदी गाने", "தமிழ் பாடல்கள்", "ॐ हिंदी"):
+            self.assertTrue(finder.ta_hit(india, text), text)
+        for code in (0x94f, 0x951, 0x963, 0x966):  # the code points next to 0950 and 0964-0965 stay in
+            self.assertTrue(finder.ta_hit(india, chr(code)), hex(code))
+        for code in (0x950, 0x964, 0x965):
+            self.assertFalse(finder.ta_hit(india, chr(code)), hex(code))
+
+    def test_only_the_letters_urdu_alone_has_count_for_pakistan(self):
+        pakistan = ta_list("страна: PK")
+        for code in (0x679, 0x688, 0x691, 0x6ba, 0x6c1, 0x6d2):
+            self.assertTrue(finder.ta_hit(pakistan, chr(code)), hex(code))
+        self.assertFalse(finder.ta_hit(pakistan, chr(0x6be)))  # plain "h" in Kurdish and Uyghur
+        self.assertFalse(finder.ta_hit(pakistan, "ھونەرمەند - گۆرانی کوردی"))  # a Kurdish title
 
 
 class ClassifyTest(unittest.TestCase):
@@ -1193,6 +1217,53 @@ class TaRunTest(RunCase):
         self.assertEqual(set(self.snapshots(NOW)), {"C_new", "C_young"})
         self.assertEqual(self.sheet(NOW), old_sheet)  # an earlier sheet keeps its history
 
+    def test_a_ta_hit_on_one_video_removes_its_channel_and_its_other_videos_too(self):
+        self.fake = FakeAPI(
+            search={("t", None): search_page(["v_ta", "v_ok"])},
+            videos={"v_ta": video("v_ta", "C_x", "PT2H", title="OPM Love Songs Nonstop"),
+                    "v_ok": video("v_ok", "C_x", "PT2H", title="Love Songs 70s 80s 90s Nonstop")},
+            channels={"C_x": channel("C_x", 3000, "UU_x")},  # no country: only the title of one video says where from
+            playlists={("UU_x", None): page(["2026-09-20T00:00:00Z"], ids=["v_ok"])})
+        stats = self.run_finder(["t"], NOW, ta=ta_list("opm"))
+        row = self.funnel()["t"]
+        self.assertEqual([row[k] for k in ("found", "blacklisted", "ta", "live_or_bad", "too_short", "qualified",
+                                           "channels", "anomalies")], [2, 0, 2, 0, 0, 0, 0, 0])
+        self.assertEqual((stats["qualified"], stats["channels"], stats["anomalies"]), (0, 0, 0))
+        self.assertEqual(self.snapshots(), {})
+        self.assertEqual(self.fake.ids_requested("channels"), [])  # its channel is not even looked at
+
+    def test_only_the_channel_of_the_hit_is_removed_and_the_funnel_still_adds_up(self):
+        self.fake.search[("a", "n2")] = search_page(["v_new", "v_young_ta"])
+        self.fake.videos["v_young_ta"] = video("v_young_ta", "C_young", "PT25M", title="OPM Nonstop")
+        self.run_finder(["a"], NOW, ta=ta_list("opm"))
+        row = self.funnel()["a"]
+        self.assertEqual([row[k] for k in ("found", "blacklisted", "ta", "live_or_bad", "too_short", "qualified",
+                                           "channels", "anomalies")], [9, 0, 2, 1, 1, 5, 2, 1])  # v_young goes with it
+        buckets = ("blacklisted", "ta", "live_or_bad", "too_short", "qualified")
+        self.assertEqual(row["found"], sum(row[k] for k in buckets))  # found = the sum of its buckets
+        self.assertEqual(set(self.snapshots()), {"C_new"})  # the other channels are as before
+        self.assertNotIn("C_young", self.fake.ids_requested("channels"))
+
+    def test_a_stored_channel_whose_new_video_hits_the_list_gets_no_snapshot_and_its_old_sheet_stays(self):
+        self.fake = FakeAPI(
+            search={("t", None): search_page(["v_ok"]), ("u", None): search_page(["v_ta"])},
+            videos={"v_ok": video("v_ok", "C_x", "PT2H", title="Love Songs 70s 80s 90s Nonstop"),
+                    "v_ta": video("v_ta", "C_x", "PT2H", title="OPM Love Songs Nonstop")},
+            channels={"C_x": channel("C_x", 3000, "UU_x")},
+            playlists={("UU_x", None): page(["2026-09-20T00:00:00Z"], ids=["v_ok"])})
+        ta = ta_list("opm")
+        self.run_finder(["t"], NOW, ta=ta)  # clean on its first run: stored
+        self.assertEqual(set(self.snapshots(NOW)), {"C_x"})
+        old_sheet = self.sheet(NOW)
+        later = NOW + timedelta(hours=21)
+        self.fake.calls.clear()
+        stats = self.run_finder(["u"], later, ta=ta)  # this run finds only its video with the TA word
+        self.assertEqual(self.snapshots(later), {})
+        self.assertEqual((stats["channels"], stats["anomalies"]), (0, 0))
+        self.assertEqual(self.sheet(later), [RUN_HEADER])
+        self.assertEqual(self.fake.ids_requested("channels"), [])  # not even looked at as a stored channel
+        self.assertEqual(self.sheet(NOW), old_sheet)  # the earlier sheet keeps its history
+
     def test_a_phrase_with_a_ta_term_is_not_searched(self):
         stats = self.run_finder(["a", "Hindi Songs", "Indiana mix"], NOW, ta=ta_list("hindi", "india"))
         self.assertEqual((stats["skipped_keywords"], stats["keywords"]), (1, 2))
@@ -1751,6 +1822,13 @@ class MainTest(unittest.TestCase):
             records = self.main_exits(level="INFO")
         self.assertEqual(records, [(logging.INFO, COUNTER_INFO % (2, 4)), (logging.ERROR, STALE_ERROR)])
 
+    def test_the_calls_this_run_spent_are_logged_before_the_failure_message_when_run_raises(self):
+        finder.CALLS.update({"search": 2, "videos": 3, "channels": 1})
+        with mock.patch.object(finder, "run", side_effect=http_error(503, "backendError")):
+            records = self.main_exits(level="INFO")  # the exit code is still 1
+        self.assertEqual(records, [(logging.INFO, COUNTER_INFO % (2, 4)),
+                                   (logging.ERROR, "Посмотрите причину ниже: запуск не удался (backendError)")])
+
     def test_the_blacklist_files_are_optional(self):
         stats = dict(NO_OP_STATS, keywords=1, quota_hit=False)
         with mock.patch.object(finder, "run", return_value=stats) as run, self.assertLogs("finder", level="INFO"):
@@ -1799,10 +1877,13 @@ class ShippedFilesTest(unittest.TestCase):
                 "OPM Love Songs Of All Time🌿Masarap Balikan | Nonstop Medley | OPM Nostalgia Medley 70s 80s 90s",
                 "Hindi Purane Geet | Filmy Gaane | 90's Old Hits | 90s Evergreen Songs",
                 "OPM Memory Lane 🌙 Slow Rock Pinoy Love Songs ❤️ 70s 80s 90s Classics",
-                "Lagu Pop Indonesia Terbaik", "Naija Afrobeats Mix 2026", "हिंदी गाने"]
+                "Lagu Pop Indonesia Terbaik", "Naija Afrobeats Mix 2026", "हिंदी गाने",
+                "Mohd Rafi Hits | Old Hindi Songs", "#hindisongs Mix", "Sholawat Nabi Terbaru",
+                "Wizkid Davido Burna Boy Mix"]
         misses = ["Relaxing Piano Music for Stress Relief & Sleep", "Music for coding and development",
                   "Best Love Songs of the 70s 80s 90s 💕 🌹Greatest Romantic Oldies Ever", "Desire - Piano Cover",
-                  "Indiana Jones Theme Piano"]
+                  "Indiana Jones Theme Piano", "Native American Indian Flute Music for Relaxation",
+                  "Sonidos de lagos para dormir", "ॐ Deep Meditation Music ॐ"]
         for title in hits:
             self.assertTrue(finder.ta_hit(ta, title), title)
         for title in misses:

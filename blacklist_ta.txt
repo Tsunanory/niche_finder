@@ -10,6 +10,8 @@
 #                регистр не важен. Фраза поиска, где есть такое слово, не ищется вообще.
 # Названия на индийских письменностях убираются при строке «страна: IN», с буквами урду: при «страна: PK».
 # Чтобы вернуть страну в выдачу, удалите её блок целиком.
+# Комментарии (#) только на отдельных строках: после значения они не работают.
+# Слово ищется целиком: формы слова (индия, индии) перечисляйте отдельными строками.
 
 # Индия
 страна: IN
@@ -23,7 +25,6 @@
 язык: pa
 язык: bho
 india
-indian
 hindi
 hindustani
 bharat
@@ -75,6 +76,19 @@ sonu nigam
 shreya ghoshal
 a r rahman
 ar rahman
+mukesh
+mohd rafi
+md rafi
+rd burman
+r d burman
+jagjit singh
+bhakti
+chalisa
+gurbani
+ghazals
+t series
+hindisongs
+bollywoodsongs
 
 # Пакистан
 страна: PK
@@ -93,6 +107,10 @@ qawwali
 atif aslam
 rahat fateh ali khan
 nusrat fateh ali khan
+naat
+noor jehan
+mehdi hassan
+abida parveen
 
 # Индонезия
 страна: ID
@@ -113,6 +131,9 @@ javanese
 sundanese
 jawa
 tembang
+keroncong
+kroncong
+sholawat
 
 # Филиппины
 страна: PH
@@ -133,6 +154,9 @@ cebuano
 visayan
 manila
 opm
+kundiman
+harana
+videoke
 
 # Нигерия
 страна: NG
@@ -144,10 +168,12 @@ nigeria
 nigerian
 naija
 nollywood
-lagos
 abuja
 yoruba
 igbo
 hausa
 afrobeat
 afrobeats
+wizkid
+davido
+burna boy

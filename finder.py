@@ -234,8 +234,11 @@ def search_video_ids(keyword: str, published_after: str) -> Iterator[str]:
         params["pageToken"] = response["nextPageToken"]
 
 
-INDIC = re.compile("[\u0900-\u097f\u0a00-\u0d7f]")  # Devanagari, Gurmukhi to Malayalam; not Bengali (0980-09FF), on purpose
-URDU = re.compile("[\u0679\u0688\u0691\u06ba\u06be\u06c1\u06d2]")  # letters Urdu has and Arabic and Persian do not
+# Devanagari, then Gurmukhi to Malayalam. Left out on purpose: Bengali (0980-09FF), and the signs all scripts share,
+# the om sign (0950) and the dandas (0964-0965), which a meditation title or a Bengali title has.
+INDIC = re.compile("[\u0900-\u094f\u0951-\u0963\u0966-\u097f\u0a00-\u0d7f]")
+# The letters Urdu has and Arabic and Persian do not. Not 06BE: in Kurdish and Uyghur that is a plain h.
+URDU = re.compile("[\u0679\u0688\u0691\u06ba\u06c1\u06d2]")
 SCRIPTS = {"in": INDIC, "pk": URDU}  # a script counts only while its country is on the list
 
 
@@ -249,7 +252,7 @@ def parse_ta(lines: list[str]) -> dict:
         if colon and kind in codes:
             if value:  # an empty code must never match everything
                 codes[kind].add(value)
-        elif line.strip():
+        elif re.search(r"\w", line):  # a term of only "-" or "|" would match half of all titles
             terms.append(line.strip())  # any other line, a colon in it or not, is a term
     words = re.compile("(?<!\\w)(?:%s)(?!\\w)" % "|".join(map(re.escape, terms)), re.IGNORECASE) if terms else None
     return {"countries": codes["страна"], "languages": codes["язык"], "words": words}
@@ -479,12 +482,14 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
     videos = classify_videos(list(video_ids), blacklist, ta)
     qualified = {vid: v for vid, v in videos.items() if v["bucket"] == "qualified"}
     found_channels = list(dict.fromkeys(v["channel_id"] for v in qualified.values()))  # in found order
+    ta_seen = {v["channel_id"] for v in videos.values() if v["bucket"] == "ta"}  # any hit removes its channel too
     with closing(sqlite3.connect(folder / "finder.db")) as con:
         con.executescript(SCHEMA)
         # every channel an earlier run stored and that is still young is checked again: each run is a full snapshot
         known = [r[0] for r in con.execute("SELECT DISTINCT channel_id FROM snapshots WHERE first_video_at > ?",
                                            (stamp(cutoff),))]
-        big, ta_channels = big_channels(list(dict.fromkeys([*found_channels, *known])), ta)
+        big, ta_channels = big_channels([c for c in dict.fromkeys([*found_channels, *known]) if c not in ta_seen], ta)
+        ta_channels |= ta_seen
         for v in qualified.values():  # a video of a channel the black list flagged is "ta" too: the funnel adds up
             if v["channel_id"] in ta_channels:
                 v["bucket"] = "ta"
@@ -529,6 +534,12 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
             "table": write_table(folder), "recent": False}
 
 
+def log_spend() -> None:
+    log.info("Расход этого запуска: поисковых запросов %d (лимит 100 в сутки на весь проект), "
+             "остальных запросов %d (лимит 10000 единиц в сутки)", CALLS["search"],
+             sum(CALLS.values()) - CALLS["search"])
+
+
 def main() -> None:
     global API_KEY
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
@@ -548,9 +559,7 @@ def main() -> None:
         blacklist = read_lines(BASE / "blacklist.txt") if (BASE / "blacklist.txt").exists() else []
         ta = parse_ta(read_lines(BASE / "blacklist_ta.txt")) if (BASE / "blacklist_ta.txt").exists() else None
         stats = run(keywords, blacklist, BASE, datetime.now(timezone.utc), ta)
-        log.info("Расход этого запуска: поисковых запросов %d (лимит 100 в сутки на весь проект), "
-                 "остальных запросов %d (лимит 10000 единиц в сутки)", CALLS["search"],
-                 sum(CALLS.values()) - CALLS["search"])
+        log_spend()
         if stats["keywords"] == 0 and not stats["quota_hit"] and not stats["recent"]:
             sys.exit(1)  # every phrase is blacklisted (run() logged it); a spent quota or a recent run is no failure
         if stats["keywords"] > 0:
@@ -562,6 +571,7 @@ def main() -> None:
                       "успешного запуска не было больше %d часов", STALE_HOURS)
             sys.exit(1)
     except Exception as err:
+        log_spend()  # a run that failed has spent quota too
         # the traceback only shows "HTTP Error 403: Forbidden"; error_reason() has the API's reason
         log.exception("Посмотрите причину ниже: запуск не удался (%s)", error_reason(err))
         sys.exit(1)
