@@ -277,3 +277,17 @@ CREATE TABLE IF NOT EXISTS funnel (
 1. Final whole-branch review.
 2. One real local run on the Mac (`python3.11 finder.py`, key from `.env`, phrases `relax` and `old songs`), then show the owner the top rows of the newest sheet and the `Фразы` rows.
 3. Merge into `main` and deployment to bee wait for the owner's OK.
+
+## Rulings made during execution
+
+- R10 (final review) At most one complete run per `RUN_EVERY_HOURS = 20`; `runs.complete` = the search had no error and the channel checks did not stop. An incomplete run still counts as a success for the 30-hour alarm, but the next scheduled try searches again. Why: v2.1 needs 10 of the 100 daily searches, so all 5 tries would otherwise be full runs and the per-run unit cost grows with every tracked channel. Cost if wrong: a complete run late in the day makes the next day's early tries skip.
+- R11 (final review) An upload id is read as `str(videoId)`; a malformed playlist item is never fatal.
+- R12 Left as is: a network error during the channel checks stops them (the next try repeats an incomplete run); an `https://` video title becomes a link (shown text = target); sheet-name and number validation in `write_xlsx` (callers only pass safe values).
+
+## Deployment checklist for bee (when the owner says)
+
+1. Back up `C:\Users\Ivan\niche_finder\finder.db` (the first v2.1 run drops v1's `anomalies` table).
+2. Copy `finder.py`, `test_finder.py`, `keywords.txt` (bee still has v1's 20 phrases) and `blacklist.txt`; delete v1's `report.html`.
+3. On bee: `python -m unittest` (Python 3.12 has never run this suite).
+4. Open `аномалии.xlsx` once in Excel after the first run: no repair prompt expected. The workbook is rebuilt every run, so notes typed into it are lost.
+5. The Task Scheduler triggers (12, 14, 16, 18, 20) stay: only the first complete run of the day works, the rest skip.
