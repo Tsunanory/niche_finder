@@ -1,22 +1,4 @@
 # One search phrase per line. Lines starting with # are ignored.
 # Each phrase uses up to 5 of the 100 daily search pages.
-lofi hip hop
-lofi
-sleep music
-deep sleep
-relaxing music
-ambient music
-study music
-focus music
-meditation music
-piano music
-jazz
-chill music
-calm music
-healing music
-spa music
-classical music
-synthwave
-deep house
-phonk
-music playlist
+relax
+old songs

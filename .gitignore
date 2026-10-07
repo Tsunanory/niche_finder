@@ -4,3 +4,6 @@ report.html
 *.log
 __pycache__/
 .superpowers/
+anomalies.csv
+keywords.csv
+last_ok.txt

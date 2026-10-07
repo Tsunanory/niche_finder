@@ -1,0 +1,11 @@
+# Terms you do not want, one per line. Matched anywhere in a text, ignoring case.
+# A search phrase containing a term is not searched.
+# A video whose title or channel name contains a term is dropped and counted as blacklisted.
+ambient
+камины
+дождь
+jazz cafe
+lofi girl
+# stems, so other Russian word forms match too
+камин
+дожд
