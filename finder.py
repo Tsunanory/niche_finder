@@ -1,18 +1,17 @@
-"""Daily YouTube anomaly finder: channels whose first video is under 90 days old but that already post 1-4 hour videos.
+"""Daily YouTube anomaly finder: music channels whose first video is under 90 days old but that already post
+videos of 20 minutes or longer, ranked by new subscribers per day.
 
-- The API key lives in `.env` next to this script, as a line `YT_API_KEY=...`.
-- Search phrases live in `keywords.txt` (one per line, `#` starts a comment).
-- `blacklist.txt` (optional, same format) lists unwanted terms: a phrase containing one is not searched,
-  a video whose title or channel name contains one is dropped and only counted.
-- Output: `anomalies.csv` (rewritten every run, best channels first), `keywords.csv` (one funnel row per phrase
-  per run, appended) and `finder.db` (history). Log: `finder.log`.
+- Inputs: the API key in `.env` next to this script, as a line `YT_API_KEY=...`; search phrases in `keywords.txt`
+  (one per line, `#` starts a comment); optional `blacklist.txt` (same format): a phrase containing one of its terms
+  is not searched, a video whose title or channel name contains one is dropped and only counted.
+- Outputs: `аномалии.xlsx` (sheet "Фразы" with the per-phrase funnel, then one sheet per run, newest first, each
+  channel with its subscribers, age, score and most-viewed 20+ minute video as of that run), `finder.db` (every run's
+  snapshots), `finder.log`, `last_ok.txt` (the last successful run, for the 30-hour alarm).
 - It calls no LLM, only the YouTube Data API.
 """
-import csv
 import http.client
 import json
 import logging
-import math
 import os
 import random
 import re
@@ -32,44 +31,51 @@ BASE = Path(__file__).resolve().parent
 MIN_SUBS = 1000
 MAX_VIDEOS = 200  # a channel with this many videos or more does not fit
 MAX_AGE_DAYS = 90
-MIN_DURATION = 3600
-MAX_DURATION = 14400
+MIN_DURATION = 1200  # 20 minutes; there is no upper limit
 SEARCH_WINDOW_HOURS = 24
 MUSIC_CATEGORY = "10"
 MAX_SEARCH_PAGES = 5
 MAX_PLAYLIST_PAGES = 200
-RETENTION_DAYS = 30
-AGE_FLOOR_DAYS = 7  # a younger channel scores as if it were this old
+MAX_RUN_SHEETS = 90
 STALE_HOURS = 30  # no successful run for longer than this is an error
+TABLE = "аномалии.xlsx"
 API_KEY: str | None = None  # set by main()
 log = logging.getLogger("finder")
+logging.addLevelName(logging.INFO, "ИНФО")
+logging.addLevelName(logging.WARNING, "ВНИМАНИЕ")
+logging.addLevelName(logging.ERROR, "ОШИБКА")
 
 NETWORK_ERRORS = (OSError, http.client.HTTPException)  # HTTPError, timeouts, dropped or truncated responses
 BAD_ITEM = (KeyError, TypeError, ValueError, AttributeError)  # a malformed API item is skipped, never fatal
 # (AttributeError: .get() on a null parent, where subscripting would raise TypeError)
 DURATION = re.compile(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?")
-SCHEMA = """CREATE TABLE IF NOT EXISTS anomalies (
-  channel_id TEXT PRIMARY KEY,
-  title TEXT NOT NULL,
+SCHEMA = """DROP TABLE IF EXISTS anomalies;
+CREATE TABLE IF NOT EXISTS runs (run_at TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS snapshots (
+  run_at TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  url TEXT NOT NULL,
   subs INTEGER NOT NULL,
-  subs_first INTEGER NOT NULL,
-  video_count INTEGER NOT NULL,
   first_video_at TEXT NOT NULL,
-  found_video_id TEXT NOT NULL,
-  found_video_title TEXT NOT NULL,
-  found_video_duration INTEGER NOT NULL,
-  first_seen TEXT NOT NULL,
-  last_seen TEXT NOT NULL,
-  times_found INTEGER NOT NULL DEFAULT 1
-)"""
-UPSERT = """INSERT INTO anomalies (channel_id, title, subs, subs_first, video_count, first_video_at,
-    found_video_id, found_video_title, found_video_duration, first_seen, last_seen)
-  VALUES (:channel_id, :title, :subs, :subs, :video_count, :first_video_at,
-    :found_video_id, :found_video_title, :found_video_duration, :now, :now)
-  ON CONFLICT(channel_id) DO UPDATE SET title = :title, subs = :subs,
-    video_count = :video_count, first_video_at = :first_video_at, found_video_id = :found_video_id,
-    found_video_title = :found_video_title, found_video_duration = :found_video_duration,
-    last_seen = :now, times_found = times_found + 1"""
+  top_views INTEGER,
+  top_title TEXT,
+  top_published_at TEXT,
+  PRIMARY KEY (run_at, channel_id)
+);
+CREATE TABLE IF NOT EXISTS funnel (
+  run_at TEXT NOT NULL,
+  keyword TEXT NOT NULL,
+  found INTEGER NOT NULL,
+  blacklisted INTEGER NOT NULL,
+  live_or_bad INTEGER NOT NULL,
+  too_short INTEGER NOT NULL,
+  qualified INTEGER NOT NULL,
+  channels INTEGER NOT NULL,
+  anomalies INTEGER NOT NULL,
+  cut INTEGER NOT NULL,
+  PRIMARY KEY (run_at, keyword)
+);
+"""
 
 
 def read_lines(path: Path) -> list[str]:
@@ -87,6 +93,16 @@ def parse_duration(iso: str) -> int:
 
 def stamp(dt: datetime) -> str:
     return dt.isoformat(timespec="seconds")
+
+
+def age_days(first_video_at: datetime, now: datetime) -> int:
+    """Whole days since the first video, at least 1: a younger channel (or a PC clock that runs behind) is 1 day old."""
+    return max(1, (now - first_video_at).days)
+
+
+def label(run_at: str) -> str:
+    """A run's name in the workbook: its start in the PC's local time, which is the owner's wall clock."""
+    return datetime.fromisoformat(run_at).astimezone().strftime("%Y-%m-%d %H.%M")
 
 
 XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")  # not allowed in XML 1.0
@@ -160,17 +176,6 @@ def write_xlsx(path: Path, sheets: list[tuple[str, list[float], list[list]]], ac
         tmp.unlink(missing_ok=True)
 
 
-def score(subs: int, age_days: int, video_count: int) -> float:
-    """Growth speed, discounted by upload volume; the age floor keeps a day-old channel from topping the table."""
-    return subs / max(age_days, AGE_FLOOR_DAYS) / math.sqrt(max(video_count, 1))
-
-
-def cell(value) -> str:
-    """Text for a CSV cell; a leading quote stops a spreadsheet from running it as a formula."""
-    text = str(value)
-    return "'" + text if text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
-
-
 def hours_since_ok(folder: Path, now: datetime) -> float:
     path = folder / "last_ok.txt"
     if not path.exists():
@@ -218,7 +223,7 @@ def search_video_ids(keyword: str, published_after: str) -> Iterator[str]:
 
 
 def classify_videos(video_ids: list[str], blacklist: list[str]) -> dict[str, dict]:
-    """Every video that parsed, by id, with its bucket: blacklisted, live_or_bad, wrong_length or qualified."""
+    """Every video that parsed, by id, with its bucket: blacklisted, live_or_bad, too_short or qualified."""
     terms = [term.casefold() for term in blacklist]
     found, skipped = {}, []
     for i in range(0, len(video_ids), 50):
@@ -237,13 +242,12 @@ def classify_videos(video_ids: list[str], blacklist: list[str]) -> dict[str, dic
                     bucket = "live_or_bad"
                 else:
                     duration = parse_duration(v["contentDetails"]["duration"])
-                    bucket = "qualified" if MIN_DURATION <= duration <= MAX_DURATION else "wrong_length"
+                    bucket = "qualified" if duration >= MIN_DURATION else "too_short"
                 found[vid] = {"channel_id": channel_id, "title": title, "duration": duration, "bucket": bucket}
             except BAD_ITEM:
                 skipped.append(vid)
     if skipped:
-        log.info("skipped %d videos with missing or invalid fields, first 10: %s",
-                 len(skipped), ",".join(skipped[:10]))
+        log.info("Пропущено видео без нужных полей: %d, первые 10: %s", len(skipped), ",".join(skipped[:10]))
     return found
 
 
@@ -259,20 +263,23 @@ def big_channels(channel_ids: list[str]) -> list[dict]:
                 subs = int(stats.get("subscriberCount", 0))  # absent when the count is hidden
                 video_count = int(stats.get("videoCount", 0))
                 if not stats.get("hiddenSubscriberCount", False) and subs >= MIN_SUBS and video_count < MAX_VIDEOS:
+                    custom = ch["snippet"].get("customUrl", "")
+                    path = custom if isinstance(custom, str) and custom.startswith("@") else "channel/" + cid
                     big.append({"channel_id": cid, "title": ch["snippet"]["title"], "subs": subs,
                                 "video_count": video_count,
-                                "uploads": ch["contentDetails"]["relatedPlaylists"]["uploads"]})
+                                "uploads": ch["contentDetails"]["relatedPlaylists"]["uploads"],
+                                "url": "https://www.youtube.com/" + path})
             except BAD_ITEM:
                 skipped.append(cid)
     if skipped:
-        log.info("skipped %d channels with missing or invalid fields, first 10: %s",
-                 len(skipped), ",".join(skipped[:10]))
+        log.info("Пропущено каналов без нужных полей: %d, первые 10: %s", len(skipped), ",".join(skipped[:10]))
     return big
 
 
-def oldest_upload(uploads_id: str, cutoff: datetime) -> datetime | None:
+def channel_uploads(uploads_id: str, cutoff: datetime) -> tuple[datetime, list[str]] | None:
+    """(date of the oldest upload, ids of the uploads that had a date), or None: not young, no playlist, no dates."""
     params = {"part": "contentDetails", "playlistId": uploads_id, "maxResults": 50}
-    oldest = None
+    oldest, video_ids = None, []
     for _ in range(MAX_PLAYLIST_PAGES):
         try:
             response = api("playlistItems", **params)
@@ -282,16 +289,73 @@ def oldest_upload(uploads_id: str, cutoff: datetime) -> datetime | None:
             raise
         for item in response.get("items", []):
             try:
-                date = datetime.fromisoformat(item["contentDetails"]["videoPublishedAt"])
+                details = item["contentDetails"]
+                date = datetime.fromisoformat(details["videoPublishedAt"])
                 if date < cutoff:
                     return None
                 oldest = date if oldest is None else min(oldest, date)
+                video_ids.append(details["videoId"])
             except BAD_ITEM:
                 pass  # no usable date (no contentDetails, null, unparseable): ignore the item
         if not response.get("nextPageToken"):
-            return oldest
+            return None if oldest is None else (oldest, video_ids)
         params["pageToken"] = response["nextPageToken"]
     return None  # page cap hit with pages left: far too many uploads for a young channel
+
+
+def top_video(video_ids: list[str]) -> dict | None:
+    """The most viewed of these videos among those of 20 minutes or longer (the first wins a tie), as of now."""
+    best = None
+    for i in range(0, len(video_ids), 50):
+        response = api("videos", part="contentDetails,statistics,snippet", id=",".join(video_ids[i:i + 50]))
+        for v in response.get("items", []):
+            try:
+                duration = parse_duration(v["contentDetails"]["duration"])
+                views = int(v["statistics"]["viewCount"])
+                title, published_at = v["snippet"]["title"], v["snippet"]["publishedAt"]
+            except BAD_ITEM:
+                continue  # a malformed item is skipped, never fatal
+            if duration >= MIN_DURATION and (best is None or views > best["views"]):
+                best = {"title": title, "views": views, "published_at": published_at}
+    return best
+
+
+def write_table(folder: Path) -> bool:
+    """Rebuild the workbook from the database; False when Excel has it open (the data is safe, the next run retries)."""
+    with closing(sqlite3.connect(folder / "finder.db")) as con:
+        con.row_factory = sqlite3.Row
+        con.executescript(SCHEMA)
+        phrases = [[label(r["run_at"]), r["keyword"], r["found"], r["blacklisted"], r["live_or_bad"], r["too_short"],
+                    r["qualified"], r["channels"], r["anomalies"], "да" if r["cut"] else ""]
+                   for r in con.execute("SELECT * FROM funnel ORDER BY run_at DESC, keyword")]
+        sheets = [("Фразы", [17, 25, 15, 15, 21, 17, 10, 10, 10, 10],
+                   [["Дата поиска", "Фраза", "Найдено видео", "Чёрный список", "Стрим или без данных",
+                     "Короче 20 минут", "Подошло", "Каналов", "Аномалий", "Прервано"], *phrases])]
+        names = set()
+        for (run_at,) in con.execute("SELECT run_at FROM runs ORDER BY run_at DESC").fetchall():
+            name = label(run_at)
+            if name in names:
+                continue  # two runs in one minute: the newer one has the sheet
+            if len(names) == MAX_RUN_SHEETS:
+                break
+            names.add(name)
+            snapshots = [dict(r) for r in con.execute("SELECT * FROM snapshots WHERE run_at = ?", (run_at,))]
+            for s in snapshots:
+                s["age"] = age_days(datetime.fromisoformat(s["first_video_at"]), datetime.fromisoformat(run_at))
+                s["score"] = s["subs"] / s["age"]
+            snapshots.sort(key=lambda s: (-s["score"], -s["subs"]))
+            sheets.append((name, [9, 45, 13, 14, 20, 60, 15],
+                           [["Score", "Ссылка на канал", "Подписчики", "Возраст (дни)", "Просмотры топ-видео",
+                             "Название топ-видео", "Дата топ-видео"],
+                            *([round(s["score"], 1), s["url"], s["subs"], s["age"], s["top_views"], s["top_title"],
+                               s["top_published_at"] and s["top_published_at"][:10]] for s in snapshots)]))
+    try:
+        write_xlsx(folder / TABLE, sheets, 1 if names else 0)
+    except PermissionError:
+        log.warning("Закройте %s в Excel: таблица открыта и не обновилась; "
+                    "данные сохранены, следующий запуск её перепишет", TABLE)
+        return False
+    return True
 
 
 def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime) -> dict:
@@ -301,10 +365,10 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime) 
     terms = [term.casefold() for term in blacklist]
     searched = [k for k in keywords if not any(term in k.casefold() for term in terms)]  # a copy, shuffled below
     skipped_keywords = len(keywords) - len(searched)
-    empty = {"keywords": 0, "skipped_keywords": skipped_keywords, "videos": 0, "qualified": 0, "big": 0,
-             "anomalies": 0, "new": 0, "reported": 0, "quota_hit": False, "stale": False}
+    empty = {"keywords": 0, "skipped_keywords": skipped_keywords, "videos": 0, "qualified": 0, "channels": 0,
+             "anomalies": 0, "new": 0, "quota_hit": False, "stale": False, "table": False}
     if not searched:
-        log.error("no search phrases left after the blacklist (%d skipped)", skipped_keywords)
+        log.error("Исправьте keywords.txt или blacklist.txt: все фразы (%d) попали в чёрный список", skipped_keywords)
         return empty
     random.shuffle(searched)
     found_by = {}  # keyword -> its video ids (a dict is an ordered set)
@@ -328,84 +392,56 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime) 
         if not video_ids:
             if not quota_hit:
                 raise  # nothing collected and not a spent quota: a bad key or config stays loud
-            # the bucket may reset late (scheduled re-runs follow): a quiet no-op, yesterday's tables stay untouched
-            log.warning("search quota is used up (%s), nothing was done", reason)
-            return {**empty, "quota_hit": True, "stale": hours_since_ok(folder, now) > STALE_HOURS}
-        log.warning("search stopped at keyword %d of %d (%s), finishing with %d videos",
+            # the bucket may reset late (scheduled re-runs follow): a quiet no-op, the database stays untouched
+            log.info("Ничего делать не нужно: квота поиска на сегодня уже израсходована (%s), новых данных нет", reason)
+            return {**empty, "quota_hit": True, "stale": hours_since_ok(folder, now) > STALE_HOURS,
+                    "table": write_table(folder) if (folder / "finder.db").exists() else False}
+        log.warning("Ничего делать не нужно: поиск остановлен на фразе %d из %d (%s), продолжаю с найденным: видео %d",
                     index, len(searched), reason, len(video_ids))
 
     videos = classify_videos(list(video_ids), blacklist)
     qualified = {vid: v for vid, v in videos.items() if v["bucket"] == "qualified"}
-    by_channel = {}  # channel id -> the first qualified video found in it
-    for vid, v in qualified.items():
-        by_channel.setdefault(v["channel_id"], {"video_id": vid, "title": v["title"], "duration": v["duration"]})
-    big = big_channels(list(by_channel))
-    anomalies = []
-    for index, ch in enumerate(big, 1):
-        try:
-            first = oldest_upload(ch["uploads"], cutoff)
-        except NETWORK_ERRORS as err:  # keep what is confirmed; a persistent outage means hundreds of slow failures
-            log.warning("channel checks stopped at %d of %d (%s)", index, len(big), error_reason(err))
-            break
-        if first is not None:
-            v = by_channel[ch["channel_id"]]
-            anomalies.append({**ch, "first_video_at": stamp(first), "now": stamp(now), "found_video_id": v["video_id"],
-                              "found_video_title": v["title"], "found_video_duration": v["duration"]})
+    found_channels = list(dict.fromkeys(v["channel_id"] for v in qualified.values()))  # in found order
+    with closing(sqlite3.connect(folder / "finder.db")) as con:
+        con.executescript(SCHEMA)
+        # every channel an earlier run stored and that is still young is checked again: each run is a full snapshot
+        known = [r[0] for r in con.execute("SELECT DISTINCT channel_id FROM snapshots WHERE first_video_at > ?",
+                                           (stamp(cutoff),))]
+        big = big_channels(list(dict.fromkeys([*found_channels, *known])))
+        snapshots = []
+        for index, ch in enumerate(big, 1):
+            try:
+                up = channel_uploads(ch["uploads"], cutoff)
+                top = top_video(up[1]) if up else None
+            except NETWORK_ERRORS as err:  # keep what is confirmed; a persistent outage means hundreds of slow failures
+                log.warning("Ничего делать не нужно: проверка каналов остановлена на %d из %d (%s), "
+                            "проверенные сохранены", index, len(big), error_reason(err))
+                break
+            if up:
+                top = top or {}
+                snapshots.append((stamp(now), ch["channel_id"], ch["url"], ch["subs"], stamp(up[0]), top.get("views"),
+                                  top.get("title"), top.get("published_at")))
 
-    big_ids = {c["channel_id"] for c in big}
-    anomaly_ids = {a["channel_id"] for a in anomalies}
-    funnel = []  # one row per keyword; a video found by two keywords counts for both
-    for keyword, ids in found_by.items():
-        got = [videos.get(i, {"bucket": "live_or_bad"}) for i in ids]  # an id the API did not return counts as bad
-        buckets = [v["bucket"] for v in got]
-        channels = {v["channel_id"] for v in got if v["bucket"] == "qualified"} & big_ids
-        funnel.append([f"{now:%Y-%m-%d %H:%M}", cell(keyword), len(ids), buckets.count("blacklisted"),
-                       buckets.count("live_or_bad"), buckets.count("wrong_length"), buckets.count("qualified"),
-                       len(channels), len(channels & anomaly_ids), "cut" if keyword in cut else ""])
+        big_ids = {c["channel_id"] for c in big}
+        anomaly_ids = {s[1] for s in snapshots}
+        funnel = []  # one row per keyword; a video found by two keywords counts for both
+        for keyword, ids in found_by.items():
+            got = [videos.get(i, {"bucket": "live_or_bad"}) for i in ids]  # an id the API did not return counts as bad
+            buckets = [v["bucket"] for v in got]
+            channels = {v["channel_id"] for v in got if v["bucket"] == "qualified"} & big_ids
+            funnel.append((stamp(now), keyword, len(ids), buckets.count("blacklisted"), buckets.count("live_or_bad"),
+                           buckets.count("too_short"), buckets.count("qualified"), len(channels),
+                           len(channels & anomaly_ids), 1 if keyword in cut else 0))
+        with con:  # one transaction: a run is all there or not at all
+            con.execute("INSERT INTO runs VALUES (?)", (stamp(now),))
+            con.executemany("INSERT INTO snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?)", snapshots)
+            con.executemany("INSERT INTO funnel VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", funnel)
 
-    with closing(sqlite3.connect(folder / "finder.db")) as con, con:
-        con.row_factory = sqlite3.Row
-        columns = [c["name"] for c in con.execute("PRAGMA table_info(anomalies)")]
-        if columns and "subs_first" not in columns:
-            con.execute("DROP TABLE anomalies")  # the v1 table: its rows are dropped and found again later
-        con.execute(SCHEMA)
-        known = {r["channel_id"] for r in con.execute("SELECT channel_id FROM anomalies")}
-        con.executemany(UPSERT, anomalies)
-        con.execute("DELETE FROM anomalies WHERE last_seen < ?", (stamp(now - timedelta(days=RETENTION_DAYS)),))
-        rows = con.execute("SELECT * FROM anomalies WHERE first_video_at > ?", (stamp(cutoff),)).fetchall()
-    new_ids = {a["channel_id"] for a in anomalies} - known
-
-    table = [dict(r, age=max(1, (now - datetime.fromisoformat(r["first_video_at"])).days)) for r in rows]
-    for r in table:
-        r["score"] = score(r["subs"], r["age"], r["video_count"])
-    table.sort(key=lambda r: (-r["score"], -r["subs"]))
-    with (folder / "anomalies.csv").open("w", encoding="utf-8-sig", newline="") as f:
-        out = csv.writer(f)
-        out.writerow(["score", "channel", "channel_url", "subs", "subs_first", "videos", "first_video", "age_days",
-                      "subs_per_day", "found_url", "found_title", "found_hours", "first_seen", "last_seen",
-                      "times_found"])
-        for r in table:
-            hours, minutes = divmod(r["found_video_duration"] // 60, 60)
-            out.writerow([f"{r['score']:.1f}", cell(r["title"]), "https://www.youtube.com/channel/" + r["channel_id"],
-                          r["subs"], r["subs_first"], r["video_count"], r["first_video_at"][:10], r["age"],
-                          f"{r['subs'] / r['age']:.1f}", "https://www.youtube.com/watch?v=" + r["found_video_id"],
-                          cell(r["found_video_title"]), f"{hours}:{minutes:02d}",
-                          r["first_seen"][:16].replace("T", " "), r["last_seen"][:16].replace("T", " "),
-                          r["times_found"]])
-
-    keywords_csv = folder / "keywords.csv"
-    header = not keywords_csv.exists()
-    with keywords_csv.open("a", encoding="utf-8-sig", newline="") as f:
-        out = csv.writer(f)
-        if header:
-            out.writerow(["run_at", "keyword", "found", "blacklisted", "live_or_bad", "wrong_length", "qualified",
-                          "channels", "anomalies", "cut"])
-        out.writerows(funnel)
-
-    (folder / "last_ok.txt").write_text(stamp(now), encoding="utf-8")  # a successful run: both tables are written
+    (folder / "last_ok.txt").write_text(stamp(now), encoding="utf-8")  # a successful run: the data is saved
     return {"keywords": len(found_by), "skipped_keywords": skipped_keywords, "videos": len(video_ids),
-            "qualified": len(qualified), "big": len(big), "anomalies": len(anomalies), "new": len(new_ids),
-            "reported": len(table), "quota_hit": quota_hit, "stale": False}
+            "qualified": len(qualified), "channels": len(big), "anomalies": len(snapshots),
+            "new": sum(s[1] not in known for s in snapshots), "quota_hit": quota_hit, "stale": False,
+            "table": write_table(folder)}
 
 
 def main() -> None:
@@ -418,22 +454,27 @@ def main() -> None:
             if name.strip() == "YT_API_KEY":
                 API_KEY = value.strip(" '\"")
         if not API_KEY:
-            log.error("YT_API_KEY is missing in %s", BASE / ".env")
+            log.error("Впишите ключ в %s строкой YT_API_KEY=...: ключа нет", BASE / ".env")
             sys.exit(1)
         keywords = read_lines(BASE / "keywords.txt")
         if not keywords:
-            log.error("no search phrases in %s", BASE / "keywords.txt")
+            log.error("Впишите фразы в %s, по одной в строке: файл пуст", BASE / "keywords.txt")
             sys.exit(1)
         blacklist = read_lines(BASE / "blacklist.txt") if (BASE / "blacklist.txt").exists() else []
         stats = run(keywords, blacklist, BASE, datetime.now(timezone.utc))
         if stats["keywords"] == 0 and not stats["quota_hit"]:
             sys.exit(1)  # every phrase is blacklisted (run() logged it); a spent quota also has 0 but is no failure
-        log.info("done: %s", " ".join("%s=%s" % item for item in stats.items()))
+        if stats["keywords"] > 0:
+            log.info("%s: аномалий %d (новых %d); каналов %d, видео %d, подошло %d, фраз %d",
+                     "Откройте " + TABLE if stats["table"] else "Закройте " + TABLE + " в Excel", stats["anomalies"],
+                     stats["new"], stats["channels"], stats["videos"], stats["qualified"], stats["keywords"])
         if stats["stale"]:
-            log.error("no successful run for over %d hours", STALE_HOURS)
+            log.error("Проверьте интернет, ключ API и finder.log: "
+                      "успешного запуска не было больше %d часов", STALE_HOURS)
             sys.exit(1)
     except Exception as err:
-        log.exception("run failed %s", error_reason(err))  # the traceback only shows "HTTP Error 403: Forbidden"
+        # the traceback only shows "HTTP Error 403: Forbidden"; error_reason() has the API's reason
+        log.exception("Посмотрите причину ниже: запуск не удался (%s)", error_reason(err))
         sys.exit(1)
 
 
