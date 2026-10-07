@@ -1,0 +1,153 @@
+# Чёрный список ЦА (целевой аудитории): страны, чьих зрителей и чью культуру убираем из выдачи.
+# Любое попадание убирает видео, а с ним и канал. Сколько видео убрано по каждой фразе, видно
+# в листе «Фразы», колонка «Чёрный список ЦА».
+#
+# Строки бывают трёх видов:
+#   страна: XX   двухбуквенный код страны. Убирает канал с этой страной в профиле, а также видео
+#                или канал с языком вида en-XX.
+#   язык: xx     код языка (hi, id, fil...). Убирает видео или канал с этим языком.
+#   слово        слово или фраза. Ищется целым словом в названии видео, названии канала и тегах,
+#                регистр не важен. Фраза поиска, где есть такое слово, не ищется вообще.
+# Названия на индийских письменностях убираются при строке «страна: IN», с буквами урду: при «страна: PK».
+# Чтобы вернуть страну в выдачу, удалите её блок целиком.
+
+# Индия
+страна: IN
+язык: hi
+язык: ta
+язык: te
+язык: mr
+язык: gu
+язык: kn
+язык: ml
+язык: pa
+язык: bho
+india
+indian
+hindi
+hindustani
+bharat
+bollywood
+tollywood
+kollywood
+desi
+punjabi
+bhojpuri
+haryanvi
+rajasthani
+marathi
+gujarati
+tamil
+telugu
+kannada
+malayalam
+bhajan
+bhajans
+kirtan
+aarti
+carnatic
+raga
+raag
+ghazal
+gazal
+filmi
+filmy
+geet
+gaane
+purane
+purani
+sadabahar
+t-series
+tseries
+zee music
+saregama
+tips official
+tipsofficial
+arijit singh
+lata mangeshkar
+kishore kumar
+mohammed rafi
+asha bhosle
+udit narayan
+alka yagnik
+kumar sanu
+sonu nigam
+shreya ghoshal
+a r rahman
+ar rahman
+
+# Пакистан
+страна: PK
+язык: ur
+язык: sd
+язык: pa
+pakistan
+pakistani
+urdu
+punjabi
+lahore
+karachi
+islamabad
+lollywood
+qawwali
+atif aslam
+rahat fateh ali khan
+nusrat fateh ali khan
+
+# Индонезия
+страна: ID
+язык: id
+язык: jv
+язык: su
+indonesia
+indonesian
+jakarta
+nusantara
+bahasa
+lagu
+dangdut
+koplo
+campursari
+gamelan
+javanese
+sundanese
+jawa
+tembang
+
+# Филиппины
+страна: PH
+язык: fil
+язык: tl
+язык: ceb
+язык: ilo
+philippines
+philippine
+filipino
+filipina
+pilipino
+pinoy
+pinay
+tagalog
+bisaya
+cebuano
+visayan
+manila
+opm
+
+# Нигерия
+страна: NG
+язык: yo
+язык: ig
+язык: ha
+язык: pcm
+nigeria
+nigerian
+naija
+nollywood
+lagos
+abuja
+yoruba
+igbo
+hausa
+afrobeat
+afrobeats

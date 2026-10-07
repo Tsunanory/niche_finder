@@ -6,6 +6,7 @@ ambient
 дождь
 jazz cafe
 lofi girl
+ASMR
 # stems, so other Russian word forms match too
 камин
 дожд
