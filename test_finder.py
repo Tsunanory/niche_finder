@@ -1,3 +1,4 @@
+import http.client
 import io
 import json
 import sqlite3
@@ -15,7 +16,8 @@ NOW = datetime(2026, 10, 7, 3, 0, tzinfo=timezone.utc)
 
 def http_error(code, reason):
     body = json.dumps({"error": {"code": code, "errors": [{"reason": reason}]}}).encode()
-    return urllib.error.HTTPError("https://example.invalid", code, reason, {}, io.BytesIO(body))
+    phrase = http.HTTPStatus(code).phrase  # as on the wire; the API reason lives only in the JSON body
+    return urllib.error.HTTPError("https://example.invalid", code, phrase, {}, io.BytesIO(body))
 
 
 def search_page(ids, next_token=None):
@@ -120,6 +122,17 @@ class ApiTest(unittest.TestCase):
             self.assertEqual(finder.api("videos", id="x"), {})
         self.assertEqual(sent[0].get_header("X-goog-api-key"), "SECRETKEY")  # urllib capitalizes header names
         self.assertNotIn("SECRETKEY", sent[0].full_url)
+
+
+class ErrorReasonTest(unittest.TestCase):
+    def test_reason_for_any_exception(self):
+        unreadable = urllib.error.HTTPError("https://example.invalid", 502, "Bad Gateway", {}, io.BytesIO(b"<html>"))
+        cases = [(http_error(403, "quotaExceeded"), "quotaExceeded"),  # the API reason from the JSON body
+                 (unreadable, "502"),                                   # no usable body: the status code
+                 (TimeoutError("timed out"), "TimeoutError"),           # not an HTTPError: the class name
+                 (http.client.IncompleteRead(b""), "IncompleteRead")]
+        for err, reason in cases:
+            self.assertEqual(finder.error_reason(err), reason)
 
 
 class OldestUploadTest(unittest.TestCase):
@@ -307,6 +320,40 @@ class RunTest(unittest.TestCase):
         self.assertIn("TimeoutError", text)
         self.assertFalse(stats["quota_hit"])
         self.assertEqual(set(self.rows()), {"C_new", "C_hidden"})
+
+    def test_truncated_response_mid_run_keeps_collected_results(self):  # HTTPException, not an OSError
+        stats, text = self.run_with_search_error_on_b(http.client.IncompleteRead(b"{"))
+        self.assertIn("IncompleteRead", text)
+        self.assertFalse(stats["quota_hit"])
+        self.assertEqual(set(self.rows()), {"C_new", "C_hidden"})
+
+    def test_channel_checks_stop_at_an_error_and_keep_confirmed_anomalies(self):
+        self.fake.playlists[("UU_old", None)] = ("error", 503, "backendError")  # 2nd of the 3 big channels
+        with self.assertLogs("finder", level="WARNING") as logs:
+            stats = self.run_finder(["a"], NOW)
+        self.assertIn("channel checks stopped at 2 of 3 (backendError)", " ".join(logs.output))
+        self.assertEqual((stats["big"], stats["anomalies"]), (3, 1))
+        self.assertEqual(set(self.rows()), {"C_new"})  # the one confirmed before the error is stored
+        self.assertIn("New Lofi Channel", self.report.read_text(encoding="utf-8"))
+        playlists = [p["playlistId"] for ep, p in self.fake.calls if ep == "playlistItems"]
+        self.assertEqual(playlists, ["UU_new", "UU_old"])  # the 3rd channel is never requested
+
+
+class MainTest(unittest.TestCase):
+    def test_failure_log_names_the_api_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".env").write_text("YT_API_KEY=k\n", encoding="utf-8")
+            (Path(tmp) / "keywords.txt").write_text("lofi\n", encoding="utf-8")
+            with (mock.patch.object(finder, "BASE", Path(tmp)),
+                  mock.patch.object(finder, "API_KEY", None),  # main() sets it; restored afterwards
+                  mock.patch.object(finder, "api", side_effect=http_error(403, "accessNotConfigured")),
+                  mock.patch.object(finder.logging, "basicConfig"),  # no handlers leak into other tests
+                  mock.patch.object(finder.logging, "FileHandler"),  # and no log file is left open
+                  self.assertLogs("finder", level="ERROR") as logs,
+                  self.assertRaises(SystemExit) as raised):
+                finder.main()
+        self.assertEqual(raised.exception.code, 1)
+        self.assertIn("accessNotConfigured", " ".join(logs.output))
 
 
 if __name__ == "__main__":

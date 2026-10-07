@@ -6,6 +6,7 @@
 - It calls no LLM, only the YouTube Data API.
 """
 import html
+import http.client
 import json
 import logging
 import random
@@ -32,6 +33,7 @@ RETENTION_DAYS = 30
 API_KEY: str | None = None  # set by main()
 log = logging.getLogger("finder")
 
+NETWORK_ERRORS = (OSError, http.client.HTTPException)  # HTTPError, timeouts, dropped or truncated responses
 DURATION = re.compile(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?")
 SCHEMA = """CREATE TABLE IF NOT EXISTS anomalies (
   channel_id TEXT PRIMARY KEY,
@@ -91,11 +93,12 @@ def api(endpoint: str, **params) -> dict:
         return json.load(response)
 
 
-def error_reason(err: urllib.error.HTTPError) -> str:
+def error_reason(err: Exception) -> str:
+    """Short reason code only, never message text: the API reason of an HTTPError, else its status or class name."""
     try:
         return json.load(err)["error"]["errors"][0]["reason"]
-    except Exception:  # unreadable or unexpected error body
-        return str(err.code)
+    except Exception:  # not an HTTPError, or an unreadable or unexpected error body
+        return str(getattr(err, "code", type(err).__name__))
 
 
 def search_video_ids(keyword: str, published_after: str) -> Iterator[str]:
@@ -175,10 +178,10 @@ def run(keywords: list[str], db_path: Path, report_path: Path, now: datetime) ->
         for index, keyword in enumerate(keywords, 1):
             for video_id in search_video_ids(keyword, published_after):  # one by one, so a failure keeps the rest
                 video_ids[video_id] = None
-    except OSError as err:  # HTTPError, timeouts, dropped connections
+    except NETWORK_ERRORS as err:
         if not video_ids:
             raise  # nothing collected: bad key or config, or no quota left, stay loud
-        reason = error_reason(err) if isinstance(err, urllib.error.HTTPError) else type(err).__name__
+        reason = error_reason(err)
         quota_hit = "quota" in reason.lower()
         log.warning("search stopped at keyword %d of %d (%s), finishing with %d videos",
                     index, len(keywords), reason, len(video_ids))
@@ -186,8 +189,12 @@ def run(keywords: list[str], db_path: Path, report_path: Path, now: datetime) ->
     long = long_videos(list(video_ids))
     big = big_channels(list(long))
     anomalies = []
-    for ch in big:
-        first = oldest_upload(ch["uploads"], cutoff)
+    for index, ch in enumerate(big, 1):
+        try:
+            first = oldest_upload(ch["uploads"], cutoff)
+        except NETWORK_ERRORS as err:  # keep what is confirmed; a persistent outage means hundreds of slow failures
+            log.warning("channel checks stopped at %d of %d (%s)", index, len(big), error_reason(err))
+            break
         if first is not None:
             v = long[ch["channel_id"]]
             anomalies.append({**ch, "first_video_at": stamp(first), "now": stamp(now), "found_video_id": v["video_id"],
@@ -247,8 +254,8 @@ def main() -> None:
             sys.exit(1)
         stats = run(keywords, BASE / "finder.db", BASE / "report.html", datetime.now(timezone.utc))
         log.info("done: %s", " ".join("%s=%s" % item for item in stats.items()))
-    except Exception:
-        log.exception("run failed")
+    except Exception as err:
+        log.exception("run failed %s", error_reason(err))  # the traceback only shows "HTTP Error 403: Forbidden"
         sys.exit(1)
 
 
