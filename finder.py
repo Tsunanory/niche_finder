@@ -13,6 +13,7 @@ import http.client
 import json
 import logging
 import math
+import os
 import random
 import re
 import sqlite3
@@ -20,10 +21,12 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from collections.abc import Iterator
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 BASE = Path(__file__).resolve().parent
 MIN_SUBS = 1000
@@ -84,6 +87,77 @@ def parse_duration(iso: str) -> int:
 
 def stamp(dt: datetime) -> str:
     return dt.isoformat(timespec="seconds")
+
+
+XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")  # not allowed in XML 1.0
+MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+PKG_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+
+
+def xml_text(value) -> str:
+    return escape(XML_BAD.sub("", str(value)), {'"': "&quot;"})
+
+
+def xlsx_cell(ref: str, value) -> str:
+    """One cell: a number, a clickable https link, or text (inline, so it is never run as a formula)."""
+    if value is None or value == "":
+        return ""
+    if isinstance(value, (int, float)):
+        return '<c r="%s"><v>%s</v></c>' % (ref, value)
+    text = xml_text(value)
+    if text.startswith("https://"):
+        formula = xml_text('HYPERLINK("%s")' % str(value).replace('"', '""'))
+        return '<c r="%s" t="str"><f>%s</f><v>%s</v></c>' % (ref, formula, text)
+    return '<c r="%s" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>' % (ref, text)
+
+
+def write_xlsx(path: Path, sheets: list[tuple[str, list[float], list[list]]], active: int = 0) -> None:
+    """A minimal Excel workbook: per sheet (name, column widths, rows), the first row frozen as the header.
+
+    Written to a temporary file first: a PermissionError (the file is open in Excel) leaves the old file intact.
+    """
+    numbers = range(1, len(sheets) + 1)
+    types = (XML_HEAD + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+             '<Default Extension="xml" ContentType="application/xml"/>'
+             '<Override PartName="/xl/workbook.xml" '
+             'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+             + "".join('<Override PartName="/xl/worksheets/sheet%d.xml" '
+                       'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' % i
+                       for i in numbers) + "</Types>")
+    root_rels = (XML_HEAD + '<Relationships xmlns="%s"><Relationship Id="rId1" Type="%s/officeDocument" '
+                 'Target="xl/workbook.xml"/></Relationships>' % (PKG_NS, REL_NS))
+    book = (XML_HEAD + '<workbook xmlns="%s" xmlns:r="%s"><bookViews><workbookView activeTab="%d"/></bookViews>'
+            '<sheets>%s</sheets></workbook>'
+            % (MAIN_NS, REL_NS, active, "".join('<sheet name="%s" sheetId="%d" r:id="rId%d"/>' % (xml_text(name), i, i)
+                                                for i, (name, _, _) in zip(numbers, sheets))))
+    book_rels = (XML_HEAD + '<Relationships xmlns="%s">%s</Relationships>'
+                 % (PKG_NS, "".join('<Relationship Id="rId%d" Type="%s/worksheet" Target="worksheets/sheet%d.xml"/>'
+                                    % (i, REL_NS, i) for i in numbers)))
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("[Content_Types].xml", types)
+            z.writestr("_rels/.rels", root_rels)
+            z.writestr("xl/workbook.xml", book)
+            z.writestr("xl/_rels/workbook.xml.rels", book_rels)
+            for i, (_, widths, rows) in zip(numbers, sheets):
+                cols = "".join('<col min="%d" max="%d" width="%s" customWidth="1"/>' % (c, c, w)
+                               for c, w in enumerate(widths, 1))
+                data = "".join('<row r="%d">%s</row>' % (r, "".join(xlsx_cell("%s%d" % (chr(65 + c), r), v)
+                                                                    for c, v in enumerate(row)))
+                               for r, row in enumerate(rows, 1))  # ponytail: columns A-Z only, the tables use 10
+                selected = ' tabSelected="1"' if i - 1 == active else ""
+                z.writestr("xl/worksheets/sheet%d.xml" % i,
+                           XML_HEAD + '<worksheet xmlns="%s"><sheetViews><sheetView workbookViewId="0"%s>'
+                           '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView>'
+                           '</sheetViews><cols>%s</cols><sheetData>%s</sheetData></worksheet>'
+                           % (MAIN_NS, selected, cols, data))
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def score(subs: int, age_days: int, video_count: int) -> float:

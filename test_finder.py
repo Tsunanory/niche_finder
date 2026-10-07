@@ -6,10 +6,12 @@ import sqlite3
 import tempfile
 import unittest
 import urllib.error
+import zipfile
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
+from xml.etree import ElementTree as ET
 
 import finder
 
@@ -34,6 +36,33 @@ V1_SCHEMA = """CREATE TABLE anomalies (
   last_seen TEXT NOT NULL,
   times_found INTEGER NOT NULL DEFAULT 1
 )"""
+
+NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+
+
+def read_xlsx(path):
+    """Sheet names with their rows as Python values (the writer's output, read back with ElementTree)."""
+    with zipfile.ZipFile(path) as z:
+        book = ET.fromstring(z.read("xl/workbook.xml"))
+        names = [s.get("name") for s in book.find("m:sheets", NS)]
+        result = []
+        for i, name in enumerate(names, 1):
+            rows = []
+            for row in ET.fromstring(z.read("xl/worksheets/sheet%d.xml" % i)).iter("{%s}row" % NS["m"]):
+                cells = []
+                for c in row:
+                    col = ord(c.get("r")[0]) - 65
+                    cells += [None] * (col - len(cells))
+                    if c.get("t") == "inlineStr":
+                        cells.append(c.find("m:is/m:t", NS).text or "")
+                    elif c.get("t") == "str":
+                        cells.append(c.find("m:v", NS).text)
+                    else:
+                        text = c.find("m:v", NS).text
+                        cells.append(int(text) if float(text).is_integer() else float(text))
+                rows.append(cells)
+            result.append((name, rows))
+        return result
 
 
 def http_error(code, reason):
@@ -975,6 +1004,85 @@ class MainTest(unittest.TestCase):
         with mock.patch.object(finder, "run", return_value=stats) as run:
             finder.main()
         self.assertEqual(run.call_args.args[1], ["Rain", "jazz cafe"])
+
+
+class XlsxTest(unittest.TestCase):
+    SHEETS = [("Фразы", [10, 20], [["Фраза", "Найдено"], ["relax", 250]]),
+              ("2026-10-07 12.00", [9, 45, 13],
+               [["Score", "Ссылка на канал", "Подписчики"], [512.3, "https://www.youtube.com/@x", 5123], [12, None, 1200]])]
+
+    def parts(self, path):
+        with zipfile.ZipFile(path) as z:
+            return {n: ET.fromstring(z.read(n)) for n in z.namelist()}
+
+    def test_round_trip_keeps_names_order_and_typed_cells(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "a.xlsx"
+            finder.write_xlsx(path, self.SHEETS)
+            self.assertEqual(read_xlsx(path), [
+                ("Фразы", [["Фраза", "Найдено"], ["relax", 250]]),
+                ("2026-10-07 12.00", [["Score", "Ссылка на канал", "Подписчики"],
+                                      [512.3, "https://www.youtube.com/@x", 5123], [12, None, 1200]])])
+
+    def test_every_part_is_well_formed_and_the_package_is_complete(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "a.xlsx"
+            finder.write_xlsx(path, self.SHEETS)
+            parts = self.parts(path)  # ET.fromstring raises on malformed XML
+        ct = "{http://schemas.openxmlformats.org/package/2006/content-types}Override"
+        self.assertEqual({o.get("PartName") for o in parts["[Content_Types].xml"].iter(ct)},
+                         {"/xl/workbook.xml", "/xl/worksheets/sheet1.xml", "/xl/worksheets/sheet2.xml"})
+        rel = "{http://schemas.openxmlformats.org/package/2006/relationships}Relationship"
+        self.assertEqual([r.get("Target") for r in parts["xl/_rels/workbook.xml.rels"].iter(rel)],
+                         ["worksheets/sheet1.xml", "worksheets/sheet2.xml"])
+        self.assertEqual([r.get("Target") for r in parts["_rels/.rels"].iter(rel)], ["xl/workbook.xml"])
+
+    def test_active_sheet_frozen_header_and_widths(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "a.xlsx"
+            finder.write_xlsx(path, self.SHEETS, active=1)
+            parts = self.parts(path)
+        self.assertEqual(parts["xl/workbook.xml"].find("m:bookViews/m:workbookView", NS).get("activeTab"), "1")
+        sheets = [parts["xl/worksheets/sheet%d.xml" % i] for i in (1, 2)]
+        self.assertEqual([s.find("m:sheetViews/m:sheetView", NS).get("tabSelected") for s in sheets], [None, "1"])
+        self.assertEqual([s.find("m:sheetViews/m:sheetView/m:pane", NS).get("ySplit") for s in sheets], ["1", "1"])
+        self.assertEqual([[c.get("width") for c in s.iter("{%s}col" % NS["m"])] for s in sheets],
+                         [["10", "20"], ["9", "45", "13"]])
+
+    def test_a_link_cell_is_a_hyperlink_formula_with_the_url_cached(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "a.xlsx"
+            finder.write_xlsx(path, self.SHEETS)
+            cell = self.parts(path)["xl/worksheets/sheet2.xml"].find(".//m:c[@r='B2']", NS)
+        self.assertEqual(cell.get("t"), "str")
+        self.assertEqual(cell.find("m:f", NS).text, 'HYPERLINK("https://www.youtube.com/@x")')
+        self.assertEqual(cell.find("m:v", NS).text, "https://www.youtube.com/@x")
+
+    def test_text_is_escaped_and_control_characters_and_lone_surrogates_are_removed(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "a.xlsx"
+            finder.write_xlsx(path, [('a <b> & "c" \x07\x0b end ', [10], [["h"], [" pad "]])])
+            self.assertEqual(read_xlsx(path), [('a <b> & "c"  end ', [["h"], [" pad "]])])
+            finder.write_xlsx(path, [("x\ud800y", [10], [["h"]])])
+            self.assertEqual(read_xlsx(path), [("xy", [["h"]])])
+
+    def test_writing_twice_replaces_the_file_and_leaves_no_tmp(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "a.xlsx"
+            finder.write_xlsx(path, [("one", [10], [["h"]])])
+            finder.write_xlsx(path, [("two", [10], [["h"]])])
+            self.assertEqual(read_xlsx(path), [("two", [["h"]])])
+            self.assertEqual([p.name for p in Path(d).iterdir()], ["a.xlsx"])
+
+    def test_a_locked_file_raises_and_stays_unchanged_with_no_tmp(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "a.xlsx"
+            finder.write_xlsx(path, [("old", [10], [["h"]])])
+            with mock.patch("finder.os.replace", side_effect=PermissionError):
+                with self.assertRaises(PermissionError):
+                    finder.write_xlsx(path, [("new", [10], [["h"]])])
+            self.assertEqual(read_xlsx(path), [("old", [["h"]])])
+            self.assertEqual([p.name for p in Path(d).iterdir()], ["a.xlsx"])
 
 
 if __name__ == "__main__":
