@@ -7,6 +7,8 @@ videos of 20 minutes or longer, ranked by new subscribers per day.
 - Outputs: `аномалии.xlsx` (sheet "Фразы" with the per-phrase funnel, then one sheet per run, newest first, each
   channel with its subscribers, age, score and most-viewed 20+ minute video as of that run), `finder.db` (every run's
   snapshots), `finder.log`, `last_ok.txt` (the last successful run, for the 30-hour alarm).
+- A complete run (no search or channel-check error) is done at most once per 20 hours; an incomplete one does not
+  count, so the next scheduled try carries on.
 - It calls no LLM, only the YouTube Data API.
 """
 import http.client
@@ -38,6 +40,7 @@ MAX_SEARCH_PAGES = 5
 MAX_PLAYLIST_PAGES = 200
 MAX_RUN_SHEETS = 90
 STALE_HOURS = 30  # no successful run for longer than this is an error
+RUN_EVERY_HOURS = 20  # at most one complete run per this many hours: the daily scheduler retries must not all search
 TABLE = "аномалии.xlsx"
 API_KEY: str | None = None  # set by main()
 log = logging.getLogger("finder")
@@ -50,7 +53,7 @@ BAD_ITEM = (KeyError, TypeError, ValueError, AttributeError)  # a malformed API 
 # (AttributeError: .get() on a null parent, where subscripting would raise TypeError)
 DURATION = re.compile(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?")
 SCHEMA = """DROP TABLE IF EXISTS anomalies;
-CREATE TABLE IF NOT EXISTS runs (run_at TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS runs (run_at TEXT PRIMARY KEY, complete INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS snapshots (
   run_at TEXT NOT NULL,
   channel_id TEXT NOT NULL,
@@ -293,8 +296,9 @@ def channel_uploads(uploads_id: str, cutoff: datetime) -> tuple[datetime, list[s
                 date = datetime.fromisoformat(details["videoPublishedAt"])
                 if date < cutoff:
                     return None
+                video_id = str(details["videoId"])  # read first: an item without one is ignored whole, even its date
                 oldest = date if oldest is None else min(oldest, date)
-                video_ids.append(details["videoId"])
+                video_ids.append(video_id)
             except BAD_ITEM:
                 pass  # no usable date (no contentDetails, null, unparseable): ignore the item
         if not response.get("nextPageToken"):
@@ -366,14 +370,24 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime) 
     searched = [k for k in keywords if not any(term in k.casefold() for term in terms)]  # a copy, shuffled below
     skipped_keywords = len(keywords) - len(searched)
     empty = {"keywords": 0, "skipped_keywords": skipped_keywords, "videos": 0, "qualified": 0, "channels": 0,
-             "anomalies": 0, "new": 0, "quota_hit": False, "stale": False, "table": False}
+             "anomalies": 0, "new": 0, "quota_hit": False, "stale": False, "table": False, "recent": False}
     if not searched:
         log.error("Исправьте keywords.txt или blacklist.txt: все фразы (%d) попали в чёрный список", skipped_keywords)
         return empty
+    if (folder / "finder.db").exists():
+        with closing(sqlite3.connect(folder / "finder.db")) as con:
+            con.executescript(SCHEMA)
+            last = con.execute("SELECT max(run_at) FROM runs WHERE complete = 1").fetchone()[0]
+        if last and now - datetime.fromisoformat(last) < timedelta(hours=RUN_EVERY_HOURS):
+            log.info("Ничего делать не нужно: полный поиск уже был %.1f ч назад, "
+                     "следующий не раньше чем через %d ч после него",
+                     (now - datetime.fromisoformat(last)).total_seconds() / 3600, RUN_EVERY_HOURS)
+            return {**empty, "recent": True, "table": write_table(folder)}
     random.shuffle(searched)
     found_by = {}  # keyword -> its video ids (a dict is an ordered set)
     video_ids = {}  # all of them, once each
     cut = set()  # keywords an error stopped after they had found something
+    complete = True  # no search error and no stopped channel check: only then does it count for the 20-hour pause
     quota_hit = False
     try:
         for index, keyword in enumerate(searched, 1):
@@ -382,6 +396,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime) 
                 ids[video_id] = None
                 video_ids[video_id] = None
     except NETWORK_ERRORS as err:
+        complete = False
         reason = error_reason(err)
         # an exhausted search bucket answers 429 rateLimitExceeded (probed), not 403 quotaExceeded
         quota_hit = "quota" in reason.lower() or (isinstance(err, urllib.error.HTTPError) and err.code == 429)
@@ -416,6 +431,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime) 
             except NETWORK_ERRORS as err:  # keep what is confirmed; a persistent outage means hundreds of slow failures
                 log.warning("Ничего делать не нужно: проверка каналов остановлена на %d из %d (%s), "
                             "проверенные сохранены", index, len(big), error_reason(err))
+                complete = False
                 break
             if up:
                 top = top or {}
@@ -433,7 +449,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime) 
                            buckets.count("too_short"), buckets.count("qualified"), len(channels),
                            len(channels & anomaly_ids), 1 if keyword in cut else 0))
         with con:  # one transaction: a run is all there or not at all
-            con.execute("INSERT INTO runs VALUES (?)", (stamp(now),))
+            con.execute("INSERT INTO runs VALUES (?, ?)", (stamp(now), 1 if complete else 0))
             con.executemany("INSERT INTO snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?)", snapshots)
             con.executemany("INSERT INTO funnel VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", funnel)
 
@@ -441,7 +457,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime) 
     return {"keywords": len(found_by), "skipped_keywords": skipped_keywords, "videos": len(video_ids),
             "qualified": len(qualified), "channels": len(big), "anomalies": len(snapshots),
             "new": sum(s[1] not in known for s in snapshots), "quota_hit": quota_hit, "stale": False,
-            "table": write_table(folder)}
+            "table": write_table(folder), "recent": False}
 
 
 def main() -> None:
@@ -462,8 +478,8 @@ def main() -> None:
             sys.exit(1)
         blacklist = read_lines(BASE / "blacklist.txt") if (BASE / "blacklist.txt").exists() else []
         stats = run(keywords, blacklist, BASE, datetime.now(timezone.utc))
-        if stats["keywords"] == 0 and not stats["quota_hit"]:
-            sys.exit(1)  # every phrase is blacklisted (run() logged it); a spent quota also has 0 but is no failure
+        if stats["keywords"] == 0 and not stats["quota_hit"] and not stats["recent"]:
+            sys.exit(1)  # every phrase is blacklisted (run() logged it); a spent quota or a recent run is no failure
         if stats["keywords"] > 0:
             log.info("%s: аномалий %d (новых %d); каналов %d, видео %d, подошло %d, фраз %d",
                      "Откройте " + TABLE if stats["table"] else "Закройте " + TABLE + " в Excel", stats["anomalies"],
