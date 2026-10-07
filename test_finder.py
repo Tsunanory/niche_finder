@@ -1,0 +1,249 @@
+import io
+import json
+import sqlite3
+import tempfile
+import unittest
+import urllib.error
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+import finder
+
+NOW = datetime(2026, 10, 7, 3, 0, tzinfo=timezone.utc)
+
+
+def http_error(code, reason):
+    body = json.dumps({"error": {"code": code, "errors": [{"reason": reason}]}}).encode()
+    return urllib.error.HTTPError("https://example.invalid", code, reason, {}, io.BytesIO(body))
+
+
+def search_page(ids, next_token=None):
+    resp = {"items": [{"id": {"kind": "youtube#video", "videoId": i}} for i in ids]}
+    if next_token:
+        resp["nextPageToken"] = next_token
+    return resp
+
+
+def video(vid, channel_id, duration, live="none", title=None):
+    return {"id": vid, "contentDetails": {"duration": duration},
+            "snippet": {"channelId": channel_id, "title": title or vid, "liveBroadcastContent": live}}
+
+
+def channel(cid, subs, uploads, video_count=10, hidden=False, title=None):
+    stats = {"hiddenSubscriberCount": hidden, "videoCount": str(video_count)}
+    if not hidden:
+        stats["subscriberCount"] = str(subs)
+    return {"id": cid, "snippet": {"title": title or cid}, "statistics": stats,
+            "contentDetails": {"relatedPlaylists": {"uploads": uploads}}}
+
+
+def page(dates, next_token=None):
+    items = []
+    for i, d in enumerate(dates):
+        details = {"videoId": "x%d" % i}
+        if d:
+            details["videoPublishedAt"] = d
+        items.append({"contentDetails": details})
+    resp = {"items": items}
+    if next_token:
+        resp["nextPageToken"] = next_token
+    return resp
+
+
+class FakeAPI:
+    """Stands in for finder.api: canned responses by endpoint, records every call.
+
+    A response given as ("error", code, reason) raises a fresh HTTPError on every call.
+    """
+
+    def __init__(self, search=None, videos=None, channels=None, playlists=None):
+        self.search = search or {}        # (q, pageToken or None) -> response
+        self.videos = videos or {}        # video id -> videos.list item
+        self.channels = channels or {}    # channel id -> channels.list item
+        self.playlists = playlists or {}  # (playlistId, pageToken or None) -> response
+        self.calls = []
+
+    def __call__(self, endpoint, **params):
+        self.calls.append((endpoint, params))
+        if any(v is None for v in params.values()):
+            raise AssertionError("a None param would be sent as 'None': %r" % (params,))
+        if endpoint == "search":
+            resp = self.search.get((params["q"], params.get("pageToken")), {"items": []})
+        elif endpoint == "videos":
+            resp = {"items": [self.videos[i] for i in params["id"].split(",") if i in self.videos]}
+        elif endpoint == "channels":
+            resp = {"items": [self.channels[i] for i in params["id"].split(",") if i in self.channels]}
+        elif endpoint == "playlistItems":
+            resp = self.playlists[(params["playlistId"], params.get("pageToken"))]
+        else:
+            raise AssertionError("unexpected endpoint " + endpoint)
+        if isinstance(resp, tuple):
+            raise http_error(resp[1], resp[2])
+        return resp
+
+    def ids_requested(self, endpoint):
+        ids = []
+        for ep, params in self.calls:
+            if ep == endpoint:
+                ids += params["id"].split(",")
+        return ids
+
+
+class ReadLinesTest(unittest.TestCase):
+    def test_handles_bom_crlf_comments_and_blanks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "keywords.txt"
+            path.write_bytes("\ufeff# comment\r\nlofi hip hop\r\n\r\n  sleep music  \r\n".encode("utf-8"))
+            self.assertEqual(finder.read_lines(path), ["lofi hip hop", "sleep music"])
+
+
+class ParseDurationTest(unittest.TestCase):
+    def test_parse_duration(self):
+        cases = {"PT1H": 3600, "PT1H7S": 3607, "PT1H29M56S": 5396, "PT3H5M25S": 11125,
+                 "PT40M50S": 2450, "P0D": 0, "P1DT2H": 93600, "PT45S": 45, "PT4H": 14400,
+                 "garbage": 0}
+        for text, seconds in cases.items():
+            self.assertEqual(finder.parse_duration(text), seconds, text)
+
+
+class OldestUploadTest(unittest.TestCase):
+    cutoff = NOW - timedelta(days=90)
+
+    def test_stops_paging_at_first_old_video(self):
+        fake = FakeAPI(playlists={
+            ("UU1", None): page(["2026-10-01T00:00:00Z", "2026-09-01T00:00:00Z"], "p2"),
+            ("UU1", "p2"): page(["2026-08-01T00:00:00Z", "2026-05-01T00:00:00Z"], "p3"),
+        })
+        with mock.patch.object(finder, "api", fake):
+            self.assertIsNone(finder.oldest_upload("UU1", self.cutoff))
+        self.assertEqual(len(fake.calls), 2)  # page p3 is never requested
+
+    def test_returns_oldest_date_when_all_uploads_are_young(self):
+        fake = FakeAPI(playlists={
+            ("UU2", None): page(["2026-10-01T00:00:00Z", None], "p2"),
+            ("UU2", "p2"): page(["2026-08-20T10:00:00Z", "2026-09-15T00:00:00Z"]),
+        })
+        with mock.patch.object(finder, "api", fake):
+            first = finder.oldest_upload("UU2", self.cutoff)
+        self.assertEqual(first, datetime(2026, 8, 20, 10, 0, tzinfo=timezone.utc))
+        self.assertEqual(str(fake.calls[0][1]["maxResults"]), "50")
+
+    def test_missing_playlist_is_not_an_anomaly(self):
+        fake = FakeAPI(playlists={("UU3", None): ("error", 404, "playlistNotFound")})
+        with mock.patch.object(finder, "api", fake):
+            self.assertIsNone(finder.oldest_upload("UU3", self.cutoff))
+
+
+class RunTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = Path(tmp.name) / "finder.db"
+        self.report = Path(tmp.name) / "report.html"
+        patcher = mock.patch.object(finder.random, "shuffle", lambda seq: None)  # fixed keyword order
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.fake = FakeAPI(
+            search={
+                ("a", None): search_page(["v_new", "v_short", "v_live", "v_old", "v_small", "v_hidden"], "n2"),
+                ("a", "n2"): search_page(["v_new"]),
+                ("b", None): ("error", 403, "quotaExceeded"),
+            },
+            videos={
+                "v_new": video("v_new", "C_new", "PT2H", title="Rain <Lofi> & Chill"),
+                "v_short": video("v_short", "C_short", "PT40M50S"),
+                "v_live": video("v_live", "C_live", "P0D", live="live"),
+                "v_old": video("v_old", "C_old", "PT1H"),
+                "v_small": video("v_small", "C_small", "PT1H30M"),
+                "v_hidden": video("v_hidden", "C_hidden", "PT3H"),
+            },
+            channels={
+                "C_new": channel("C_new", 2500, "UU_new", video_count=12, title="New Lofi Channel"),
+                "C_old": channel("C_old", 50000, "UU_old"),
+                "C_small": channel("C_small", 500, "UU_small"),
+                "C_hidden": channel("C_hidden", None, "UU_hidden", hidden=True, title="Hidden Subs Channel"),
+            },
+            playlists={
+                ("UU_new", None): page(["2026-09-30T00:00:00Z", "2026-08-20T10:00:00Z"]),
+                ("UU_old", None): page(["2026-10-06T00:00:00Z", "2025-01-01T00:00:00Z"]),
+                ("UU_hidden", None): page(["2026-09-01T00:00:00Z"]),
+            },
+        )
+
+    def run_finder(self, keywords, now):
+        with mock.patch.object(finder, "api", self.fake):
+            return finder.run(keywords, self.db, self.report, now)
+
+    def rows(self):
+        con = sqlite3.connect(self.db)
+        con.row_factory = sqlite3.Row
+        try:
+            return {r["channel_id"]: dict(r) for r in con.execute("SELECT * FROM anomalies")}
+        finally:
+            con.close()
+
+    def test_finds_stores_and_reports_anomalies(self):
+        with self.assertLogs("finder", level="WARNING") as logs:
+            stats = self.run_finder(["a", "b"], NOW)
+
+        self.assertIn("quota", " ".join(logs.output).lower())
+        self.assertEqual(stats["anomalies"], 2)
+        self.assertEqual(stats["new"], 2)
+        self.assertEqual(stats["reported"], 2)
+        self.assertTrue(stats["quota_hit"])
+        rows = self.rows()
+        self.assertEqual(set(rows), {"C_new", "C_hidden"})
+        self.assertEqual(rows["C_new"]["subs"], 2500)
+        self.assertEqual(rows["C_new"]["video_count"], 12)
+        self.assertEqual(rows["C_new"]["found_video_id"], "v_new")
+        self.assertEqual(rows["C_new"]["found_video_duration"], 7200)
+        self.assertEqual(rows["C_new"]["times_found"], 1)
+        self.assertTrue(rows["C_new"]["first_video_at"].startswith("2026-08-20T10:00:00"))
+        self.assertIsNone(rows["C_hidden"]["subs"])
+        self.assertEqual(rows["C_hidden"]["hidden"], 1)
+
+        # short, live and small-channel videos never reach the later steps
+        self.assertNotIn("C_short", self.fake.ids_requested("channels"))
+        self.assertNotIn("C_live", self.fake.ids_requested("channels"))
+        playlists = {p["playlistId"] for ep, p in self.fake.calls if ep == "playlistItems"}
+        self.assertEqual(playlists, {"UU_new", "UU_old", "UU_hidden"})
+
+        # search parameters are exactly the spec's
+        first_search = next(p for ep, p in self.fake.calls if ep == "search")
+        self.assertEqual(first_search["publishedAfter"], "2026-10-06T03:00:00Z")
+        expected = {"part": "id", "type": "video", "videoDuration": "long",
+                    "order": "relevance", "maxResults": "50", "q": "a"}
+        for name, value in expected.items():
+            self.assertEqual(str(first_search[name]), value, name)
+        self.assertNotIn("videoCategoryId", first_search)
+
+        html = self.report.read_text(encoding="utf-8")
+        self.assertIn("Rain &lt;Lofi&gt; &amp; Chill", html)
+        self.assertIn("https://www.youtube.com/channel/C_new", html)
+        self.assertIn("NEW", html)
+        self.assertIn("hidden", html)
+        self.assertNotIn("C_old", html)
+        self.assertLess(html.index("New Lofi Channel"), html.index("Hidden Subs Channel"))
+
+    def test_second_run_counts_refinds_and_keeps_first_seen(self):
+        self.run_finder(["a"], NOW)
+        first_seen = self.rows()["C_new"]["first_seen"]
+        stats = self.run_finder(["a"], NOW + timedelta(days=1))
+        row = self.rows()["C_new"]
+        self.assertEqual(row["times_found"], 2)
+        self.assertEqual(row["first_seen"], first_seen)
+        self.assertEqual(stats["new"], 0)
+        self.assertFalse(stats["quota_hit"])
+
+    def test_rows_not_refreshed_for_30_days_are_deleted(self):
+        self.run_finder(["a"], NOW)
+        before = len(self.fake.calls)
+        stats = self.run_finder(["nothing"], NOW + timedelta(days=31))
+        self.assertEqual(self.rows(), {})
+        self.assertEqual(stats["reported"], 0)
+        self.assertEqual([ep for ep, _ in self.fake.calls[before:]], ["search"])  # no empty enrichment calls
+
+
+if __name__ == "__main__":
+    unittest.main()
