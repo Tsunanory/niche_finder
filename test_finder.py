@@ -134,6 +134,11 @@ class ErrorReasonTest(unittest.TestCase):
         for err, reason in cases:
             self.assertEqual(finder.error_reason(err), reason)
 
+    def test_reason_can_be_asked_twice(self):  # an HTTP error body can be read only once
+        err = http_error(403, "accessNotConfigured")
+        self.assertEqual(finder.error_reason(err), "accessNotConfigured")
+        self.assertEqual(finder.error_reason(err), "accessNotConfigured")
+
 
 class EnrichmentTest(unittest.TestCase):
     """Optional API fields can be missing in real responses; one odd item must not crash the day's run."""
@@ -408,8 +413,37 @@ class RunTest(unittest.TestCase):
         self.assertEqual(set(self.rows()), {"C_new", "C_hidden"})  # what "a" found is still stored
 
     def test_error_before_anything_was_collected_raises(self):
+        self.fake.search[("b", None)] = ("error", 403, "accessNotConfigured")  # not a spent quota: stays loud
         with self.assertRaises(urllib.error.HTTPError):
             self.run_finder(["b", "a"], NOW)
+
+    def test_quota_already_used_up_is_a_quiet_no_op(self):
+        self.fake.search[("a", None)] = ("error", 429, "rateLimitExceeded")  # how the exhausted bucket answers
+        with self.assertLogs("finder", level="WARNING") as logs:
+            stats = self.run_finder(["a"], NOW)
+        self.assertEqual(stats, {"videos": 0, "long": 0, "big": 0, "anomalies": 0, "new": 0, "reported": 0,
+                                 "quota_hit": True})
+        self.assertEqual([r.levelname for r in logs.records], ["WARNING"])
+        self.assertIn("quota", logs.output[0].lower())
+        self.assertTrue(logs.output[0].isascii())
+        self.assertEqual([ep for ep, _ in self.fake.calls], ["search"])  # nothing after the failed search
+        self.assertFalse(self.db.exists())
+        self.assertFalse(self.report.exists())
+
+    def test_quota_no_op_leaves_yesterdays_report_alone(self):
+        self.report.write_text("yesterday's report, NEW badges and all", encoding="utf-8")
+        self.fake.search[("a", None)] = ("error", 429, "rateLimitExceeded")
+        with self.assertLogs("finder", level="WARNING"):
+            self.run_finder(["a"], NOW)
+        self.assertEqual(self.report.read_text(encoding="utf-8"), "yesterday's report, NEW badges and all")
+        self.assertFalse(self.db.exists())
+
+    def test_quota_exceeded_403_on_the_first_search_is_also_a_no_op(self):
+        with self.assertLogs("finder", level="WARNING"):
+            stats = self.run_finder(["b"], NOW)  # "b" answers 403 quotaExceeded
+        self.assertTrue(stats["quota_hit"])
+        self.assertEqual(stats["videos"], 0)
+        self.assertFalse(self.db.exists())
 
     def test_rate_limit_mid_run_keeps_collected_results(self):
         stats, text = self.run_with_search_error_on_b(http_error(429, "rateLimitExceeded"))
@@ -477,6 +511,20 @@ class MainTest(unittest.TestCase):
                 finder.main()
         self.assertEqual(raised.exception.code, 1)
         self.assertIn("accessNotConfigured", " ".join(logs.output))
+
+    def test_quota_already_used_up_is_not_a_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".env").write_text("YT_API_KEY=k\n", encoding="utf-8")
+            (Path(tmp) / "keywords.txt").write_text("lofi\n", encoding="utf-8")
+            with (mock.patch.object(finder, "BASE", Path(tmp)),
+                  mock.patch.object(finder, "API_KEY", None),
+                  mock.patch.object(finder, "api", side_effect=http_error(429, "rateLimitExceeded")),
+                  mock.patch.object(finder.logging, "basicConfig"),
+                  mock.patch.object(finder.logging, "FileHandler"),
+                  self.assertLogs("finder", level="WARNING") as logs):
+                finder.main()  # returns normally: exit code 0, so a scheduled re-run is harmless
+            self.assertEqual([r.levelname for r in logs.records], ["WARNING"])  # no ERROR, no traceback
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), [".env", "keywords.txt"])  # nothing written
 
 
 if __name__ == "__main__":

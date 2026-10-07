@@ -96,11 +96,16 @@ def api(endpoint: str, **params) -> dict:
 
 
 def error_reason(err: Exception) -> str:
-    """Short reason code only, never message text: the API reason of an HTTPError, else its status or class name."""
-    try:
-        return json.load(err)["error"]["errors"][0]["reason"]
-    except Exception:  # not an HTTPError, or an unreadable or unexpected error body
-        return str(getattr(err, "code", type(err).__name__))
+    """Short reason code only, never message text: the API reason of an HTTPError, else its status or class name.
+
+    An HTTP error body can be read only once, so the answer is remembered on the exception (run() and main() both ask).
+    """
+    if not hasattr(err, "reason_code"):
+        try:
+            err.reason_code = str(json.load(err)["error"]["errors"][0]["reason"])
+        except Exception:  # not an HTTPError, or an unreadable or unexpected error body
+            err.reason_code = str(getattr(err, "code", type(err).__name__))
+    return err.reason_code
 
 
 def search_video_ids(keyword: str, published_after: str) -> Iterator[str]:
@@ -200,11 +205,15 @@ def run(keywords: list[str], db_path: Path, report_path: Path, now: datetime) ->
             for video_id in search_video_ids(keyword, published_after):  # one by one, so a failure keeps the rest
                 video_ids[video_id] = None
     except NETWORK_ERRORS as err:
-        if not video_ids:
-            raise  # nothing collected: bad key or config, or no quota left, stay loud
         reason = error_reason(err)
         # an exhausted search bucket answers 429 rateLimitExceeded (probed), not 403 quotaExceeded
         quota_hit = "quota" in reason.lower() or (isinstance(err, urllib.error.HTTPError) and err.code == 429)
+        if not video_ids:
+            if not quota_hit:
+                raise  # nothing collected and not a spent quota: a bad key or config stays loud
+            # the bucket may reset late (scheduled re-runs follow): a quiet no-op, yesterday's report stays untouched
+            log.warning("search quota is used up (%s), nothing was done", reason)
+            return {"videos": 0, "long": 0, "big": 0, "anomalies": 0, "new": 0, "reported": 0, "quota_hit": True}
         log.warning("search stopped at keyword %d of %d (%s), finishing with %d videos",
                     index, len(keywords), reason, len(video_ids))
 
