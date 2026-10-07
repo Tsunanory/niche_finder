@@ -34,6 +34,8 @@ API_KEY: str | None = None  # set by main()
 log = logging.getLogger("finder")
 
 NETWORK_ERRORS = (OSError, http.client.HTTPException)  # HTTPError, timeouts, dropped or truncated responses
+BAD_ITEM = (KeyError, TypeError, ValueError, AttributeError)  # a malformed API item is skipped, never fatal
+# (AttributeError: .get() on a null parent, where subscripting would raise TypeError)
 DURATION = re.compile(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?")
 SCHEMA = """CREATE TABLE IF NOT EXISTS anomalies (
   channel_id TEXT PRIMARY KEY,
@@ -107,44 +109,57 @@ def search_video_ids(keyword: str, published_after: str) -> Iterator[str]:
     for _ in range(MAX_SEARCH_PAGES):
         response = api("search", **params)
         for item in response.get("items", []):
-            if "videoId" in item["id"]:
-                yield item["id"]["videoId"]
+            try:
+                video_id = item["id"]["videoId"]
+            except BAD_ITEM:
+                continue  # not a video, or malformed: nothing to collect
+            yield video_id
         if not response.get("nextPageToken"):
             return
         params["pageToken"] = response["nextPageToken"]
 
 
 def long_videos(video_ids: list[str]) -> dict[str, dict]:
-    found, no_duration = {}, []
+    found, skipped = {}, []
     for i in range(0, len(video_ids), 50):
         response = api("videos", part="contentDetails,snippet", id=",".join(video_ids[i:i + 50]))
         for v in response.get("items", []):
-            snippet = v["snippet"]
-            raw = v.get("contentDetails", {}).get("duration")
-            if raw is None:  # real items sometimes have none: skip them, and log which, to learn what they are
-                no_duration.append(v["id"])
-                continue
-            duration = parse_duration(raw)
-            if MIN_DURATION <= duration <= MAX_DURATION and snippet.get("liveBroadcastContent", "none") == "none":
-                found.setdefault(snippet["channelId"],
-                                 {"video_id": v["id"], "title": snippet["title"], "duration": duration})
-    if no_duration:
-        log.info("%d videos without a duration, first 10: %s", len(no_duration), ",".join(no_duration[:10]))
+            vid = "?"
+            try:  # real items sometimes lack fields (a duration, say): such an item is skipped and logged below
+                vid = str(v["id"])
+                snippet = v["snippet"]
+                duration = parse_duration(v["contentDetails"]["duration"])
+                if MIN_DURATION <= duration <= MAX_DURATION and snippet.get("liveBroadcastContent", "none") == "none":
+                    found.setdefault(snippet["channelId"],
+                                     {"video_id": vid, "title": snippet["title"], "duration": duration})
+            except BAD_ITEM:
+                skipped.append(vid)
+    if skipped:
+        log.info("skipped %d videos with missing or invalid fields, first 10: %s",
+                 len(skipped), ",".join(skipped[:10]))
     return found
 
 
 def big_channels(channel_ids: list[str]) -> list[dict]:
-    big = []
+    big, skipped = [], []
     for i in range(0, len(channel_ids), 50):
         response = api("channels", part="snippet,statistics,contentDetails", id=",".join(channel_ids[i:i + 50]))
         for ch in response.get("items", []):
-            stats = ch["statistics"]
-            hidden = stats.get("hiddenSubscriberCount", False)
-            subs = None if hidden else int(stats.get("subscriberCount", 0))
-            if hidden or subs >= MIN_SUBS:
-                big.append({"channel_id": ch["id"], "title": ch["snippet"]["title"], "subs": subs, "hidden": hidden,
-                            "video_count": int(stats.get("videoCount", 0)),
-                            "uploads": ch["contentDetails"]["relatedPlaylists"]["uploads"]})
+            cid = "?"
+            try:  # a channel with missing or invalid fields is skipped and logged below
+                cid = str(ch["id"])
+                stats = ch["statistics"]
+                hidden = stats.get("hiddenSubscriberCount", False)
+                subs = None if hidden else int(stats.get("subscriberCount", 0))
+                if hidden or subs >= MIN_SUBS:
+                    big.append({"channel_id": cid, "title": ch["snippet"]["title"], "subs": subs, "hidden": hidden,
+                                "video_count": int(stats.get("videoCount", 0)),
+                                "uploads": ch["contentDetails"]["relatedPlaylists"]["uploads"]})
+            except BAD_ITEM:
+                skipped.append(cid)
+    if skipped:
+        log.info("skipped %d channels with missing or invalid fields, first 10: %s",
+                 len(skipped), ",".join(skipped[:10]))
     return big
 
 
@@ -159,13 +174,13 @@ def oldest_upload(uploads_id: str, cutoff: datetime) -> datetime | None:
                 return None
             raise
         for item in response.get("items", []):
-            published = item["contentDetails"].get("videoPublishedAt")
-            if not published:
-                continue
-            date = datetime.fromisoformat(published)
-            if date < cutoff:
-                return None
-            oldest = date if oldest is None else min(oldest, date)
+            try:
+                date = datetime.fromisoformat(item["contentDetails"]["videoPublishedAt"])
+                if date < cutoff:
+                    return None
+                oldest = date if oldest is None else min(oldest, date)
+            except BAD_ITEM:
+                pass  # no usable date (no contentDetails, null, unparseable): ignore the item
         if not response.get("nextPageToken"):
             return oldest
         params["pageToken"] = response["nextPageToken"]

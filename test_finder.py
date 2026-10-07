@@ -181,6 +181,58 @@ class EnrichmentTest(unittest.TestCase):
             big = finder.big_channels(["C_nocount"])
         self.assertEqual([c["video_count"] for c in big], [0])
 
+    def test_response_without_items_key_gives_nothing(self):
+        with mock.patch.object(finder, "api", lambda endpoint, **params: {"kind": "youtube#videoListResponse"}):
+            self.assertEqual(finder.long_videos(["v"]), {})
+
+    def test_videos_with_other_missing_or_null_fields_are_skipped(self):
+        no_snippet = video("v_nosnippet", "C1", "PT2H")
+        del no_snippet["snippet"]
+        null_details = video("v_nulldetails", "C2", "PT2H")
+        null_details["contentDetails"] = None
+        null_snippet = video("v_nullsnippet", "C3", "PT2H")
+        null_snippet["snippet"] = None  # .get on a null raises AttributeError, not TypeError
+        with self.assertLogs("finder", level="INFO") as logs:
+            found = self.long_videos([video("v_ok", "C_ok", "PT2H"), no_snippet, null_details, null_snippet])
+        self.assertEqual(list(found), ["C_ok"])
+        self.assertIn("v_nosnippet,v_nulldetails,v_nullsnippet", logs.records[0].getMessage())
+
+    def test_channel_with_missing_fields_is_skipped_and_logged(self):
+        broken = channel("C_broken", 5000, "UU_broken")
+        del broken["contentDetails"]
+        fake = FakeAPI(channels={"C_broken": broken, "C_ok": channel("C_ok", 5000, "UU_ok")})
+        with mock.patch.object(finder, "api", fake), self.assertLogs("finder", level="INFO") as logs:
+            big = finder.big_channels(["C_broken", "C_ok"])
+        self.assertEqual([c["channel_id"] for c in big], ["C_ok"])  # the other channel in the same response survives
+        self.assertEqual([r.levelname for r in logs.records], ["INFO"])
+        self.assertIn("C_broken", logs.records[0].getMessage())
+        self.assertTrue(logs.records[0].getMessage().isascii())
+
+    def test_channel_with_an_unreadable_count_is_skipped(self):
+        bad = channel("C_bad", 5000, "UU_bad")
+        bad["statistics"]["subscriberCount"] = "lots"
+        fake = FakeAPI(channels={"C_bad": bad, "C_ok": channel("C_ok", 5000, "UU_ok")})
+        with mock.patch.object(finder, "api", fake), self.assertLogs("finder", level="INFO") as logs:
+            big = finder.big_channels(["C_bad", "C_ok"])
+        self.assertEqual([c["channel_id"] for c in big], ["C_ok"])
+        self.assertIn("C_bad", logs.records[0].getMessage())
+
+    def test_channel_with_null_statistics_is_skipped(self):
+        null_stats = channel("C_null", 5000, "UU_null")
+        null_stats["statistics"] = None  # .get on a null raises AttributeError, not TypeError
+        fake = FakeAPI(channels={"C_null": null_stats, "C_ok": channel("C_ok", 5000, "UU_ok")})
+        with mock.patch.object(finder, "api", fake), self.assertLogs("finder", level="INFO") as logs:
+            big = finder.big_channels(["C_null", "C_ok"])
+        self.assertEqual([c["channel_id"] for c in big], ["C_ok"])
+        self.assertIn("C_null", logs.records[0].getMessage())
+
+
+class SearchTest(unittest.TestCase):
+    def test_items_without_a_video_id_are_skipped(self):
+        items = [{}, {"id": None}, {"id": {"kind": "youtube#channel", "channelId": "c"}}, {"id": {"videoId": "ok"}}]
+        with mock.patch.object(finder, "api", FakeAPI(search={("q", None): {"items": items}})):
+            self.assertEqual(list(finder.search_video_ids("q", "x")), ["ok"])
+
 
 class OldestUploadTest(unittest.TestCase):
     cutoff = NOW - timedelta(days=90)
@@ -208,6 +260,13 @@ class OldestUploadTest(unittest.TestCase):
         fake = FakeAPI(playlists={("UU3", None): ("error", 404, "playlistNotFound")})
         with mock.patch.object(finder, "api", fake):
             self.assertIsNone(finder.oldest_upload("UU3", self.cutoff))
+
+    def test_items_without_a_usable_date_are_ignored(self):
+        resp = page(["2026-10-01T00:00:00Z", "2026-08-20T10:00:00Z"])
+        resp["items"] += [{}, {"contentDetails": None}, {"contentDetails": {"videoPublishedAt": "yesterday"}}]
+        with mock.patch.object(finder, "api", FakeAPI(playlists={("UU4", None): resp})):
+            first = finder.oldest_upload("UU4", self.cutoff)
+        self.assertEqual(first, datetime(2026, 8, 20, 10, 0, tzinfo=timezone.utc))  # from the usable items only
 
 
 class RunTest(unittest.TestCase):
@@ -390,6 +449,17 @@ class RunTest(unittest.TestCase):
         self.assertIn("New Lofi Channel", self.report.read_text(encoding="utf-8"))
         playlists = [p["playlistId"] for ep, p in self.fake.calls if ep == "playlistItems"]
         self.assertEqual(playlists, ["UU_new", "UU_old"])  # the 3rd channel is never requested
+
+    def test_malformed_api_items_never_abort_the_run(self):
+        self.fake.search[("a", None)] = search_page(["v_new", "v_junk", "v_j2", "v_old", "v_hidden"])
+        self.fake.videos["v_junk"] = {"id": "v_junk"}  # no snippet, no contentDetails
+        self.fake.videos["v_j2"] = video("v_j2", "C_j2", "PT2H")
+        self.fake.channels["C_j2"] = {"id": "C_j2", "snippet": {"title": "No stats"}}  # no statistics or contentDetails
+        self.fake.playlists[("UU_new", None)]["items"].append({})  # a playlist item without contentDetails
+        with self.assertLogs("finder", level="INFO"):
+            stats = self.run_finder(["a"], NOW)
+        self.assertEqual((stats["videos"], stats["long"], stats["big"], stats["anomalies"]), (5, 4, 3, 2))
+        self.assertEqual(set(self.rows()), {"C_new", "C_hidden"})
 
 
 class MainTest(unittest.TestCase):
