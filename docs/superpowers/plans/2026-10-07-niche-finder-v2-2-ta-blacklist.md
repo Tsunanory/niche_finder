@@ -258,3 +258,19 @@ afrobeats
 - [ ] **Step 5: Commit** — `git add finder.py test_finder.py blacklist.txt blacklist_ta.txt && git commit` with the message `feat: black list of TA, ASMR, per-run API call counter` + blank line + the commit trailer from Global Constraints.
 
 ---
+
+## Rulings made during execution
+
+- R9 (review) A TA hit on any video removes that video's channel from the run, same run and stored channels alike (`ta_seen`). Cost if wrong: one false-positive term on one video drops a whole channel.
+- R10 (review) Terms `lagos` and `indian` removed (Spanish "lagos"; "Native American Indian flute" is a big relax niche); about 25 strong terms added. The list is the owner's data: he edits the text file.
+- R11 (review) Script ranges: INDIC = U+0900-094F, 0951-0963, 0966-097F, 0A00-0D7F (not the Om sign, not the dandas, not Bengali); URDU = U+0679 0688 0691 06BA 06C1 06D2 (not U+06BE: ordinary Kurdish/Uyghur "h").
+- R12 (review) `parse_ta` ignores a term without a word character; the file header says comments go on their own lines and that words match whole, so inflected forms are listed separately.
+- R13 The spend line is logged after `run()` and first in the `except` branch of `main()`. It counts whole answers only (Google also charges a cut answer or a 4xx): read it as "at least".
+- R14 Not built: a permanent memory of flagged channels. R9 works per run: a TA channel with no profile country can come back on a day when none of its marked videos is found. Manual path: add the channel's name as a term. Upgrade path: a table of flagged channel ids (and a rule for what editing the list does to it).
+- R15 Integration: v2.2 was built in a git worktree on branch `v2-2-ta-blacklist` (commits on top of 195e19d) because another session had uncommitted Google Sheets edits (`finder.py`, `test_finder.py`, `sheets_webhook.gs`) in the shared folder. Merge after that session commits. Expected conflicts: the `finder.py` docstring "Inputs" paragraph and the constants block after `API_KEY`. Follow-ups after the merge: the Sheets push tests' `Фразы` rows get the new `ta` cell (11 columns); `sheets_webhook.gs` reads the column count from the data and needs no change.
+
+## Deployment additions (when the owner says)
+
+1. Migrate the local test database once before its first v2.2 run: `ALTER TABLE funnel ADD COLUMN ta INTEGER NOT NULL DEFAULT 0` (the INSERTs name their columns, so an appended column is safe). bee gets a fresh database: do not deploy v2.1 to bee first, or its database needs the same step.
+2. Copy `blacklist.txt` (now with ASMR) and the new `blacklist_ta.txt` next to `finder.py` on bee.
+3. The log of every run now ends with the spend line: search calls (limit 100 a day per project) and other calls (limit 10000 units).
