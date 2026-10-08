@@ -1,5 +1,6 @@
-"""Daily YouTube anomaly finder: music channels created under 90 days ago that already post videos of 20 minutes or
-longer, ranked by subscribers per day of the channel's life.
+"""Daily YouTube anomaly finder: music channels that already post videos of 20 minutes or longer, young ones (created
+under 90 days ago) and old ones whose first long video is under 90 days old, ranked by subscribers per day per root of
+their long videos, in four tabs by age and by how many long videos they have.
 
 - Inputs: the API key in `.env` next to this script, as a line `YT_API_KEY=...`; search phrases in `keywords.txt`
   (one per line, `#` starts a comment); optional `blacklist.txt` (same format): a phrase containing one of its terms
@@ -8,37 +9,58 @@ longer, ranked by subscribers per day of the channel's life.
   through is `api()`.
 - Search: every phrase in 24-hour windows going back day by day (up to 90 days), newest first, until the 100 daily
   searches of the project are spent.
+- Long videos: what YouTube's "Videos" tab shows. Shorts never count, live streams neither. They are read from the
+  channel's long-form playlist ("UULF" + the rest of its uploads playlist's id, undocumented), whose size is the
+  channel's count of long videos: a channel with 270 or more does not fit. An old channel is rejected by one call, at
+  the first long video that is 90 days old or older.
+- Anomaly: a channel with 1000+ visible subscribers, not on the black list of TA, whose most viewed long video of 20+
+  minutes in the music category (its "top video") does not have a black-listed word in its title, and that is young,
+  or old with its first long video under 90 days old. The search stage and the crawl check a channel the same way.
+- Score: subscribers / age in days / the square root of the long videos. The age is the channel's creation for a young
+  channel and the date of its first long video for an old one (at least 1 day). A row of before v4 has no count of long
+  videos and counts as 1.
+- Tabs: "Аномалии 1" young channels with at most 30 long videos, "Аномалии 2" young ones with under 270, "Аномалии 3"
+  old ones with at most 30, "Аномалии 4" old ones with under 270; so a young channel with 30 videos is on 1 and 2.
+  Each tab shows the newest run's channels that fit it. A channel is old when it was created 90 or more days before
+  the run.
 - Crawl: after the search, the "featured channels" graph (channelSections.list, one unit per channel, no search quota)
   is walked outward from the channels the search found, CRAWL_DEPTH steps far and while the run has spent fewer than
-  UNITS_PER_RUN non-search units. Young channels it meets that already post a 20+ minute music video are saved as
-  anomalies too, with the channel that features them as their source ("Найден через"); old channels are only walked
-  on from. The white list of TA decides the order of the walk: its channels are opened first. A channel that fails
+  UNITS_PER_RUN non-search units. Channels it meets that fit as above are saved as anomalies too, with the channel
+  that features them as their source ("Найден через"); a channel that does not fit is only walked on from (not when
+  it hits the black list of TA or its top video's title is black-listed, nor when a young channel has no long videos).
+  The white list of TA decides the order of the walk: its channels are opened first. A channel that fails
   with an error is skipped and counted; only a refusal (below) or 5 errors in a row stop the walk.
-  When the day's search quota is already spent and the database holds a young channel, the run does not stop: it
-  checks the known young channels again and crawls from them.
+  When the day's search quota is already spent and the database holds a channel to check again, the run does not
+  stop: it checks the known channels again (young ones, and old ones with a recent first long video) and crawls
+  from them.
 - Loud refusals: a 429 or a quota error from the API is logged as an ERROR at once, naming the limit that refused
-  (per minute: raise PAUSE; per day: the day's quota is spent), and repeated at the very end of the run.
+  (per minute: raise PAUSE; per day: the day's quota is spent), and repeated at the very end of the run. When none
+  of the long-video playlists could be read and 5 or more were missing, that is an ERROR too: YouTube may have dropped
+  them.
 - Black list of TA (countries, languages and words of India, Pakistan, Indonesia, the Philippines and Nigeria): a
   phrase containing one of its words is not searched, a video or channel it matches is dropped and counted in the
-  column "Чёрный список ЦА"; a channel any of whose uploads matches it is dropped too.
+  column "Чёрный список ЦА"; a channel any of whose long videos matches it is dropped too.
 - White list of TA (the USA first, then Germany, France): it removes nothing, it ranks. A channel's rank is the first
-  tag, in the order of the list, that its title, description, language or profile country, or one of its uploads,
-  matches; the crawl opens the best ranks first, and a run sheet lists them first, with the tag in the column
+  tag, in the order of the list, that its title, description, language or profile country, or one of its long videos,
+  matches; the crawl opens the best ranks first, and a tab lists them first, with the tag in the column
   "Белый список ЦА".
 - Lists in a shared Google Sheet: with the lines `SHEETS_WEBHOOK_URL=...` and `SHEETS_WEBHOOK_TOKEN=...` in `.env`
-  (see `sheets_webhook.gs`) every run mirrors its workbook there (tab "Аномалии" = the newest run, then "Списки" and
-  "Фразы"; the older runs stay in the workbook only; the table is pushed once after the search and again after the
-  crawl) and reads the phrases, their black list and the tags of the black and the white list of TA from the tab
-  "Списки" (the files are then only the fallback). A tag such as "Индия" is a human word; what it stands for
+  (see `sheets_webhook.gs`) every run mirrors its workbook there (the four tabs "Аномалии 1" to "Аномалии 4" = the
+  newest run, then "Списки" and "Фразы"; the older runs stay in the workbook only; the table is pushed once after the
+  search and again after the crawl) and reads the phrases, their black list and the tags of the black and the white
+  list of TA from the tab "Списки" (the files are then only the fallback). The script finds each tab by a permanent key sent
+  with it, so the tabs may be renamed. A tag such as "Индия" is a human word; what it stands for
   (countries, languages, words; format in the file) is in `tags_ta.txt` and `tags_white.txt` and is unrolled behind
   the scenes into rules. The order of the white column is the priority.
-- Outputs: `аномалии.xlsx` (sheet "Фразы" with the per-phrase funnel, then one sheet per run, newest first, each
-  channel with its subscribers, age, score, most-viewed 20+ minute music video as of that run, white-list tag and
-  source), `finder.db` (every run's snapshots), `finder.log` (with the API calls each run spent), `last_ok.txt`
-  (the last successful run, for the 30-hour alarm).
+- Outputs: `аномалии.xlsx` (sheet "Фразы" with the per-phrase funnel, the four tabs of the newest run, then one sheet
+  per run, newest first, with all its channels, each with its subscribers, age, long videos, score, most viewed 20+
+  minute music video as of that run, white-list tag, source and the tabs it is on), `finder.db` (every run's
+  snapshots), `finder.log` (with the API calls each run spent), `last_ok.txt` (the last successful run, for the
+  30-hour alarm).
 - A complete run (no search or channel-check error) is done at most once per 20 hours; an incomplete one does not
   count, so the next scheduled try carries on. The crawl comes after the run is saved and does not change that.
-- The last lines of a run are its summary, the API calls it spent and, if there were any, the refusals again.
+- The last lines of a run are its summary (with the channels per tab), the API calls it spent and the long-video
+  playlists it read, and, if there were any, the refusals again.
 - It calls no LLM, only the YouTube Data API.
 """
 import heapq
@@ -46,6 +68,7 @@ import http.client
 import itertools
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -65,7 +88,8 @@ from xml.sax.saxutils import escape
 
 BASE = Path(__file__).resolve().parent
 MIN_SUBS = 1000
-MAX_VIDEOS = 200  # a channel with this many videos or more does not fit
+MAX_VIDEOS = 270  # long videos (those of the "Videos" tab): a channel with this many or more does not fit
+FEW_VIDEOS = 30  # the tabs 1 and 3 hold the channels with at most this many
 MAX_AGE_DAYS = 90
 MIN_DURATION = 1200  # 20 minutes; there is no upper limit
 SEARCH_WINDOW_HOURS = 24
@@ -74,7 +98,6 @@ SEARCH_DAYS = MAX_AGE_DAYS  # 24-hour windows, newest first, every phrase in eac
 MUSIC_CATEGORY = "10"
 MAX_SEARCH_PAGES = 5
 PAUSE = 3  # seconds before every API call, searches included (the owner's pace)
-MAX_PLAYLIST_PAGES = 200
 CRAWL_DEPTH = 4  # steps of "featured channels" away from the found channels; 0 turns the crawl off
 UNITS_PER_RUN = 8000  # of the 10,000 daily non-search units: the crawl stops once the run has spent this many
 CRAWL_ERRORS_IN_A_ROW = 5  # the crawl skips a channel that fails with an error, and stops after this many in a row
@@ -87,13 +110,16 @@ API_KEY: str | None = None  # set by main()
 SHEETS_URL: str | None = None  # the shared Google Sheet's Apps Script web app and its token: both optional, set by main()
 SHEETS_TOKEN: str | None = None
 SHEETS_TIMEOUT = 300  # the script rewrites every missing tab, which can take a while on the first push
-ANOMALIES_TAB = "Аномалии"  # the Sheet's first tab: the channels of the newest run
+ANOMALY_TABS = (  # (key, name, most long videos, old): the Sheet finds a tab by its key, so people may rename it
+    ("anomalies_1", "Аномалии 1", FEW_VIDEOS, False), ("anomalies_2", "Аномалии 2", MAX_VIDEOS - 1, False),
+    ("anomalies_3", "Аномалии 3", FEW_VIDEOS, True), ("anomalies_4", "Аномалии 4", MAX_VIDEOS - 1, True))
 LISTS_TAB = "Списки"  # the tab people edit: columns A to D, the phrases, their black list, the lists of TA
 LIST_KEYS = ("keywords", "blacklist", "ta", "white")  # in the column order; "ta" and "white" hold tag names, not rules
 TAGS_FILE = "tags_ta.txt"  # what each tag of the black list of TA stands for: its countries, languages and words
 WHITE_TAGS_FILE = "tags_white.txt"  # the same for the white list of TA, whose tags are in priority order
 LISTS_CACHE = "lists_cache.json"  # the lists of the last good read of the tab, for when it cannot be read
 CALLS = Counter()  # API answers that came back whole, by endpoint; per process, so one scheduled run is one count
+LONG_PLAYLISTS = Counter()  # long-video playlists of this process: "read" (they exist) and "missing" (a 404)
 REFUSALS: list[str] = []  # a note for every 429 or spent quota of this process, repeated at the end of the run
 log = logging.getLogger("finder")
 logging.addLevelName(logging.INFO, "ИНФО")
@@ -111,12 +137,14 @@ CREATE TABLE IF NOT EXISTS snapshots (
   channel_id TEXT NOT NULL,
   url TEXT NOT NULL,
   subs INTEGER NOT NULL,
-  first_video_at TEXT NOT NULL,  -- the age counts from it: the channel's creation (oldest upload until 2026-10-08)
+  first_video_at TEXT NOT NULL,  -- the channel's creation (its oldest upload until 2026-10-08): a young channel's age
   top_views INTEGER,
   top_title TEXT,
   top_published_at TEXT,
   source TEXT,  -- FROM_SEARCH, or the url of the channel that features this one; NULL in rows of before the crawl
   white TEXT,  -- the title of the white-list tag it matched, or NULL
+  videos INTEGER,  -- its long videos (the "Videos" tab: no Shorts, no live streams); NULL in rows of before v4
+  oldest_at TEXT,  -- the date of its first long video: an old channel's age; NULL in rows of before v4
   PRIMARY KEY (run_at, channel_id)
 );
 CREATE TABLE IF NOT EXISTS funnel (
@@ -140,9 +168,9 @@ def prepare(con: sqlite3.Connection) -> None:
     """Create the tables, and give a snapshots table of an older layout the columns it lacks, keeping its rows."""
     con.executescript(SCHEMA)
     have = {r[1] for r in con.execute("PRAGMA table_info(snapshots)")}
-    for column in ("source", "white"):
+    for column, kind in (("source", "TEXT"), ("white", "TEXT"), ("videos", "INTEGER"), ("oldest_at", "TEXT")):
         if column not in have:
-            con.execute("ALTER TABLE snapshots ADD COLUMN %s TEXT" % column)
+            con.execute("ALTER TABLE snapshots ADD COLUMN %s %s" % (column, kind))
 
 
 def read_lines(path: Path) -> list[str]:
@@ -165,6 +193,34 @@ def stamp(dt: datetime) -> str:
 def age_days(since: datetime, now: datetime) -> int:
     """Whole days since the channel's creation, at least 1: a younger channel (or a PC clock that runs behind) is 1."""
     return max(1, (now - since).days)
+
+
+def score(subs: int, age: int, videos: int | None) -> float:
+    """Subscribers per day of age per square root of the long videos; a row of before v4 has no count (NULL): 1."""
+    return subs / age / math.sqrt(videos or 1)
+
+
+def utc(text) -> datetime | None:
+    """An API timestamp as an aware datetime; None when it is missing, unreadable or has no time zone."""
+    try:
+        when = datetime.fromisoformat(text)
+    except BAD_ITEM:
+        return None
+    return when if when.tzinfo else None
+
+
+def is_old(created: datetime, run_time: datetime) -> bool:
+    """True for a channel created MAX_AGE_DAYS or more before the run: its age counts from its first long video."""
+    return created <= run_time - timedelta(days=MAX_AGE_DAYS)
+
+
+def tabs_of(created: datetime, videos: int | None, run_time: datetime) -> list[int]:
+    """The indexes in ANOMALY_TABS of the tabs a snapshot belongs to: an old channel only to the old tabs, a young one
+    only to the young, and only while its long videos are at most the tab's limit. A row of before v4 (no count) fits
+    none."""
+    old = is_old(created, run_time)
+    return [n for n, (_, _, most, wants_old) in enumerate(ANOMALY_TABS)
+            if wants_old == old and videos is not None and videos <= most]
 
 
 def label(run_at: str) -> str:
@@ -271,20 +327,23 @@ def sheets_call(body: dict, failed: str) -> str | None:
 def push_sheets(sheets: list[tuple[str, list[float], list[list]]]) -> None:
     """Mirror the workbook into the shared Google Sheet through its Apps Script web app; never fatal.
 
-    The tabs go: the newest run (a visitor opens the first tab and wants the channels), "Списки" (people edit it, so
-    the script only sets its place), "Фразы", the older runs. The script replaces "Фразы" every time and writes a run
-    sheet only when it is missing or incomplete, so a push that failed, or that ran twice, is repaired by the next one.
+    `sheets` is the workbook's: "Фразы", then the four anomaly tabs of the newest run, then the older runs, which stay
+    in the workbook only. The tabs go: the four anomaly tabs (a visitor opens the first and wants the channels),
+    "Списки" (people edit it, so the script only sets its place), "Фразы". Every tab carries a stable key besides its
+    name, and the script finds a tab by it, so people may rename a tab. The script replaces the anomaly tabs and "Фразы"
+    every time, so a push that failed, or that ran twice, is repaired by the next one.
     """
     if not (SHEETS_URL and SHEETS_TOKEN):
         return
 
-    def tab(sheet, mode):
+    def tab(key, sheet, mode):
         name, widths, rows = sheet
-        return {"name": name, "mode": mode, "widths": widths, "rows": [[sheets_cell(v) for v in row] for row in rows]}
+        return {"key": key, "name": name, "mode": mode, "widths": widths,
+                "rows": [[sheets_cell(v) for v in row] for row in rows]}
 
-    phrases, *runs = sheets  # the older runs stay in the workbook only
-    tabs = [*(tab((ANOMALIES_TAB, *r[1:]), "replace") for r in runs[:1]), {"name": LISTS_TAB, "mode": "keep"},
-            tab(phrases, "replace")]
+    phrases, *rest = sheets
+    tabs = [*(tab(key, sheet, "replace") for (key, *_), sheet in zip(ANOMALY_TABS, rest)),
+            {"key": "lists", "name": LISTS_TAB, "mode": "keep"}, tab("phrases", phrases, "replace")]
     answer = sheets_call({"sheets": tabs},
                          "Google-таблица не обновилась (%s): данные сохранены, следующий запуск её допишет")
     if answer is not None and not answer.startswith("ok"):
@@ -613,7 +672,7 @@ def big_channels(channel_ids: list[str], ta: dict | None = None, white: list = (
                 subs = int(stats.get("subscriberCount", 0))  # absent when the count is hidden
                 video_count = int(stats.get("videoCount", 0))
                 created = datetime.fromisoformat(snippet["publishedAt"])  # the channel's creation
-                if not stats.get("hiddenSubscriberCount", False) and subs >= MIN_SUBS and video_count < MAX_VIDEOS:
+                if not stats.get("hiddenSubscriberCount", False) and subs >= MIN_SUBS:
                     custom = snippet.get("customUrl", "")
                     path = custom if isinstance(custom, str) and custom.startswith("@") else "channel/" + cid
                     topics = (ch.get("topicDetails") or {}).get("topicCategories")
@@ -632,26 +691,56 @@ def big_channels(channel_ids: list[str], ta: dict | None = None, white: list = (
     return big, flagged
 
 
-def channel_uploads(uploads_id: str) -> list[str] | None:
-    """The ids of the channel's uploads, or None: no playlist, no uploads, or too many of them."""
-    params = {"part": "contentDetails", "playlistId": uploads_id, "maxResults": 50}
-    video_ids = []
-    for _ in range(MAX_PLAYLIST_PAGES):
+def long_uploads(uploads_id: str, cutoff: datetime | None = None) -> list[tuple[str, str | None]] | None:
+    """The channel's long videos, newest first, as (video id, the date it was published or None): what YouTube's
+    "Videos" tab shows, so Shorts and live streams are never in it. They are read from the channel's long-form
+    playlist, "UULF" + the rest of the id of its uploads playlist ("UU...").
+
+    None when the channel does not fit: that playlist is not found (a 404: no long videos) or is empty, its
+    `totalResults` (when a whole number) or the items read reach MAX_VIDEOS, or, only with a `cutoff`, a video was
+    published on or before it. The reading then stops right there, so one call rejects most old channels (an old channel
+    must have shown its first video after the cutoff). A malformed item is skipped; one without a usable date is kept
+    with None and never rejects.
+    """
+    # ponytail: the UULF playlist is undocumented; if YouTube drops it every channel reads as having no long videos
+    # (log_spend() shouts when none is read and many are missing)
+    params = {"part": "contentDetails", "playlistId": "UULF" + uploads_id[2:], "maxResults": 50}
+    found: list[tuple[str, str | None]] = []
+    for _ in range(MAX_VIDEOS // 50 + 2):  # a page without items but with a token cannot loop
         try:
             response = api("playlistItems", **params)
         except urllib.error.HTTPError as err:
             if err.code == 404:
+                LONG_PLAYLISTS["missing"] += 1
                 return None
             raise
+        if "pageToken" not in params:
+            LONG_PLAYLISTS["read"] += 1  # a playlist is counted once, not once per page
+        try:
+            total = response["pageInfo"]["totalResults"]
+        except BAD_ITEM:
+            total = None
+        if isinstance(total, int) and total >= MAX_VIDEOS:
+            return None
         for item in response.get("items", []):
             try:
-                video_ids.append(str(item["contentDetails"]["videoId"]))
+                details = item["contentDetails"]
+                video_id = details["videoId"]
+                published = details.get("videoPublishedAt")
             except BAD_ITEM:
-                pass  # a malformed item is ignored
+                continue  # a malformed item is skipped, never fatal
+            if not (isinstance(video_id, str) and video_id):
+                continue  # no video id: not a video
+            when = utc(published)
+            if cutoff is not None and when is not None and when <= cutoff:
+                return None  # the channel's first video is not recent: no need to read on
+            found.append((video_id, published if when else None))
+        if len(found) >= MAX_VIDEOS:
+            return None
         if not response.get("nextPageToken"):
-            return video_ids or None
+            return found or None
         params["pageToken"] = response["nextPageToken"]
-    return None  # page cap hit with pages left: far too many uploads for a young channel
+    return None  # the page cap hit with pages left: far too many videos
 
 
 def top_video(video_ids: list[str], ta: dict | None = None, white: list = ()) -> dict:
@@ -683,6 +772,31 @@ def top_video(video_ids: list[str], ta: dict | None = None, white: list = ()) ->
     return {**best, "white": rank}
 
 
+def check_channel(ch: dict, cutoff: datetime, ta: dict | None, white: list) -> dict | None:
+    """The one check of a candidate (a big_channels dict), shared by the search stage and the crawl. A young channel
+    (created after `cutoff`) has all its long videos read; an old one only while its first long video is under
+    MAX_AGE_DAYS old (see long_uploads). None when it does not fit: no long videos, MAX_VIDEOS or more of them, or an
+    old channel whose first video is too old or undated. {"ta": True} when any long upload hits the black list of TA.
+    Otherwise {"videos": how many long videos it has, "oldest": the date of the first of them as a stamp (None if none
+    is dated), "top": top_video's answer, "white": the better white rank of the channel and its long uploads}.
+
+    Network errors propagate: each caller has its own policy for them.
+    """
+    young = ch["created"] > cutoff
+    uploads = long_uploads(ch["uploads"], None if young else cutoff)
+    if not uploads:
+        return None
+    dates = [when for _, published in uploads if (when := utc(published))]
+    if not (young or dates):
+        return None  # an old channel's first video cannot be shown to be recent
+    # ponytail: only long videos are read, so a Short never reaches the black list of TA or the white rank
+    top = top_video([video_id for video_id, _ in uploads], ta, white)
+    if top.get("ta"):
+        return {"ta": True}
+    return {"videos": len(uploads), "oldest": stamp(min(dates).astimezone(timezone.utc)) if dates else None,
+            "top": top, "white": min(ch["white"], top["white"])}
+
+
 def featured_channels(channel_id: str) -> list[str]:
     """The ids of the channels this channel features in its channel sections, in order, each once, never itself; an
     empty list when the channel is not found (404) or features nobody. One unit, and none of the search quota."""
@@ -705,23 +819,27 @@ def featured_channels(channel_id: str) -> list[str]:
 def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist: list[str], ta: dict, white: list,
           cutoff: datetime, run_at: str) -> int:
     """Walk outward from the found channels through the channels they feature, and save the new anomalies it meets:
-    young channels with a 20+ minute music upload, which the search phrases never turned up. Returns how many it saved.
+    channels that pass check_channel (young, or old with a first long video under 90 days ago) and have a 20+ minute
+    music upload, which the search phrases never turned up. Returns how many it saved.
 
     `seeds` are (channel id, url, white rank, young) of the channels the search stage ended with; `seen` holds every
     channel id already looked at and grows with every id the walk meets, so nothing is checked twice. The queue serves
     the white list first (the best rank), then young channels before old, then the shallow before the deep. A channel
     that passes channels.list is walked on from while CRAWL_DEPTH has steps left and YouTube does not rule out music for
-    it; young or old, since an old channel may feature young ones. The row of every anomaly is committed at once, so
-    whatever stops the walk, even a killed process, keeps what it found.
+    it; young or old, since an old channel may feature young ones, and an old channel that fails its check (it has no
+    anomaly in it) is walked on from all the same. A hit of the black list of TA, a black-listed title of its top video,
+    and a young channel without long videos stop both saving and walking. The row of every anomaly is committed at once,
+    so whatever stops the walk, even a killed process, keeps what it found.
 
     The walk stops when the queue is empty, when the run has spent UNITS_PER_RUN units, on a refusal (a 429 or a quota
     error: api() has already made it loud), or after CRAWL_ERRORS_IN_A_ROW other errors in a row. One such error, a 403
     on a suspended channel, a private playlist, a 500 or a timeout, only costs the channel it hit: opening a channel
-    (its sections and its kids' channels.list) and checking a young kid (uploads and top video) are separate steps, and
-    a failed one is skipped and counted. Any step that works breaks the streak.
+    (its sections and its kids' channels.list) and checking a kid (long uploads and top video) are separate steps, and
+    a failed one is skipped and counted (a young kid is then dropped, an old one still walked on from). Any step that
+    works breaks the streak.
     """
-    # ponytail: only channels that pass big_channels (1000+ subscribers, under 200 videos, visible count) are walked
-    # on from; the crawl has no row in the funnel of "Фразы"
+    # ponytail: only channels that pass big_channels (1000+ subscribers, visible count) are walked on from; the crawl
+    # has no row in the funnel of "Фразы"
     terms = [term.casefold() for term in blacklist]
     queue: list[tuple] = []
     counter = itertools.count()  # ties go to the earlier one, and the ids are never compared
@@ -761,25 +879,32 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
                     continue  # neither saved nor walked on from
                 young = ch["created"] > cutoff
                 rank = ch["white"]
-                if young:
-                    try:
-                        uploads = channel_uploads(ch["uploads"])
-                        top = top_video(uploads, ta, white) if uploads else None
-                    except NETWORK_ERRORS as err:
-                        skip(err)  # neither saved nor walked on from
+                try:
+                    result = check_channel(ch, cutoff, ta, white)
+                except NETWORK_ERRORS as err:
+                    skip(err)  # a young channel is neither saved nor walked on from, an old one is walked on anyway
+                    if young:
                         continue
+                    result = None
+                else:
                     streak = 0
-                    if not top or top.get("ta") or any(term in top.get("title", "").casefold() for term in terms):
+                if result is None:
+                    if young:
+                        continue  # no long videos: neither saved nor walked on from
+                else:
+                    top = result.get("top", {})
+                    if result.get("ta") or any(term in top.get("title", "").casefold() for term in terms):
                         continue
-                    rank = min(rank, top["white"])
+                    rank = result["white"]
                     if "views" in top:  # a 20+ minute music upload: an anomaly
                         with con:
                             saved += con.execute(
                                 "INSERT OR IGNORE INTO snapshots (run_at, channel_id, url, subs, first_video_at,"
-                                " top_views, top_title, top_published_at, source, white)"
-                                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                " top_views, top_title, top_published_at, source, white, videos, oldest_at)"
+                                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                                 (run_at, ch["channel_id"], ch["url"], ch["subs"], stamp(ch["created"]), top["views"],
-                                 top["title"], top["published_at"], url, white_title(white, rank))).rowcount
+                                 top["title"], top["published_at"], url, white_title(white, rank), result["videos"],
+                                 result["oldest"])).rowcount
                 if depth + 1 < CRAWL_DEPTH and ch["music"]:
                     heapq.heappush(queue, (rank, not young, depth + 1, next(counter), ch["channel_id"], ch["url"]))
             if opened % 50 == 0:
@@ -792,12 +917,25 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
     return saved
 
 
+ANOMALY_HEAD = ["Score", "Ссылка на канал", "Подписчики", "Возраст (дни)", "Всего видео", "Просмотры топ-видео",
+                "Название топ-видео", "Дата топ-видео", "Белый список ЦА", "Найден через"]
+ANOMALY_WIDTHS = [9, 45, 13, 14, 12, 20, 60, 15, 16, 45]
+
+
+def anomaly_row(s: dict) -> list:
+    return [round(s["score"], 1), s["url"], s["subs"], s["age"], s["videos"], s["top_views"], s["top_title"],
+            s["top_published_at"] and s["top_published_at"][:10], s["white"], s["source"] or FROM_SEARCH]
+
+
 def write_table(folder: Path, push: bool = False, white_order=()) -> bool:
     """Rebuild the workbook from the database, and with `push` mirror it to the Google Sheet; False when Excel has the
     workbook open (the data is safe, the next run retries).
 
-    A run sheet lists the channels of the white list first, in the order of `white_order` (the tag titles, the most
-    important first; a channel whose tag is not there, or that has none, comes after them all), then by score.
+    The workbook is "Фразы", the four ANOMALY_TABS (each shows the newest run's channels that fit its rule), then one
+    sheet per run, newest first, with all that run's rows and, in the column "Вкладки", the numbers of the tabs each row
+    fits (none for a row of before v4). A sheet lists the channels of the white list first, in the order of
+    `white_order` (the tag titles, the most important first; a channel whose tag is not there, or that has none, comes
+    after them all), then by score. The age is the tab's: an old channel's counts from its first long video.
     """
     with closing(sqlite3.connect(folder / "finder.db")) as con:
         con.row_factory = sqlite3.Row
@@ -806,10 +944,11 @@ def write_table(folder: Path, push: bool = False, white_order=()) -> bool:
         phrases = [[label(r["run_at"]), r["keyword"], r["found"], r["blacklisted"], r["ta"], r["live_or_bad"],
                     r["too_short"], r["qualified"], r["channels"], r["anomalies"], "да" if r["cut"] else ""]
                    for r in con.execute("SELECT * FROM funnel ORDER BY run_at DESC, keyword")]
-        sheets = [("Фразы", [17, 25, 15, 25, 19, 21, 17, 10, 10, 10, 10],
-                   [["Дата поиска", "Фраза", "Найдено видео", "Чёрный список ключевиков", "Чёрный список ЦА",
-                     "Стрим или без данных", "Короче 20 минут", "Подошло", "Каналов", "Аномалий", "Прервано"],
-                    *phrases])]
+        phrase_sheet = ("Фразы", [17, 25, 15, 25, 19, 21, 17, 10, 10, 10, 10],
+                        [["Дата поиска", "Фраза", "Найдено видео", "Чёрный список ключевиков", "Чёрный список ЦА",
+                          "Стрим или без данных", "Короче 20 минут", "Подошло", "Каналов", "Аномалий", "Прервано"],
+                         *phrases])
+        tabs, runs = [], []
         names = set()
         for (run_at,) in con.execute("SELECT run_at FROM runs ORDER BY run_at DESC").fetchall():
             name = label(run_at)
@@ -818,17 +957,23 @@ def write_table(folder: Path, push: bool = False, white_order=()) -> bool:
             if len(names) == MAX_RUN_SHEETS:
                 break
             names.add(name)
+            run_time = datetime.fromisoformat(run_at)
             snapshots = [dict(r) for r in con.execute("SELECT * FROM snapshots WHERE run_at = ?", (run_at,))]
             for s in snapshots:
-                s["age"] = age_days(datetime.fromisoformat(s["first_video_at"]), datetime.fromisoformat(run_at))
-                s["score"] = s["subs"] / s["age"]
+                created = datetime.fromisoformat(s["first_video_at"])
+                since = (s["oldest_at"] if is_old(created, run_time) else None) or s["first_video_at"]
+                s["age"] = age_days(datetime.fromisoformat(since), run_time)
+                s["score"] = score(s["subs"], s["age"], s["videos"])
+                s["tabs"] = tabs_of(created, s["videos"], run_time)
             snapshots.sort(key=lambda s: (priority.get(s["white"], len(priority)), -s["score"], -s["subs"]))
-            sheets.append((name, [9, 45, 13, 14, 20, 60, 15, 16, 45],
-                           [["Score", "Ссылка на канал", "Подписчики", "Возраст (дни)", "Просмотры топ-видео",
-                             "Название топ-видео", "Дата топ-видео", "Белый список ЦА", "Найден через"],
-                            *([round(s["score"], 1), s["url"], s["subs"], s["age"], s["top_views"], s["top_title"],
-                               s["top_published_at"] and s["top_published_at"][:10], s["white"],
-                               s["source"] or FROM_SEARCH] for s in snapshots)]))
+            if not runs:  # the newest run: its four tabs
+                tabs = [(tab_name, ANOMALY_WIDTHS,
+                         [ANOMALY_HEAD, *(anomaly_row(s) for s in snapshots if n in s["tabs"])])
+                        for n, (_, tab_name, _, _) in enumerate(ANOMALY_TABS)]
+            runs.append((name, [*ANOMALY_WIDTHS, 10],
+                         [[*ANOMALY_HEAD, "Вкладки"],
+                          *([*anomaly_row(s), ", ".join(str(n + 1) for n in s["tabs"])] for s in snapshots)]))
+    sheets = [phrase_sheet, *tabs, *runs]
     saved = True
     try:
         write_xlsx(folder / TABLE, sheets, 1 if names else 0)
@@ -841,13 +986,28 @@ def write_table(folder: Path, push: bool = False, white_order=()) -> bool:
     return saved
 
 
-def young_channel_stored(folder: Path, cutoff: datetime) -> bool:
-    """True when the database already holds a snapshot of a channel created after `cutoff`: one to check again."""
+def tab_counts(con: sqlite3.Connection, run_at: str) -> list[int]:
+    """How many snapshots of the run each of the ANOMALY_TABS holds."""
+    run_time = datetime.fromisoformat(run_at)
+    counts = [0] * len(ANOMALY_TABS)
+    rows = con.execute("SELECT first_video_at, videos FROM snapshots WHERE run_at = ?", (run_at,))
+    for first_video_at, videos in rows:
+        for n in tabs_of(datetime.fromisoformat(first_video_at), videos, run_time):
+            counts[n] += 1
+    return counts
+
+
+# the channels an earlier run stored that are checked again: young ones, and old ones whose first long video is recent
+RECHECK = "first_video_at > :cutoff OR oldest_at > :cutoff"
+
+
+def known_channel_stored(folder: Path, cutoff: datetime) -> bool:
+    """True when the database already holds a snapshot of a channel to check again (see RECHECK)."""
     if not (folder / "finder.db").exists():
         return False
     with closing(sqlite3.connect(folder / "finder.db")) as con:
         prepare(con)
-        row = con.execute("SELECT 1 FROM snapshots WHERE first_video_at > ? LIMIT 1", (stamp(cutoff),)).fetchone()
+        row = con.execute("SELECT 1 FROM snapshots WHERE %s LIMIT 1" % RECHECK, {"cutoff": stamp(cutoff)}).fetchone()
         return row is not None
 
 
@@ -864,7 +1024,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
     skipped_keywords = len(keywords) - len(searched)
     empty = {"keywords": 0, "skipped_keywords": skipped_keywords, "videos": 0, "qualified": 0, "channels": 0,
              "anomalies": 0, "new": 0, "crawled": 0, "quota_hit": False, "stale": False, "table": False,
-             "recent": False}
+             "recent": False, "tabs": [0] * len(ANOMALY_TABS)}
     if not searched:
         log.error("Исправьте keywords.txt, blacklist.txt или tags_ta.txt: все фразы (%d) попали в чёрные списки",
                   skipped_keywords)
@@ -906,7 +1066,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
         if not video_ids:
             if not quota_hit:
                 raise  # nothing collected and not a spent quota: a bad key or config stays loud
-            if not (CRAWL_DEPTH > 0 and young_channel_stored(folder, cutoff)):
+            if not (CRAWL_DEPTH > 0 and known_channel_stored(folder, cutoff)):
                 # the bucket may reset late (scheduled re-runs follow): a quiet no-op, the database stays untouched
                 log.info("Ничего делать не нужно: квота поиска на сегодня уже израсходована (%s), новых данных нет",
                          reason)
@@ -927,35 +1087,37 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
     ta_seen = {v["channel_id"] for v in videos.values() if v["bucket"] == "ta"}  # any hit removes its channel too
     with closing(sqlite3.connect(folder / "finder.db")) as con:
         prepare(con)
-        # every channel an earlier run stored and that is still young is checked again: each run is a full snapshot,
-        # and the channel keeps the source of its latest one (a NULL is a row of before the crawl: the search)
+        # every channel an earlier run stored and that is still young (or old with a recent first long video) is checked
+        # again: each run is a full snapshot, and the channel keeps the source of its latest one (a NULL is a row of
+        # before the crawl: the search)
         known = {cid: source or FROM_SEARCH for cid, source in con.execute(
-            "SELECT channel_id, source FROM snapshots WHERE first_video_at > ? ORDER BY run_at", (stamp(cutoff),))}
+            "SELECT channel_id, source FROM snapshots WHERE %s ORDER BY run_at" % RECHECK, {"cutoff": stamp(cutoff)})}
         big, ta_channels = big_channels([c for c in dict.fromkeys([*found_channels, *known]) if c not in ta_seen],
                                         ta, white)
         ta_channels |= ta_seen
         snapshots = []
-        tops = {}  # channel id -> the white rank its uploads gave, for the channels whose uploads were read
+        ranks = {}  # channel id -> its white rank (channel and long uploads), for the channels that were checked
         for index, ch in enumerate(big, 1):
-            if ch["created"] <= cutoff:
-                continue  # created 90 or more days ago: not an anomaly
             try:
-                uploads = channel_uploads(ch["uploads"])
-                top = top_video(uploads, ta, white) if uploads else None
+                result = check_channel(ch, cutoff, ta, white)
             except NETWORK_ERRORS as err:  # keep what is confirmed; a persistent outage means hundreds of slow failures
                 log.warning("Ничего делать не нужно: проверка каналов остановлена на %d из %d (%s), "
                             "проверенные сохранены", index, len(big), error_reason(err))
                 complete = False
                 break
-            if top and top.get("ta"):  # one of its uploads hits the black list of TA
-                ta_channels.add(ch["channel_id"])
-            elif uploads:
-                cid = ch["channel_id"]
-                tops[cid] = top["white"]
+            if result is None:
+                continue  # no long videos, too many of them, or an old channel whose first one is not recent
+            cid = ch["channel_id"]
+            if result.get("ta"):  # one of its long uploads hits the black list of TA
+                ta_channels.add(cid)
+                continue
+            top = result["top"]
+            ranks[cid] = result["white"]
+            if "views" in top and not any(term in top["title"].casefold() for term in terms):  # a 20+ min music video
                 source = FROM_SEARCH if cid in found_channels else known.get(cid, FROM_SEARCH)
-                snapshots.append((stamp(now), cid, ch["url"], ch["subs"], stamp(ch["created"]), top.get("views"),
-                                  top.get("title"), top.get("published_at"), source,
-                                  white_title(white, min(ch["white"], top["white"]))))
+                snapshots.append((stamp(now), cid, ch["url"], ch["subs"], stamp(ch["created"]), top["views"],
+                                  top["title"], top["published_at"], source, white_title(white, result["white"]),
+                                  result["videos"], result["oldest"]))
 
         for v in qualified.values():  # a video of a channel the black list flagged is "ta" too: the funnel adds up
             if v["channel_id"] in ta_channels:
@@ -975,7 +1137,8 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
             # the columns are named, so the column order of an older table cannot misplace a value
             con.execute("INSERT INTO runs (run_at, complete) VALUES (?, ?)", (stamp(now), 1 if complete else 0))
             con.executemany("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views, top_title,"
-                            " top_published_at, source, white) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", snapshots)
+                            " top_published_at, source, white, videos, oldest_at)"
+                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", snapshots)
             con.executemany("INSERT INTO funnel (run_at, keyword, found, blacklisted, ta, live_or_bad, too_short,"
                             " qualified, channels, anomalies, cut) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", funnel)
 
@@ -983,23 +1146,32 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
             (folder / "last_ok.txt").write_text(stamp(now), encoding="utf-8")
         crawled = 0
         # the crawl starts from every candidate the black list of TA did not flag; a channel's rank on the white list
-        # is the better of its own and its uploads' (its uploads only if they were read: it is young)
-        seeds = [(ch["channel_id"], ch["url"], min(ch["white"], tops.get(ch["channel_id"], ch["white"])),
-                  ch["created"] > cutoff) for ch in big if ch["channel_id"] not in ta_channels]
+        # is the better of its own and its long uploads' (its uploads only if they were read: it fitted)
+        seeds = [(ch["channel_id"], ch["url"], ranks.get(ch["channel_id"], ch["white"]), ch["created"] > cutoff)
+                 for ch in big if ch["channel_id"] not in ta_channels]
         if CRAWL_DEPTH > 0 and seeds:
             write_table(folder, push=True, white_order=white_order)  # the search results are readable during the crawl
             seen = {v["channel_id"] for v in videos.values()} | set(known) | ta_channels
             crawled = crawl(con, seeds, seen, blacklist, ta, white, cutoff, stamp(now))
+        tabs = tab_counts(con, stamp(now))
     return {"keywords": len(found_by), "skipped_keywords": skipped_keywords, "videos": len(video_ids),
             "qualified": len(qualified), "channels": len(big_ids), "anomalies": len(snapshots),
             "new": sum(s[1] not in known for s in snapshots), "crawled": crawled, "quota_hit": quota_hit,
-            "stale": stale, "table": write_table(folder, push=True, white_order=white_order), "recent": False}
+            "stale": stale, "table": write_table(folder, push=True, white_order=white_order), "recent": False,
+            "tabs": tabs}
 
 
 def log_spend() -> None:
     log.info("Расход этого запуска: поисковых запросов %d (лимит 100 в сутки на весь проект), "
              "остальных запросов %d (лимит 10000 единиц в сутки)", CALLS["search"],
              sum(CALLS.values()) - CALLS["search"])
+    if LONG_PLAYLISTS:
+        log.info("Плейлисты длинных видео (UULF): прочитано %d, не найдено %d",
+                 LONG_PLAYLISTS["read"], LONG_PLAYLISTS["missing"])
+    if not LONG_PLAYLISTS["read"] and LONG_PLAYLISTS["missing"] >= 5:  # YouTube may have dropped these playlists
+        log.error("YouTube, похоже, убрал плейлисты длинных видео (UULF): не прочитан ни один, не найдено %d. "
+                  "Все каналы теперь выглядят как «без длинных видео»: проверьте long_uploads() в finder.py",
+                  LONG_PLAYLISTS["missing"])
     if REFUSALS:  # said once when it happened; said again here, where the owner reads last
         log.error("Были отказы API за этот запуск (%d): %s", len(REFUSALS), "; ".join(REFUSALS))
 
@@ -1031,10 +1203,11 @@ def main() -> None:
         white = [(title, parse_ta(rules)) for title, rules in lists["white"]]
         stats = run(keywords, blacklist, BASE, datetime.now(timezone.utc), ta, white=white)
         if stats["keywords"] > 0 or stats["crawled"] > 0:  # a run that only crawled has a summary too
-            log.info("%s: аномалий %d (новых %d), обход добавил %d; каналов %d, видео %d, подошло %d, фраз %d",
+            log.info("%s: аномалий %d (новых %d), обход добавил %d; каналов %d, видео %d, подошло %d, фраз %d; "
+                     "на вкладках 1/2/3/4: %s",
                      "Откройте " + TABLE if stats["table"] else "Закройте " + TABLE + " в Excel", stats["anomalies"],
                      stats["new"], stats["crawled"], stats["channels"], stats["videos"], stats["qualified"],
-                     stats["keywords"])
+                     stats["keywords"], "/".join(map(str, stats["tabs"])))
         log_spend()  # after the summary: the owner reads the last lines, and the refusals are repeated here
         if stats["keywords"] == 0 and not stats["quota_hit"] and not stats["recent"]:
             sys.exit(1)  # every phrase is blacklisted (run() logged it); a spent quota or a recent run is no failure

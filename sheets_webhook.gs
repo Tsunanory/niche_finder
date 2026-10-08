@@ -4,6 +4,10 @@
 // Deploy > New deployment > Web app > Execute as "Me", Who has access "Anyone". Put the /exec URL and the token in
 // finder's .env as SHEETS_WEBHOOK_URL and SHEETS_WEBHOOK_TOKEN. After editing this file deploy a NEW VERSION of the
 // same deployment (Manage deployments > edit), or the URL keeps running the old code.
+// Tabs are found by a permanent key, not by their name: the first push with this version looks each tab up by the
+// name finder gives it (Аномалии 1 to Аномалии 4, Списки, Фразы) and remembers its id (gid) in Script Properties as
+// "tab:<key>". After that the tabs can be renamed freely, and the script never renames them. Deleting a tab makes the
+// script create it again under its default name.
 const TOKEN = 'PASTE_THE_VALUE_OF_SHEETS_WEBHOOK_TOKEN';
 const SPREADSHEET_ID = 'PASTE_THE_SPREADSHEET_ID';  // the long part of the sheet's URL, between /d/ and /edit
 
@@ -26,9 +30,11 @@ const LISTS_HINT = [  // column E
 //   non-empty cells of the four columns of the "Списки" tab. A missing tab is created and filled from `lines`; an
 //   existing tab keeps what people wrote. `choices` are the values the column offers in a dropdown; anything else
 //   in it is flagged.
-// {sheets: [{name, mode, widths, rows}]}: the tabs in their final order (first = leftmost). mode "replace" rewrites the
-//   tab every time, "once" writes it only when missing or incomplete (so a push that failed or ran twice is repaired
-//   by the next one), "keep" never touches the content, only the place. Answers "ok <tabs written>".
+// {sheets: [{key, name, mode, widths, rows}]}: the tabs in their final order (first = leftmost). `key` is the tab's
+//   permanent id (anomalies_1 to anomalies_4, lists, phrases), `name` the one a missing tab is created under. mode
+//   "replace" rewrites the tab every time, "once" writes it only when missing or incomplete (so a push that failed or
+//   ran twice is repaired by the next one), "keep" never touches the content, only the place. Answers
+//   "ok <tabs written>".
 // A wrong token answers "forbidden".
 function doPost(e) {
   const d = JSON.parse(e.postData.contents);
@@ -38,9 +44,10 @@ function doPost(e) {
   let written = 0;
   d.sheets.forEach(s => {
     if (s.mode === 'keep') return;
-    let sh = ss.getSheetByName(s.name);
-    if (sh && s.mode !== 'replace' && sh.getLastRow() === s.rows.length) return;
-    sh = sh || ss.insertSheet(s.name);
+    const key = s.key || s.name;
+    const found = findTab(ss, key, s.name);
+    if (found && s.mode !== 'replace' && found.getLastRow() === s.rows.length) return;
+    const sh = found || tabFor(ss, key, s.name);
     sh.clear();
     const cols = s.rows[0].length;
     sh.getRange(1, 1, s.rows.length, cols).setValues(s.rows);
@@ -51,7 +58,7 @@ function doPost(e) {
   });
   let place = 0;
   d.sheets.forEach(s => {  // the order of the body is the order of the tabs; a missing "keep" tab is skipped
-    const sh = ss.getSheetByName(s.name);
+    const sh = findTab(ss, s.key || s.name, s.name);
     if (!sh) return;
     place++;
     if (sh.getIndex() !== place) { ss.setActiveSheet(sh); ss.moveActiveSheet(place); }
@@ -62,22 +69,42 @@ function doPost(e) {
   return ContentService.createTextOutput('ok ' + written);
 }
 
+// The tab with this permanent key: the sheet whose gid is stored under "tab:<key>" in Script Properties if it still
+// exists, else the sheet named `name` (the first push of this version, or a tab deleted and made again by hand); its
+// gid is stored. null when there is no such tab. Never creates or renames anything.
+function findTab(ss, key, name) {
+  const props = PropertiesService.getScriptProperties();
+  const gid = props.getProperty('tab:' + key);
+  const sh = (gid && ss.getSheets().filter(t => String(t.getSheetId()) === gid)[0]) || ss.getSheetByName(name);
+  if (sh) props.setProperty('tab:' + key, String(sh.getSheetId()));
+  return sh;
+}
+
+// findTab, and a new sheet named `name` when there is none (`onNew(sheet)` runs on a sheet made just now).
+function tabFor(ss, key, name, onNew) {
+  let sh = findTab(ss, key, name);
+  if (!sh) {
+    sh = ss.insertSheet(name);
+    PropertiesService.getScriptProperties().setProperty('tab:' + key, String(sh.getSheetId()));
+    if (onNew) onNew(sh);
+  }
+  return sh;
+}
+
 function readLists(ss, lists) {
   const given = {};
   lists.forEach(l => { given[l.key] = l; });
-  let sh = ss.getSheetByName(LISTS_TAB);
-  if (!sh) {
-    sh = ss.insertSheet(LISTS_TAB, 1);
-    sh.getRange(1, 1, 1, LISTS_HEAD.length).setValues([LISTS_HEAD]).setFontWeight('bold');
-    sh.getRange(1, 5, LISTS_HINT.length, 1).setValues(LISTS_HINT.map(t => [t])).setFontColor('#666666');
-    sh.getRange(1, 5).setFontWeight('bold');
-    [30, 30, 30, 30, 90].forEach((w, c) => sh.setColumnWidth(c + 1, w * 7));
-    sh.setFrozenRows(1);
+  const sh = tabFor(ss, 'lists', LISTS_TAB, fresh => {  // a missing tab is made and filled from the lines sent
+    fresh.getRange(1, 1, 1, LISTS_HEAD.length).setValues([LISTS_HEAD]).setFontWeight('bold');
+    fresh.getRange(1, 5, LISTS_HINT.length, 1).setValues(LISTS_HINT.map(t => [t])).setFontColor('#666666');
+    fresh.getRange(1, 5).setFontWeight('bold');
+    [30, 30, 30, 30, 90].forEach((w, c) => fresh.setColumnWidth(c + 1, w * 7));
+    fresh.setFrozenRows(1);
     LISTS_KEYS.forEach((key, c) => {
       const lines = (given[key] || {}).lines || [];
-      if (lines.length) sh.getRange(2, c + 1, lines.length, 1).setValues(lines.map(v => [v]));
+      if (lines.length) fresh.getRange(2, c + 1, lines.length, 1).setValues(lines.map(v => [v]));
     });
-  }
+  });
   const out = {};
   LISTS_KEYS.forEach((key, c) => {
     const choices = (given[key] || {}).choices || [];
