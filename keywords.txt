@@ -1,3 +1,6 @@
 # One search phrase per line. Lines starting with # are ignored.
 # Each phrase uses up to 5 of the 100 daily search pages.
 relax
+60s
+50s
+70s
