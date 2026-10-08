@@ -1311,6 +1311,8 @@ class MainTest(unittest.TestCase):
         (self.tmp / "keywords.txt").write_text("lofi\n", encoding="utf-8")
         for patcher in (mock.patch.object(finder, "BASE", self.tmp),
                         mock.patch.object(finder, "API_KEY", None),  # main() sets it; restored afterwards
+                        mock.patch.object(finder, "SHEETS_URL", None),
+                        mock.patch.object(finder, "SHEETS_TOKEN", None),
                         mock.patch.object(finder.logging, "basicConfig"),  # no handlers leak into other tests
                         mock.patch.object(finder.logging, "FileHandler")):  # and no log file is left open
             patcher.start()
@@ -1400,8 +1402,300 @@ class MainTest(unittest.TestCase):
         self.assertEqual(run.call_args.args[1], ["Rain", "jazz cafe"])
 
 
+    def test_the_lists_of_the_sheet_are_read_before_the_phrases(self):
+        (self.tmp / ".env").write_text("YT_API_KEY=k\nSHEETS_WEBHOOK_URL=https://x.invalid/exec\n"
+                                       "SHEETS_WEBHOOK_TOKEN=tok\n", encoding="utf-8")
+        answer = json.dumps({"keywords": ["lofi 2", "jazz"], "blacklist": ["rain"]}).encode()
+        stats = dict(NO_OP_STATS, keywords=1, quota_hit=False)
+        with mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout=None: io.BytesIO(answer)), \
+                mock.patch.object(finder, "run", return_value=stats) as run, \
+                self.assertLogs("finder", level="INFO"):
+            finder.main()
+        self.assertEqual(run.call_args.args[:3], (["lofi 2", "jazz"], ["rain"], self.tmp))
+
+    def test_the_sheet_address_and_token_are_read_from_env(self):
+        (self.tmp / ".env").write_text("YT_API_KEY=k\nSHEETS_WEBHOOK_URL='https://script.google.com/x/exec'\n"
+                                       'SHEETS_WEBHOOK_TOKEN="tok"\n', encoding="utf-8")
+        stats = dict(NO_OP_STATS, keywords=1, quota_hit=False)
+        with mock.patch.object(finder, "run", return_value=stats), self.assertLogs("finder", level="INFO"):
+            finder.main()
+        self.assertEqual((finder.SHEETS_URL, finder.SHEETS_TOKEN), ("https://script.google.com/x/exec", "tok"))
+
+
+class SheetsCellTest(unittest.TestCase):
+    def test_a_link_is_a_formula_and_text_that_would_run_as_one_stays_text(self):
+        cases = [(None, ""), (7, 7), (53.2, 53.2), ("plain", "plain"),
+                 ("https://x.y/@a", '=HYPERLINK("https://x.y/@a")'),
+                 ('=IMPORTXML("u")', "'" + '=IMPORTXML("u")'), ("-- lofi --", "'-- lofi --"), ("+1", "'+1"),
+                 ("@home", "'@home")]
+        for value, cell in cases:
+            self.assertEqual(finder.sheets_cell(value), cell)
+
+
+class SheetsPushTest(RunCase):
+    URL = "https://script.google.com/macros/s/ID/exec"
+    FAILED = "Google-таблица не обновилась (%s): данные сохранены, следующий запуск её допишет"
+
+    def setUp(self):
+        super().setUp()
+        self.sent = []
+        self.answer = b"ok 2"
+        for patcher in (mock.patch.object(finder, "SHEETS_URL", self.URL),
+                        mock.patch.object(finder, "SHEETS_TOKEN", "TOK"),
+                        mock.patch.object(finder.urllib.request, "urlopen", self.fake_urlopen)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def fake_urlopen(self, request, timeout=None):
+        self.sent.append((request, timeout))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return io.BytesIO(self.answer)
+
+    def test_a_run_is_pushed_as_the_workbook_the_phrases_replaced_and_run_sheets_written_once(self):
+        self.assertTrue(self.run_finder(["a"], NOW)["table"])
+        (request, timeout), = self.sent
+        self.assertEqual((request.full_url, request.get_method(), request.get_header("Content-type")),
+                         (self.URL, "POST", "application/json"))
+        self.assertEqual(timeout, finder.SHEETS_TIMEOUT)
+        payload = json.loads(request.data)
+        self.assertEqual(payload["token"], "TOK")
+        run, lists, phrases = payload["sheets"]  # the newest run, the tab people edit, the phrases
+        self.assertEqual(lists, {"name": "Списки", "mode": "keep"})  # only its place is set: the content is theirs
+        self.assertEqual((phrases["name"], phrases["mode"], phrases["rows"][0]), ("Фразы", "replace", PHRASE_HEADER))
+        self.assertEqual((run["name"], run["mode"], run["widths"]),
+                         (finder.label(finder.stamp(NOW)), "once", [9, 45, 13, 14, 20, 60, 15]))
+        self.assertEqual(run["rows"], [
+            RUN_HEADER,
+            [53.2, '=HYPERLINK("https://www.youtube.com/@newlofi")', 2500, 47, 900, 'Rain, "Lofi" & Chill', "2026-09-30"],
+            [50, '=HYPERLINK("%s")' % url("C_young"), 1800, 36, 77, "v_young", "2026-09-01"]])
+
+    def test_older_runs_follow_the_phrases(self):
+        self.run_finder(["a"], NOW)
+        self.run_finder(["a"], LATER)
+        newest = json.loads(self.sent[-1][0].data)["sheets"]
+        self.assertEqual([(t["name"], t["mode"]) for t in newest],
+                         [(finder.label(finder.stamp(LATER)), "once"), ("Списки", "keep"), ("Фразы", "replace"),
+                          (finder.label(finder.stamp(NOW)), "once")])
+
+    def test_without_an_address_and_token_nothing_is_sent(self):
+        for name in ("SHEETS_URL", "SHEETS_TOKEN"):
+            with self.subTest(missing=name), mock.patch.object(finder, name, None):
+                finder.push_sheets([("Фразы", [10], [["h"]])])
+                finder.load_lists(self.folder)
+        self.assertEqual(self.sent, [])
+
+    def test_only_a_real_run_pushes_not_a_skipped_one(self):
+        self.run_finder(["a"], NOW)
+        with self.assertLogs("finder", level="INFO"):
+            self.assertTrue(self.run_finder(["a"], NOW + timedelta(hours=1))["recent"])
+        self.assertEqual(len(self.sent), 1)
+
+    def test_a_failed_push_is_a_warning_and_the_run_is_still_saved(self):
+        self.answer = TimeoutError("timed out")
+        with self.assertLogs("finder", level="WARNING") as logs:
+            stats = self.run_finder(["a"], NOW)
+        self.assertEqual([(r.levelno, r.getMessage()) for r in logs.records],
+                         [(logging.WARNING, self.FAILED % "TimeoutError")])
+        self.assertTrue(stats["table"])
+        self.assertEqual(self.query("SELECT run_at FROM runs"), [{"run_at": finder.stamp(NOW)}])
+        self.assertEqual((self.folder / "last_ok.txt").read_text(encoding="utf-8"), finder.stamp(NOW))
+
+    def test_a_refusal_names_the_answer_and_never_the_token_or_address(self):
+        self.answer = b"forbidden"
+        with self.assertLogs("finder", level="WARNING") as logs:
+            self.run_finder(["a"], NOW)
+        self.assertEqual([(r.levelno, r.getMessage()) for r in logs.records],
+                         [(logging.WARNING, "Google-таблица не обновилась (ответ: forbidden): "
+                                            "проверьте токен и адрес в .env")])
+
+    def test_a_workbook_open_in_excel_does_not_stop_the_push(self):
+        with mock.patch.object(finder.os, "replace", side_effect=PermissionError), \
+                self.assertLogs("finder", level="WARNING") as logs:
+            stats = self.run_finder(["a"], NOW)
+        self.assertEqual([r.getMessage() for r in logs.records], [LOCKED])
+        self.assertFalse(stats["table"])
+        self.assertEqual(len(self.sent), 1)
+
+
+class TagsTest(unittest.TestCase):
+    LIBRARY = """# comment
+stray line before any block
+
+[Индия]
+страна: IN
+# a comment inside
+hindi
+
+[ Вьетнамцы ]
+страна: VN
+nguyen
+[]
+dropped: the empty title ends the block
+[Индия]
+hindi
+bollywood
+"""
+
+    def library(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "tags.txt").write_text(self.LIBRARY, encoding="utf-8")
+            return finder.read_tags(Path(d) / "tags.txt")
+
+    def test_blocks_are_read_by_title_and_a_repeated_title_goes_on(self):
+        self.assertEqual(self.library(), {"индия": ("Индия", ["страна: IN", "hindi", "hindi", "bollywood"]),
+                                          "вьетнамцы": ("Вьетнамцы", ["страна: VN", "nguyen"])})
+
+    def test_a_missing_file_has_no_tags(self):
+        self.assertEqual(finder.read_tags(Path("/nonexistent/tags.txt")), {})
+
+    def test_tags_unroll_in_order_once_and_the_unknown_are_named_as_typed(self):
+        rules, unknown = finder.expand_tags(["вьетнамцы", "  ИНДИЯ ", "Тайцы", "Индия"], self.library())
+        self.assertEqual(rules, ["страна: VN", "nguyen", "страна: IN", "hindi", "bollywood"])
+        self.assertEqual(unknown, ["Тайцы"])
+
+    def test_yo_and_ye_are_the_same_letter_for_people(self):
+        self.assertEqual(finder.tag_key("  Чёрные   Списки "), finder.tag_key("черные списки"))
+
+    def test_the_shipped_breakdown_covers_the_five_countries_of_the_old_list(self):
+        library = finder.read_tags(finder.BASE / finder.TAGS_FILE)
+        titles = [title for title, _ in library.values()]
+        self.assertEqual(titles, ["Индия", "Пакистан", "Индонезия", "Филиппины", "Нигерия"])
+        rules, unknown = finder.expand_tags(titles, library)
+        self.assertEqual(unknown, [])
+        self.assertEqual(len(rules), 153)  # 155 lines, "язык: pa" and "punjabi" are in two blocks
+        self.assertTrue({"страна: IN", "страна: PK", "страна: ID", "страна: PH", "страна: NG"} <= set(rules))
+        self.assertFalse([r for r in rules if r.startswith(("#", "["))])
+
+
+class ListsTest(unittest.TestCase):
+    URL = "https://script.google.com/macros/s/ID/exec"
+    LIBRARY = "[Индия]\nстрана: IN\nhindi\n\n[Вьетнамцы]\nстрана: VN\nnguyen\n"
+    KEYWORDS = "# phrases\nrelax\n\nold songs\n"
+    BLACKLIST = "ambient\n# stems\nдожд\n"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        for name, text in (("keywords.txt", self.KEYWORDS), ("blacklist.txt", self.BLACKLIST),
+                           ("tags_ta.txt", self.LIBRARY)):
+            (self.folder / name).write_text(text, encoding="utf-8")
+        self.sent = []
+        self.answer = self.sheet(["relax", "lofi"], ["rain", 7], ["Индия", "вьетнамцы"])
+        for patcher in (mock.patch.object(finder, "SHEETS_URL", self.URL),
+                        mock.patch.object(finder, "SHEETS_TOKEN", "TOK"),
+                        mock.patch.object(finder.urllib.request, "urlopen", self.fake_urlopen)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def sheet(keywords, blacklist, ta):
+        return json.dumps({"keywords": keywords, "blacklist": blacklist, "ta": ta}).encode()
+
+    def fake_urlopen(self, request, timeout=None):
+        self.sent.append(json.loads(request.data))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return io.BytesIO(self.answer)
+
+    def cache(self):
+        return json.loads((self.folder / finder.LISTS_CACHE).read_text(encoding="utf-8"))
+
+    def load(self, level="INFO"):
+        with self.assertLogs("finder", level=level) as logs:
+            lists = finder.load_lists(self.folder)
+        return lists, [(r.levelno, r.getMessage()) for r in logs.records]
+
+    def test_without_a_sheet_the_files_are_read_and_every_tag_is_on(self):
+        with mock.patch.object(finder, "SHEETS_URL", None):
+            lists = finder.load_lists(self.folder)
+        self.assertEqual(lists, {"keywords": ["relax", "old songs"], "blacklist": ["ambient", "дожд"],
+                                 "ta": ["страна: IN", "hindi", "страна: VN", "nguyen"]})
+        self.assertEqual(self.sent, [])
+        self.assertFalse((self.folder / finder.LISTS_CACHE).exists())
+
+    def test_the_sheet_wins_comments_and_blank_cells_go_and_tags_are_unrolled(self):
+        lists, logs = self.load()
+        self.assertEqual(lists, {"keywords": ["relax", "lofi"], "blacklist": ["rain", "7"],
+                                 "ta": ["страна: IN", "hindi", "страна: VN", "nguyen"]})
+        self.assertEqual(logs, [(logging.INFO, "Списки из вкладки «Списки»: фраз 2, чёрный список 2, тегов ЦА 2")])
+        self.assertEqual(self.cache(), {"keywords": ["relax", "lofi"], "blacklist": ["rain", "7"],
+                                        "ta": ["Индия", "вьетнамцы"]})  # tags, not rules
+
+    def test_the_request_seeds_a_new_tab_from_the_files_and_offers_the_tags(self):
+        self.load()
+        self.assertEqual(self.sent, [{"token": "TOK", "lists": [
+            {"key": "keywords", "lines": ["relax", "old songs"]},  # the comment and the blank line are not sent
+            {"key": "blacklist", "lines": ["ambient", "дожд"]},
+            {"key": "ta", "lines": ["Индия", "Вьетнамцы"], "choices": ["Индия", "Вьетнамцы"]}]}])
+
+    def test_the_last_good_read_seeds_a_tab_that_was_deleted(self):
+        self.load()
+        self.sent.clear()
+        self.load()
+        self.assertEqual([(x["key"], x["lines"]) for x in self.sent[0]["lists"]],
+                         [("keywords", ["relax", "lofi"]), ("blacklist", ["rain", "7"]),
+                          ("ta", ["Индия", "вьетнамцы"])])
+
+    def test_an_unreachable_sheet_falls_back_to_the_last_good_read_then_to_the_files(self):
+        self.load()
+        self.answer = TimeoutError("timed out")
+        lists, logs = self.load(level="WARNING")
+        self.assertEqual(lists["keywords"], ["relax", "lofi"])
+        self.assertEqual(logs, [(logging.WARNING, "Списки из Google-таблицы не прочитаны (TimeoutError): беру прежние")])
+        (self.folder / finder.LISTS_CACHE).unlink()
+        lists, _ = self.load(level="WARNING")
+        self.assertEqual(lists["keywords"], ["relax", "old songs"])
+
+    def test_an_answer_that_is_not_a_set_of_lists_is_a_warning_and_the_files_stay(self):
+        for answer, shown in ((b"forbidden", "forbidden"), (b"[]", "[]"), (b"", "пусто")):
+            with self.subTest(answer=answer):
+                self.answer = answer
+                lists, logs = self.load(level="WARNING")
+                self.assertEqual(logs, [(logging.WARNING, "Списки из Google-таблицы не прочитаны (ответ: %s): "
+                                                          "проверьте токен и адрес в .env" % shown)])
+                self.assertEqual(lists["keywords"], ["relax", "old songs"])
+        self.assertFalse((self.folder / finder.LISTS_CACHE).exists())
+
+    def test_an_empty_phrase_column_keeps_the_previous_phrases_but_an_empty_black_list_is_empty(self):
+        self.answer = self.sheet([], [], ["Индия"])
+        lists, logs = self.load(level="WARNING")
+        self.assertEqual(lists, {"keywords": ["relax", "old songs"], "blacklist": [], "ta": ["страна: IN", "hindi"]})
+        self.assertEqual(logs, [(logging.WARNING, "На вкладке «Списки» нет ни одной фразы: беру прежние")])
+        self.assertEqual(self.cache()["blacklist"], [])
+
+    def test_a_tag_without_a_breakdown_is_named_and_does_nothing(self):
+        self.answer = self.sheet(["relax"], [], ["Индия", "Тайцы"])
+        lists, logs = self.load(level="WARNING")
+        self.assertEqual(lists["ta"], ["страна: IN", "hindi"])
+        self.assertEqual(logs, [(logging.WARNING, "Теги ЦА без разбора не действуют: Тайцы. Опишите их в tags_ta.txt")])
+
+    def test_a_cache_that_cannot_be_written_is_a_warning_and_the_lists_still_load(self):
+        real = Path.write_text
+
+        def write_text(path, *args, **kwargs):
+            if path.name == finder.LISTS_CACHE:
+                raise PermissionError
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "write_text", write_text):
+            lists, logs = self.load(level="WARNING")
+        self.assertEqual(lists["keywords"], ["relax", "lofi"])
+        self.assertEqual(logs, [(logging.WARNING, "Не удалось записать lists_cache.json (PermissionError): "
+                                                  "при сбое таблицы возьму файлы")])
+
+    def test_a_broken_cache_is_ignored(self):
+        for text in ("{not json", "[]", '{"keywords": 5}', "\xff"):
+            with self.subTest(text=text):
+                (self.folder / finder.LISTS_CACHE).write_bytes(text.encode("latin-1"))
+                self.sent.clear()
+                self.load()
+                self.assertEqual(self.sent[0]["lists"][0]["lines"], ["relax", "old songs"])  # seeded from the files
+
+
 class XlsxTest(unittest.TestCase):
-    SHEETS = [("Фразы", [10, 20], [["Фраза", "Найдено"], ["relax", 250]]),
+    SHEETS =[("Фразы", [10, 20], [["Фраза", "Найдено"], ["relax", 250]]),
               ("2026-10-07 12.00", [9, 45, 13],
                [["Score", "Ссылка на канал", "Подписчики"], [512.3, "https://www.youtube.com/@x", 5123], [12, None, 1200]])]
 

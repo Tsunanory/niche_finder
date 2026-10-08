@@ -1,0 +1,184 @@
+# Детальный разбор тегов чёрного списка ЦА (целевой аудитории).
+#
+# В таблице, на вкладке «Списки», люди пишут только названия тегов: Индия, Пакистан... Что скрыто за тегом,
+# описано здесь, и скрипт раскручивает тег в эти строки сам. Чтобы завести новый тег, добавьте блок с его
+# названием в квадратных скобках. Незнакомый тег из таблицы не действует и попадает в предупреждение в finder.log.
+#
+# Любое попадание убирает видео, а с ним и канал. Сколько видео убрано по каждой фразе, видно
+# в листе «Фразы», колонка «Чёрный список ЦА».
+#
+# Строки в блоке бывают трёх видов:
+#   страна: XX   двухбуквенный код страны. Убирает видео или канал с языком вида en-XX и включает
+#                проверку письменности этой страны. Страна в профиле канала не учитывается.
+#   язык: xx     код языка (hi, id, fil...). Убирает видео или канал с этим языком.
+#   слово        слово или фраза. Ищется целым словом в названии видео, названии канала и тегах,
+#                регистр не важен. Фраза поиска, где есть такое слово, не ищется вообще.
+# Названия на индийских письменностях убираются при строке «страна: IN», с буквами урду: при «страна: PK».
+# Комментарии (#) только на отдельных строках: после значения они не работают.
+# Слово ищется целиком: формы слова (индия, индии) перечисляйте отдельными строками.
+# Чтобы вернуть страну в выдачу, уберите её тег из таблицы: блок здесь можно оставить.
+
+[Индия]
+страна: IN
+язык: hi
+язык: ta
+язык: te
+язык: mr
+язык: gu
+язык: kn
+язык: ml
+язык: pa
+язык: bho
+india
+hindi
+hindustani
+bharat
+bollywood
+tollywood
+kollywood
+desi
+punjabi
+bhojpuri
+haryanvi
+rajasthani
+marathi
+gujarati
+tamil
+telugu
+kannada
+malayalam
+bhajan
+bhajans
+kirtan
+aarti
+carnatic
+raga
+raag
+ghazal
+gazal
+filmi
+filmy
+geet
+gaane
+purane
+purani
+sadabahar
+t-series
+tseries
+zee music
+saregama
+tips official
+tipsofficial
+arijit singh
+lata mangeshkar
+kishore kumar
+mohammed rafi
+asha bhosle
+udit narayan
+alka yagnik
+kumar sanu
+sonu nigam
+shreya ghoshal
+a r rahman
+ar rahman
+mukesh
+mohd rafi
+md rafi
+rd burman
+r d burman
+jagjit singh
+bhakti
+chalisa
+gurbani
+ghazals
+t series
+hindisongs
+bollywoodsongs
+
+[Пакистан]
+страна: PK
+язык: ur
+язык: sd
+язык: pa
+pakistan
+pakistani
+urdu
+punjabi
+lahore
+karachi
+islamabad
+lollywood
+qawwali
+atif aslam
+rahat fateh ali khan
+nusrat fateh ali khan
+naat
+noor jehan
+mehdi hassan
+abida parveen
+
+[Индонезия]
+страна: ID
+язык: id
+язык: jv
+язык: su
+indonesia
+indonesian
+jakarta
+nusantara
+bahasa
+lagu
+dangdut
+koplo
+campursari
+gamelan
+javanese
+sundanese
+jawa
+tembang
+keroncong
+kroncong
+sholawat
+
+[Филиппины]
+страна: PH
+язык: fil
+язык: tl
+язык: ceb
+язык: ilo
+philippines
+philippine
+filipino
+filipina
+pilipino
+pinoy
+pinay
+tagalog
+bisaya
+cebuano
+visayan
+manila
+opm
+kundiman
+harana
+videoke
+
+[Нигерия]
+страна: NG
+язык: yo
+язык: ig
+язык: ha
+язык: pcm
+nigeria
+nigerian
+naija
+nollywood
+abuja
+yoruba
+igbo
+hausa
+afrobeat
+afrobeats
+wizkid
+davido
+burna boy

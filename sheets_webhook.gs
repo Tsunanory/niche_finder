@@ -1,0 +1,90 @@
+// Google Apps Script web app that mirrors finder.py's workbook into one Google Sheet and serves it the lists that
+// people edit in the "Списки" tab.
+// Set up once: create the sheet, Extensions > Apps Script, paste this file, fill in the two constants below, then
+// Deploy > New deployment > Web app > Execute as "Me", Who has access "Anyone". Put the /exec URL and the token in
+// finder's .env as SHEETS_WEBHOOK_URL and SHEETS_WEBHOOK_TOKEN. After editing this file deploy a NEW VERSION of the
+// same deployment (Manage deployments > edit), or the URL keeps running the old code.
+const TOKEN = 'PASTE_THE_VALUE_OF_SHEETS_WEBHOOK_TOKEN';
+const SPREADSHEET_ID = 'PASTE_THE_SPREADSHEET_ID';  // the long part of the sheet's URL, between /d/ and /edit
+
+const LISTS_TAB = 'Списки';
+const LISTS_KEYS = ['keywords', 'blacklist', 'ta'];  // columns A to C
+const LISTS_HEAD = ['Ключи', 'Чёрный список ключей', 'Чёрный список ЦА'];
+const LISTS_HINT = [  // column E
+  'Как пользоваться',
+  'Одна запись в ячейке, пустые ячейки пропускаются. Строка, начинающаяся с #, — комментарий.',
+  'Ключи и чёрный список ключей — обычные слова и фразы.',
+  'Чёрный список ЦА — названия тегов, их можно выбрать из списка в ячейке (Индия, Пакистан...). Что скрыто за тегом: страны, языки, слова — описано в файле tags_ta.txt на компьютере, таблицу этим засорять не нужно.',
+  'Тег, которого нет в списке, подсвечивается и не действует, пока его не разобрали в tags_ta.txt: попросите Claude.',
+  'Скрипт читает вкладку при каждом запуске. Если таблица недоступна, он берёт списки последнего удачного чтения.',
+  'Чёрный список ЦА скрипт начнёт применять с версией 2.2.',
+];
+
+// Two kinds of body, both with the token.
+// {lists: [{key, lines, choices?}]}: answers {keywords: [...], blacklist: [...], ta: [...]}, the non-empty cells of
+//   the three columns of the "Списки" tab. A missing tab is created and filled from `lines`; an existing tab keeps
+//   what people wrote. `choices` are the values the column offers in a dropdown; anything else in it is flagged.
+// {sheets: [{name, mode, widths, rows}]}: the tabs in their final order (first = leftmost). mode "replace" rewrites the
+//   tab every time, "once" writes it only when missing or incomplete (so a push that failed or ran twice is repaired
+//   by the next one), "keep" never touches the content, only the place. Answers "ok <tabs written>".
+// A wrong token answers "forbidden".
+function doPost(e) {
+  const d = JSON.parse(e.postData.contents);
+  if (d.token !== TOKEN) return ContentService.createTextOutput('forbidden');
+  const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  if (d.lists) return ContentService.createTextOutput(JSON.stringify(readLists(ss, d.lists)));
+  let written = 0;
+  d.sheets.forEach(s => {
+    if (s.mode === 'keep') return;
+    let sh = ss.getSheetByName(s.name);
+    if (sh && s.mode !== 'replace' && sh.getLastRow() === s.rows.length) return;
+    sh = sh || ss.insertSheet(s.name);
+    sh.clear();
+    const cols = s.rows[0].length;
+    sh.getRange(1, 1, s.rows.length, cols).setValues(s.rows);
+    s.widths.forEach((w, c) => sh.setColumnWidth(c + 1, w * 7));  // widths are in Excel characters
+    sh.getRange(1, 1, 1, cols).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    written++;
+  });
+  let place = 0;
+  d.sheets.forEach(s => {  // the order of the body is the order of the tabs; a missing "keep" tab is skipped
+    const sh = ss.getSheetByName(s.name);
+    if (!sh) return;
+    place++;
+    if (sh.getIndex() !== place) { ss.setActiveSheet(sh); ss.moveActiveSheet(place); }
+  });
+  ss.getSheets()  // the empty tab a new sheet starts with
+    .filter(sh => /^(Лист|Sheet)1$/.test(sh.getName()) && sh.getLastRow() === 0 && ss.getSheets().length > 1)
+    .forEach(sh => ss.deleteSheet(sh));
+  return ContentService.createTextOutput('ok ' + written);
+}
+
+function readLists(ss, lists) {
+  const given = {};
+  lists.forEach(l => { given[l.key] = l; });
+  let sh = ss.getSheetByName(LISTS_TAB);
+  if (!sh) {
+    sh = ss.insertSheet(LISTS_TAB, 1);
+    sh.getRange(1, 1, 1, LISTS_HEAD.length).setValues([LISTS_HEAD]).setFontWeight('bold');
+    sh.getRange(1, 5, LISTS_HINT.length, 1).setValues(LISTS_HINT.map(t => [t])).setFontColor('#666666');
+    sh.getRange(1, 5).setFontWeight('bold');
+    [30, 30, 30, 3, 90].forEach((w, c) => sh.setColumnWidth(c + 1, w * 7));
+    sh.setFrozenRows(1);
+    LISTS_KEYS.forEach((key, c) => {
+      const lines = (given[key] || {}).lines || [];
+      if (lines.length) sh.getRange(2, c + 1, lines.length, 1).setValues(lines.map(v => [v]));
+    });
+  }
+  const out = {};
+  LISTS_KEYS.forEach((key, c) => {
+    const choices = (given[key] || {}).choices || [];
+    const column = sh.getRange(2, c + 1, sh.getMaxRows() - 1, 1);
+    column.setDataValidation(choices.length ? SpreadsheetApp.newDataValidation()
+      .requireValueInList(choices, true).setAllowInvalid(true)
+      .setHelpText('Выберите тег из списка. Другого тега скрипт не знает: его нужно разобрать в tags_ta.txt.').build() : null);
+    out[key] = sh.getLastRow() < 2 ? [] :
+      sh.getRange(2, c + 1, sh.getLastRow() - 1, 1).getValues().map(r => String(r[0]).trim()).filter(Boolean);
+  });
+  return out;
+}
