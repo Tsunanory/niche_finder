@@ -4,11 +4,14 @@ videos of 20 minutes or longer, ranked by new subscribers per day.
 - Inputs: the API key in `.env` next to this script, as a line `YT_API_KEY=...`; search phrases in `keywords.txt`
   (one per line, `#` starts a comment); optional `blacklist.txt` (same format): a phrase containing one of its terms
   is not searched, a video whose title or channel name contains one is dropped and only counted.
+- Search: every phrase in 24-hour windows going back day by day (up to 90 days), newest first, until the 100 daily
+  searches of the project are spent.
 - Black list of TA (countries, languages and words of India, Pakistan, Indonesia, the Philippines and Nigeria): a
   phrase containing one of its words is not searched, a video or channel it matches is dropped and counted in the
-  column "Чёрный список ЦА".
+  column "Чёрный список ЦА"; a channel any of whose uploads matches it is dropped too.
 - Lists in a shared Google Sheet: with the lines `SHEETS_WEBHOOK_URL=...` and `SHEETS_WEBHOOK_TOKEN=...` in `.env`
-  (see `sheets_webhook.gs`) every run mirrors its workbook there and reads the phrases, their black list and the tags
+  (see `sheets_webhook.gs`) every run mirrors its workbook there (tab "Аномалии" = the newest run, then "Списки" and
+  "Фразы"; the older runs stay in the workbook only) and reads the phrases, their black list and the tags
   of the black list of TA from the tab "Списки" (the files are then only the fallback). A tag such as "Индия" is a
   human word; what it stands for (countries, languages, words; format in the file) is in `tags_ta.txt` and is
   unrolled behind the scenes into the rules of the black list of TA.
@@ -45,6 +48,8 @@ MAX_VIDEOS = 200  # a channel with this many videos or more does not fit
 MAX_AGE_DAYS = 90
 MIN_DURATION = 1200  # 20 minutes; there is no upper limit
 SEARCH_WINDOW_HOURS = 24
+SEARCH_DAYS = MAX_AGE_DAYS  # 24-hour windows, newest first, every phrase in each, until the 100 daily searches end
+# ponytail: each day re-searches the days swept the day before; remember swept days if the overlap wastes the bucket
 MUSIC_CATEGORY = "10"
 MAX_SEARCH_PAGES = 5
 MAX_PLAYLIST_PAGES = 200
@@ -56,6 +61,7 @@ API_KEY: str | None = None  # set by main()
 SHEETS_URL: str | None = None  # the shared Google Sheet's Apps Script web app and its token: both optional, set by main()
 SHEETS_TOKEN: str | None = None
 SHEETS_TIMEOUT = 300  # the script rewrites every missing tab, which can take a while on the first push
+ANOMALIES_TAB = "Аномалии"  # the Sheet's first tab: the channels of the newest run
 LISTS_TAB = "Списки"  # the tab people edit: columns A to C, the phrases, their black list, the black list of TA
 LIST_KEYS = ("keywords", "blacklist", "ta")  # in the column order; "ta" holds tag names (Индия), not rules
 TAGS_FILE = "tags_ta.txt"  # what each tag of the black list of TA stands for: its countries, languages and words
@@ -237,9 +243,9 @@ def push_sheets(sheets: list[tuple[str, list[float], list[list]]]) -> None:
         name, widths, rows = sheet
         return {"name": name, "mode": mode, "widths": widths, "rows": [[sheets_cell(v) for v in row] for row in rows]}
 
-    phrases, *runs = sheets
-    tabs = [*(tab(r, "once") for r in runs[:1]), {"name": LISTS_TAB, "mode": "keep"}, tab(phrases, "replace"),
-            *(tab(r, "once") for r in runs[1:])]
+    phrases, *runs = sheets  # the older runs stay in the workbook only
+    tabs = [*(tab((ANOMALIES_TAB, *r[1:]), "replace") for r in runs[:1]), {"name": LISTS_TAB, "mode": "keep"},
+            tab(phrases, "replace")]
     answer = sheets_call({"sheets": tabs},
                          "Google-таблица не обновилась (%s): данные сохранены, следующий запуск её допишет")
     if answer is not None and not answer.startswith("ok"):
@@ -381,9 +387,9 @@ def error_reason(err: Exception) -> str:
     return err.reason_code
 
 
-def search_video_ids(keyword: str, published_after: str) -> Iterator[str]:
+def search_video_ids(keyword: str, published_after: str, published_before: str) -> Iterator[str]:
     params = {"part": "id", "type": "video", "videoDuration": "long", "order": "relevance",
-              "maxResults": 50, "publishedAfter": published_after, "q": keyword,
+              "maxResults": 50, "publishedAfter": published_after, "publishedBefore": published_before, "q": keyword,
               "videoCategoryId": MUSIC_CATEGORY}
     for _ in range(MAX_SEARCH_PAGES):
         response = api("search", **params)
@@ -529,8 +535,10 @@ def channel_uploads(uploads_id: str, cutoff: datetime) -> tuple[datetime, list[s
     return None  # page cap hit with pages left: far too many uploads for a young channel
 
 
-def top_video(video_ids: list[str]) -> dict | None:
-    """The most viewed of these videos among those of 20 minutes or longer (the first wins a tie), as of now."""
+def top_video(video_ids: list[str], ta: dict | None = None) -> dict | None:
+    """The most viewed of these videos among those of 20 minutes or longer (the first wins a tie), as of now; or
+    {"ta": True} when any of them, whatever its length, hits the black list of TA: the channel is then out."""
+    ta = NO_TA if ta is None else ta
     best = None
     for i in range(0, len(video_ids), 50):
         response = api("videos", part="contentDetails,statistics,snippet", id=",".join(video_ids[i:i + 50]))
@@ -539,6 +547,9 @@ def top_video(video_ids: list[str]) -> dict | None:
                 duration = parse_duration(v["contentDetails"]["duration"])
                 views = int(v["statistics"]["viewCount"])
                 title, published_at = v["snippet"]["title"], v["snippet"]["publishedAt"]
+                if ta_hit(ta, " ".join([title, *map(str, v["snippet"].get("tags") or [])]),
+                          [v["snippet"].get("defaultLanguage"), v["snippet"].get("defaultAudioLanguage")]):
+                    return {"ta": True}
             except BAD_ITEM:
                 continue  # a malformed item is skipped, never fatal
             if duration >= MIN_DURATION and (best is None or views > best["views"]):
@@ -590,7 +601,6 @@ def write_table(folder: Path, push: bool = False) -> bool:
 
 
 def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, ta: dict | None = None) -> dict:
-    published_after = (now - timedelta(hours=SEARCH_WINDOW_HOURS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     cutoff = now - timedelta(days=MAX_AGE_DAYS)
 
     terms = [term.casefold() for term in blacklist]
@@ -621,11 +631,14 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
     complete = True  # no search error and no stopped channel check: only then does it count for the 20-hour pause
     quota_hit = False
     try:
-        for index, keyword in enumerate(searched, 1):
-            ids = found_by.setdefault(keyword, {})  # registered before its first page is read
-            for video_id in search_video_ids(keyword, published_after):  # one by one, so a failure keeps the rest
-                ids[video_id] = None
-                video_ids[video_id] = None
+        for day in range(SEARCH_DAYS):
+            before, after = (now - timedelta(hours=SEARCH_WINDOW_HOURS * d) for d in (day, day + 1))
+            for index, keyword in enumerate(searched, 1):
+                ids = found_by.setdefault(keyword, {})  # registered before its first page is read
+                for video_id in search_video_ids(keyword, after.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                                 before.strftime("%Y-%m-%dT%H:%M:%SZ")):  # one by one: a failure
+                    ids[video_id] = None                                                  # keeps the rest
+                    video_ids[video_id] = None
     except NETWORK_ERRORS as err:
         complete = False
         reason = error_reason(err)
@@ -656,26 +669,28 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
                                            (stamp(cutoff),))]
         big, ta_channels = big_channels([c for c in dict.fromkeys([*found_channels, *known]) if c not in ta_seen], ta)
         ta_channels |= ta_seen
-        for v in qualified.values():  # a video of a channel the black list flagged is "ta" too: the funnel adds up
-            if v["channel_id"] in ta_channels:
-                v["bucket"] = "ta"
-        qualified = {vid: v for vid, v in qualified.items() if v["bucket"] == "qualified"}
         snapshots = []
         for index, ch in enumerate(big, 1):
             try:
                 up = channel_uploads(ch["uploads"], cutoff)
-                top = top_video(up[1]) if up else None
+                top = top_video(up[1], ta) if up else None
             except NETWORK_ERRORS as err:  # keep what is confirmed; a persistent outage means hundreds of slow failures
                 log.warning("Ничего делать не нужно: проверка каналов остановлена на %d из %d (%s), "
                             "проверенные сохранены", index, len(big), error_reason(err))
                 complete = False
                 break
-            if up:
+            if top and top.get("ta"):  # one of its uploads hits the black list of TA
+                ta_channels.add(ch["channel_id"])
+            elif up:
                 top = top or {}
                 snapshots.append((stamp(now), ch["channel_id"], ch["url"], ch["subs"], stamp(up[0]), top.get("views"),
                                   top.get("title"), top.get("published_at")))
 
-        big_ids = {c["channel_id"] for c in big}
+        for v in qualified.values():  # a video of a channel the black list flagged is "ta" too: the funnel adds up
+            if v["channel_id"] in ta_channels:
+                v["bucket"] = "ta"
+        qualified = {vid: v for vid, v in qualified.items() if v["bucket"] == "qualified"}
+        big_ids = {c["channel_id"] for c in big} - ta_channels
         anomaly_ids = {s[1] for s in snapshots}
         funnel = []  # one row per keyword; a video found by two keywords counts for both
         for keyword, ids in found_by.items():
@@ -695,7 +710,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
 
     (folder / "last_ok.txt").write_text(stamp(now), encoding="utf-8")  # a successful run: the data is saved
     return {"keywords": len(found_by), "skipped_keywords": skipped_keywords, "videos": len(video_ids),
-            "qualified": len(qualified), "channels": len(big), "anomalies": len(snapshots),
+            "qualified": len(qualified), "channels": len(big_ids), "anomalies": len(snapshots),
             "new": sum(s[1] not in known for s in snapshots), "quota_hit": quota_hit, "stale": False,
             "table": write_table(folder, push=True), "recent": False}
 

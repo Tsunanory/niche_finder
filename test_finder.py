@@ -736,7 +736,7 @@ class SearchTest(unittest.TestCase):
     def test_items_without_a_video_id_are_skipped(self):
         items = [{}, {"id": None}, {"id": {"kind": "youtube#channel", "channelId": "c"}}, {"id": {"videoId": "ok"}}]
         with mock.patch.object(finder, "api", FakeAPI(search={("q", None): {"items": items}})):
-            self.assertEqual(list(finder.search_video_ids("q", "x")), ["ok"])
+            self.assertEqual(list(finder.search_video_ids("q", "x", "y")), ["ok"])
 
 
 class ChannelUploadsTest(unittest.TestCase):
@@ -897,9 +897,10 @@ class RunCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
         self.db = self.folder / "finder.db"
-        patcher = mock.patch.object(finder.random, "shuffle", lambda seq: None)  # fixed keyword order
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for patcher in (mock.patch.object(finder.random, "shuffle", lambda seq: None),  # fixed keyword order
+                        mock.patch.object(finder, "SEARCH_DAYS", 1)):  # one 24-hour window, unless a test says more
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.fake = FakeAPI(
             search={
                 ("a", None): search_page(["v_new", "v_short", "v_live", "v_old", "v_small", "v_hidden", "v_many",
@@ -1005,7 +1006,8 @@ class RunTest(RunCase):
                     "maxResults": "50", "q": "a", "videoCategoryId": "10"}
         for name, value in expected.items():
             self.assertEqual(str(first_search[name]), value, name)
-        self.assertEqual(set(first_search), set(expected) | {"publishedAfter"})
+        self.assertEqual(first_search["publishedBefore"], "2026-10-07T03:00:00Z")
+        self.assertEqual(set(first_search), set(expected) | {"publishedAfter", "publishedBefore"})
 
     def test_a_channel_without_a_20_minute_upload_keeps_its_row_with_empty_top_cells(self):
         self.fake.playlists[("UU_young", None)] = page(["2026-09-01T00:00:00Z"], ids=["u_young_short"])
@@ -1065,6 +1067,29 @@ class RunTest(RunCase):
         self.fake.search = {("a", None): endless, ("a", "t"): endless}
         self.run_finder(["a"], NOW)
         self.assertEqual(len(self.searches()), 5)
+
+    def test_the_search_sweeps_back_day_by_day_every_phrase_each_day_until_the_bucket_is_spent(self):
+        finder.SEARCH_DAYS = 3  # undone by the RunCase patcher
+        self.fake.search = {("a", None): search_page(["v_new"]), ("b", None): search_page(["v_young"])}
+        windows = []
+
+        def spend(endpoint, **params):
+            if endpoint == "search":
+                windows.append((params["q"], params["publishedAfter"], params["publishedBefore"]))
+                if len(windows) == 5:
+                    raise http_error(429, "rateLimitExceeded")  # the bucket ends on day 3, phrase a
+            return self.fake(endpoint, **params)
+
+        with mock.patch.object(finder, "api", spend), self.assertLogs("finder", level="WARNING"):
+            stats = finder.run(["a", "b"], [], self.folder, NOW)
+        self.assertEqual(windows, [("a", "2026-10-06T03:00:00Z", "2026-10-07T03:00:00Z"),
+                                   ("b", "2026-10-06T03:00:00Z", "2026-10-07T03:00:00Z"),
+                                   ("a", "2026-10-05T03:00:00Z", "2026-10-06T03:00:00Z"),
+                                   ("b", "2026-10-05T03:00:00Z", "2026-10-06T03:00:00Z"),
+                                   ("a", "2026-10-04T03:00:00Z", "2026-10-05T03:00:00Z")])
+        self.assertTrue(stats["quota_hit"])
+        self.assertEqual(set(self.snapshots()), {"C_new", "C_young"})  # what the spent bucket found is stored
+        self.assertEqual({k: r["found"] for k, r in self.funnel().items()}, {"a": 1, "b": 1})  # a video once per phrase
 
     def run_with_search_error_on_b(self, error):
         """Keywords a, b, c where searching b raises `error`. Returns (stats, the warnings' texts)."""
@@ -1196,6 +1221,24 @@ class TaRunTest(RunCase):
                                  "recent": False})
         self.assertEqual(set(self.snapshots()), {"C_young"})  # C_new is flagged: no snapshot
         self.assertEqual(set(self.fake.playlists_requested()), {"UU_old", "UU_young"})  # its uploads are never read
+
+    def test_a_channel_with_any_upload_that_hits_the_list_is_removed_even_when_the_found_video_does_not(self):
+        self.fake.playlists[("UU_young", None)] = page(["2026-09-01T00:00:00Z", "2026-09-02T00:00:00Z"],
+                                                       ids=["v_young", "u_hi"])
+        self.fake.videos["u_hi"] = video("u_hi", "C_young", "PT3M", title="90s Old Hindi Songs")  # short: still counts
+        stats = self.run_finder(["a"], NOW, ta=ta_list("hindi"))
+        self.assertEqual(set(self.snapshots()), {"C_new"})
+        row = self.funnel()["a"]
+        self.assertEqual([row[k] for k in ("found", "blacklisted", "ta", "live_or_bad", "too_short", "qualified",
+                                           "channels", "anomalies")], [8, 0, 1, 1, 1, 5, 2, 1])  # v_young goes with it
+        self.assertEqual((stats["qualified"], stats["channels"], stats["anomalies"]), (5, 2, 1))
+
+    def test_a_stored_channel_whose_upload_now_hits_the_list_leaves_the_newest_sheet(self):
+        self.run_finder(["a"], NOW)  # before the list: C_new and C_young are stored
+        self.fake.videos["v_young"]["snippet"]["defaultAudioLanguage"] = "hi"
+        self.fake.search[("e", None)] = search_page(["v_new"])  # this run does not find C_young again
+        self.run_finder(["e"], LATER, ta=ta_list("язык: hi"))
+        self.assertEqual(set(self.snapshots(LATER)), {"C_new"})
 
     def test_a_profile_country_alone_flags_nothing_and_the_channel_gets_its_snapshot(self):
         self.fake.channels["C_new"]["snippet"]["country"] = "IN"
@@ -1972,7 +2015,7 @@ class SheetsPushTest(RunCase):
             raise self.answer
         return io.BytesIO(self.answer)
 
-    def test_a_run_is_pushed_as_the_workbook_the_phrases_replaced_and_run_sheets_written_once(self):
+    def test_a_run_is_pushed_as_the_newest_run_in_anomalies_then_the_lists_then_the_phrases(self):
         self.assertTrue(self.run_finder(["a"], NOW)["table"])
         (request, timeout), = self.sent
         self.assertEqual((request.full_url, request.get_method(), request.get_header("Content-type")),
@@ -1983,20 +2026,21 @@ class SheetsPushTest(RunCase):
         run, lists, phrases = payload["sheets"]  # the newest run, the tab people edit, the phrases
         self.assertEqual(lists, {"name": "Списки", "mode": "keep"})  # only its place is set: the content is theirs
         self.assertEqual((phrases["name"], phrases["mode"], phrases["rows"][0]), ("Фразы", "replace", PHRASE_HEADER))
-        self.assertEqual((run["name"], run["mode"], run["widths"]),
-                         (finder.label(finder.stamp(NOW)), "once", [9, 45, 13, 14, 20, 60, 15]))
+        self.assertEqual((run["name"], run["mode"], run["widths"]), ("Аномалии", "replace", [9, 45, 13, 14, 20, 60, 15]))
         self.assertEqual(run["rows"], [
             RUN_HEADER,
             [53.2, '=HYPERLINK("https://www.youtube.com/@newlofi")', 2500, 47, 900, 'Rain, "Lofi" & Chill', "2026-09-30"],
             [50, '=HYPERLINK("%s")' % url("C_young"), 1800, 36, 77, "v_young", "2026-09-01"]])
 
-    def test_older_runs_follow_the_phrases(self):
+    def test_older_runs_stay_in_the_workbook_only_and_anomalies_shows_the_newest(self):
         self.run_finder(["a"], NOW)
-        self.run_finder(["a"], LATER)
+        self.fake.search[("e", None)] = search_page(["v_new"])
+        self.fake.channels["C_young"]["statistics"]["subscriberCount"] = "900"  # no longer big enough
+        self.run_finder(["e"], LATER)
         newest = json.loads(self.sent[-1][0].data)["sheets"]
         self.assertEqual([(t["name"], t["mode"]) for t in newest],
-                         [(finder.label(finder.stamp(LATER)), "once"), ("Списки", "keep"), ("Фразы", "replace"),
-                          (finder.label(finder.stamp(NOW)), "once")])
+                         [("Аномалии", "replace"), ("Списки", "keep"), ("Фразы", "replace")])
+        self.assertEqual([r[1] for r in newest[0]["rows"][1:]], ['=HYPERLINK("https://www.youtube.com/@newlofi")'])
 
     def test_without_an_address_and_token_nothing_is_sent(self):
         for name in ("SHEETS_URL", "SHEETS_TOKEN"):
