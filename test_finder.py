@@ -336,9 +336,9 @@ class ParseTaTest(unittest.TestCase):
     def test_an_empty_code_is_ignored_and_never_matches_everything(self):
         ta = ta_list("страна:", "язык:   ", "Страна: ")
         self.assertEqual(ta, {"countries": set(), "languages": set(), "words": None})
-        self.assertFalse(finder.ta_hit(ta, "A channel", [None, ""], ""))  # a channel with no country and no language
+        self.assertFalse(finder.ta_hit(ta, "A channel", [None, ""]))  # a channel with no language
         with_term = ta_list("страна:", "язык:", "hindi")
-        self.assertFalse(finder.ta_hit(with_term, "A channel", [None], ""))
+        self.assertFalse(finder.ta_hit(with_term, "A channel", [None]))
         self.assertTrue(finder.ta_hit(with_term, "Hindi songs"))  # the term next to them still works
 
     def test_a_line_with_another_colon_is_a_term(self):
@@ -351,7 +351,7 @@ class ParseTaTest(unittest.TestCase):
     def test_an_empty_list_matches_nothing(self):
         self.assertEqual(finder.parse_ta([]), {"countries": set(), "languages": set(), "words": None})
         self.assertEqual(finder.NO_TA, finder.parse_ta([]))
-        self.assertFalse(finder.ta_hit(finder.NO_TA, "हिंदी اردو ہے Hindi India OPM", ["hi", "en-IN", "ur"], "IN"))
+        self.assertFalse(finder.ta_hit(finder.NO_TA, "हिंदी اردو ہے Hindi India OPM", ["hi", "en-IN", "ur"]))
 
     def test_a_term_without_a_letter_or_a_digit_is_ignored(self):
         self.assertIsNone(ta_list("-", "|", " . . ")["words"])  # such a term would match half of all titles
@@ -378,14 +378,9 @@ class TaHitTest(unittest.TestCase):
         for text in misses:
             self.assertFalse(finder.ta_hit(ta, text), text)
 
-    def test_a_country_hits_only_when_it_is_listed(self):
-        india = ta_list("страна: IN")
-        for country in ("IN", "in", "In"):
-            self.assertTrue(finder.ta_hit(india, "Piano", country=country), country)
-        for country in ("US", "", "PK"):
-            self.assertFalse(finder.ta_hit(india, "Piano", country=country), country)
-        self.assertFalse(finder.ta_hit(ta_list("страна: PK"), "Piano", country="IN"))
-        self.assertFalse(finder.ta_hit(finder.NO_TA, "Piano", country="IN"))
+    def test_a_channels_profile_country_is_not_an_argument(self):
+        with self.assertRaises(TypeError):
+            finder.ta_hit(ta_list("страна: IN"), "Piano", [], country="IN")
 
     def test_language_tags_hit_by_language_or_by_region(self):
         both = ta_list("страна: IN", "язык: hi")
@@ -595,30 +590,36 @@ class BigChannelsTest(unittest.TestCase):
                          {"C_at": "https://www.youtube.com/@relaxer", "C_none": url("C_none"),
                           "C_plain": url("C_plain"), "C_empty": url("C_empty"), "C_null": url("C_null")})
 
-    def test_a_channel_with_a_listed_country_is_flagged_and_never_a_candidate(self):
-        unreadable = channel("C_in_broken", 5000, "UU5", country="IN")
+    def test_a_flagged_channel_is_never_a_candidate_whatever_its_size(self):
+        unreadable = channel("C_hi_broken", 5000, "UU5", language="hi")
         del unreadable["statistics"]  # flagged before its numbers are read: not skipped, not logged
         fake = FakeAPI(channels={c["id"]: c for c in [
-            channel("C_in", 5000, "UU1", country="IN"), channel("C_in_10", 10, "UU2", country="in"),
-            channel("C_in_500", 5000, "UU3", video_count=500, country="IN"),
-            channel("C_in_hidden", None, "UU4", hidden=True, country="IN"), unreadable,
-            channel("C_us", 5000, "UU6", country="US"), channel("C_none", 5000, "UU7")]})
+            channel("C_hi", 5000, "UU1", language="hi"), channel("C_hi_10", 10, "UU2", language="hi"),
+            channel("C_hi_500", 5000, "UU3", video_count=500, language="hi"),
+            channel("C_hi_hidden", None, "UU4", hidden=True, language="hi"), unreadable,
+            channel("C_us", 5000, "UU6", language="en-US"), channel("C_none", 5000, "UU7")]})
         with mock.patch.object(finder, "api", fake), self.assertNoLogs("finder", level="INFO"):
-            big, flagged = finder.big_channels(list(fake.channels), ta_list("страна: IN"))
-        self.assertEqual(flagged, {"C_in", "C_in_10", "C_in_500", "C_in_hidden", "C_in_broken"})
-        self.assertEqual([c["channel_id"] for c in big], ["C_us", "C_none"])  # no country is not a country hit
+            big, flagged = finder.big_channels(list(fake.channels), ta_list("язык: hi"))
+        self.assertEqual(flagged, {"C_hi", "C_hi_10", "C_hi_500", "C_hi_hidden", "C_hi_broken"})
+        self.assertEqual([c["channel_id"] for c in big], ["C_us", "C_none"])
+
+    def test_a_profile_country_is_no_signal(self):
+        fake = FakeAPI(channels={c["id"]: c for c in [
+            channel("C_in", 5000, "UU1", country="IN"), channel("C_ph", 5000, "UU2", country="PH"),
+            channel("C_in_10", 10, "UU3", country="in")]})
+        with mock.patch.object(finder, "api", fake):
+            big, flagged = finder.big_channels(list(fake.channels), ta_list("страна: IN", "страна: PH"))
+        self.assertEqual(([c["channel_id"] for c in big], flagged), (["C_in", "C_ph"], set()))
 
     def test_a_channel_is_also_flagged_by_its_language_or_its_title(self):
-        null_country = channel("C_null", 5000, "UU4")
-        null_country["snippet"]["country"] = None  # a JSON null, not an absent key
         fake = FakeAPI(channels={c["id"]: c for c in [
             channel("C_hi", 5000, "UU1", language="hi"), channel("C_region", 5000, "UU2", language="en-IN"),
-            channel("C_title", 5000, "UU3", title="Bollywood Hits"), null_country,
+            channel("C_title", 5000, "UU3", title="Bollywood Hits"),
             channel("C_en", 5000, "UU5", language="en"), channel("C_plain", 5000, "UU6")]})
         with mock.patch.object(finder, "api", fake):
             big, flagged = finder.big_channels(list(fake.channels), ta_list("страна: IN", "язык: hi", "bollywood"))
         self.assertEqual(flagged, {"C_hi", "C_region", "C_title"})
-        self.assertEqual([c["channel_id"] for c in big], ["C_null", "C_en", "C_plain"])
+        self.assertEqual([c["channel_id"] for c in big], ["C_en", "C_plain"])
 
     def test_without_a_list_nothing_is_flagged(self):
         fake = FakeAPI(channels={"C_in": channel("C_in", 5000, "UU1", country="IN", language="hi", title="Bollywood")})
@@ -1179,14 +1180,14 @@ class RunTest(RunCase):
 
 class TaRunTest(RunCase):
     """The black list of TA in run(): its funnel column, the channels it flags and the phrases it keeps unsearched."""
-    # India listed and C_new from India: v_new is "ta", so 8 found = 0 + 1 + 1 + 1 + 5 and only C_old, C_young remain
-    COUNTRY_ROW = {"run_at": finder.stamp(NOW), "keyword": "a", "found": 8, "blacklisted": 0, "ta": 1, "live_or_bad": 1,
+    # India listed and C_new tagged en-IN: v_new is "ta", so 8 found = 0 + 1 + 1 + 1 + 5 and only C_old, C_young remain
+    FLAGGED_ROW = {"run_at": finder.stamp(NOW), "keyword": "a", "found": 8, "blacklisted": 0, "ta": 1, "live_or_bad": 1,
                    "too_short": 1, "qualified": 5, "channels": 2, "anomalies": 1, "cut": 0}
 
-    def test_a_qualified_video_of_a_channel_flagged_by_country_becomes_ta(self):
-        self.fake.channels["C_new"]["snippet"]["country"] = "IN"
+    def test_a_qualified_video_of_a_channel_flagged_by_its_language_region_becomes_ta(self):
+        self.fake.channels["C_new"]["snippet"]["defaultLanguage"] = "en-IN"
         stats = self.run_finder(["a"], NOW, ta=ta_list("страна: IN"))
-        self.assertEqual(self.query("SELECT * FROM funnel"), [self.COUNTRY_ROW])
+        self.assertEqual(self.query("SELECT * FROM funnel"), [self.FLAGGED_ROW])
         row = self.funnel()["a"]
         buckets = ("blacklisted", "ta", "live_or_bad", "too_short", "qualified")
         self.assertEqual(row["found"], sum(row[k] for k in buckets))  # the funnel adds up
@@ -1195,6 +1196,14 @@ class TaRunTest(RunCase):
                                  "recent": False})
         self.assertEqual(set(self.snapshots()), {"C_young"})  # C_new is flagged: no snapshot
         self.assertEqual(set(self.fake.playlists_requested()), {"UU_old", "UU_young"})  # its uploads are never read
+
+    def test_a_profile_country_alone_flags_nothing_and_the_channel_gets_its_snapshot(self):
+        self.fake.channels["C_new"]["snippet"]["country"] = "IN"
+        self.fake.channels["C_young"]["snippet"]["country"] = "PH"
+        self.run_finder(["a"], NOW, ta=ta_list("страна: IN", "страна: PH"))
+        row = self.funnel()["a"]
+        self.assertEqual((row["ta"], row["qualified"], row["channels"], row["anomalies"]), (0, 6, 3, 2))
+        self.assertEqual(set(self.snapshots()), {"C_new", "C_young"})
 
     def test_a_video_flagged_on_its_own_takes_no_further_part(self):
         self.fake.videos["v_old"]["snippet"]["defaultLanguage"] = "hi"
@@ -1206,7 +1215,7 @@ class TaRunTest(RunCase):
     def test_a_stored_channel_that_is_flagged_now_gets_no_snapshot_and_its_old_sheet_stays(self):
         self.run_finder(["a"], NOW)  # before the list: C_new and C_young are stored
         old_sheet = self.sheet(NOW)
-        self.fake.channels["C_new"]["snippet"]["country"] = "IN"
+        self.fake.channels["C_new"]["snippet"]["defaultLanguage"] = "en-IN"
         self.fake.search[("e", None)] = search_page(["v_young"])  # this run finds only C_young again
         self.fake.calls.clear()
         stats = self.run_finder(["e"], LATER, ta=ta_list("страна: IN"))
@@ -1300,9 +1309,9 @@ class TaRunTest(RunCase):
         with closing(sqlite3.connect(self.db)) as con, con:
             con.executescript(old)
             con.execute("ALTER TABLE funnel ADD COLUMN ta INTEGER NOT NULL DEFAULT 0")  # a database migrated by hand
-        self.fake.channels["C_new"]["snippet"]["country"] = "IN"
+        self.fake.channels["C_new"]["snippet"]["defaultLanguage"] = "en-IN"
         self.run_finder(["a"], NOW, ta=ta_list("страна: IN"))
-        self.assertEqual(self.funnel()["a"], self.COUNTRY_ROW)
+        self.assertEqual(self.funnel()["a"], self.FLAGGED_ROW)
 
 
 class RefreshTest(RunCase):
@@ -1468,7 +1477,7 @@ class WorkbookTest(RunCase):
     def test_a_phrase_row_has_the_ta_count_right_after_the_keyword_black_list(self):
         self.fake.videos["v_old"]["snippet"]["title"] = "Rain Sounds"  # the keyword list
         self.fake.videos["v_small"]["snippet"]["defaultLanguage"] = "hi"  # TA by itself
-        self.fake.channels["C_new"]["snippet"]["country"] = "IN"  # TA through its channel
+        self.fake.channels["C_new"]["snippet"]["defaultLanguage"] = "en-IN"  # TA through its channel
         self.run_finder(["a"], NOW, blacklist=["sounds"], ta=ta_list("страна: IN", "язык: hi"))
         # of 8 found: 1 keyword list, 2 TA, 1 live, 1 short, 3 qualified (of them only C_young is a candidate)
         row = [finder.label(finder.stamp(NOW)), "a", 8, 1, 2, 1, 1, 3, 1, 1, None]

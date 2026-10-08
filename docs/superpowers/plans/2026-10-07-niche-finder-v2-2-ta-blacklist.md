@@ -268,6 +268,7 @@ afrobeats
 - R13 The spend line is logged after `run()` and first in the `except` branch of `main()`. It counts whole answers only (Google also charges a cut answer or a 4xx): read it as "at least".
 - R14 Not built: a permanent memory of flagged channels. R9 works per run: a TA channel with no profile country can come back on a day when none of its marked videos is found. Manual path: add the channel's name as a term. Upgrade path: a table of flagged channel ids (and a rule for what editing the list does to it).
 - R15 Integration: v2.2 was built in a git worktree on branch `v2-2-ta-blacklist` (commits on top of 195e19d) because another session had uncommitted Google Sheets edits (`finder.py`, `test_finder.py`, `sheets_webhook.gs`) in the shared folder. Merge after that session commits. Expected conflicts: the `finder.py` docstring "Inputs" paragraph and the constants block after `API_KEY`. Follow-ups after the merge: the Sheets push tests' `Фразы` rows get the new `ta` cell (11 columns); `sheets_webhook.gs` reads the column count from the data and needs no change.
+- R16 (owner) The channel's profile country is not a filter (accounts can be registered anywhere); R3 and the first R9 sentence no longer include it. Language tags such as en-IN and the scripts still use the country codes. Effect on the first real table: 6 of 8 rows are still dropped; two (a PH and an IN channel with neutral titles) are no longer caught.
 
 ## Deployment additions (when the owner says)
 

@@ -261,10 +261,8 @@ def parse_ta(lines: list[str]) -> dict:
 NO_TA = parse_ta([])
 
 
-def ta_hit(ta: dict, text: str, langs=(), country: str = "") -> bool:
-    """True when the black list names the country, a language tag (or its region), a script or a word of the text."""
-    if country and country.casefold() in ta["countries"]:
-        return True
+def ta_hit(ta: dict, text: str, langs=()) -> bool:
+    """True when the black list names a language tag (or its region), a script or a word of the text."""
     for tag in langs:
         if tag:
             language, *regions = str(tag).casefold().split("-")
@@ -319,7 +317,7 @@ def big_channels(channel_ids: list[str], ta: dict | None = None) -> tuple[list[d
             try:  # a channel with missing or invalid fields is skipped and logged below
                 cid = str(ch["id"])
                 snippet = ch["snippet"]
-                if ta_hit(ta, snippet["title"], [snippet.get("defaultLanguage")], snippet.get("country") or ""):
+                if ta_hit(ta, snippet["title"], [snippet.get("defaultLanguage")]):
                     flagged.add(cid)
                     continue
                 stats = ch["statistics"]
