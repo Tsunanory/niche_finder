@@ -1003,7 +1003,8 @@ class RunTest(RunCase):
         first_search = next(p for ep, p in self.fake.calls if ep == "search")
         self.assertEqual(first_search["publishedAfter"], "2026-10-06T03:00:00Z")
         expected = {"part": "id", "type": "video", "videoDuration": "long", "order": "relevance",
-                    "maxResults": "50", "q": "a", "videoCategoryId": "10"}
+                    "maxResults": "50", "q": "a", "videoCategoryId": "10",
+                    "regionCode": "US", "relevanceLanguage": "en"}
         for name, value in expected.items():
             self.assertEqual(str(first_search[name]), value, name)
         self.assertEqual(first_search["publishedBefore"], "2026-10-07T03:00:00Z")

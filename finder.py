@@ -390,7 +390,7 @@ def error_reason(err: Exception) -> str:
 def search_video_ids(keyword: str, published_after: str, published_before: str) -> Iterator[str]:
     params = {"part": "id", "type": "video", "videoDuration": "long", "order": "relevance",
               "maxResults": 50, "publishedAfter": published_after, "publishedBefore": published_before, "q": keyword,
-              "videoCategoryId": MUSIC_CATEGORY}
+              "videoCategoryId": MUSIC_CATEGORY, "regionCode": "US", "relevanceLanguage": "en"}
     for _ in range(MAX_SEARCH_PAGES):
         response = api("search", **params)
         for item in response.get("items", []):
