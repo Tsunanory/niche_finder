@@ -4,13 +4,18 @@ videos of 20 minutes or longer, ranked by new subscribers per day.
 - Inputs: the API key in `.env` next to this script, as a line `YT_API_KEY=...`; search phrases in `keywords.txt`
   (one per line, `#` starts a comment); optional `blacklist.txt` (same format): a phrase containing one of its terms
   is not searched, a video whose title or channel name contains one is dropped and only counted.
+- Black list of TA (countries, languages and words of India, Pakistan, Indonesia, the Philippines and Nigeria): a
+  phrase containing one of its words is not searched, a video or channel it matches is dropped and counted in the
+  column "Чёрный список ЦА".
 - Lists in a shared Google Sheet: with the lines `SHEETS_WEBHOOK_URL=...` and `SHEETS_WEBHOOK_TOKEN=...` in `.env`
   (see `sheets_webhook.gs`) every run mirrors its workbook there and reads the phrases, their black list and the tags
   of the black list of TA from the tab "Списки" (the files are then only the fallback). A tag such as "Индия" is a
-  human word; what it stands for (countries, languages, words) is in `tags_ta.txt` and is unrolled behind the scenes.
+  human word; what it stands for (countries, languages, words; format in the file) is in `tags_ta.txt` and is
+  unrolled behind the scenes into the rules of the black list of TA.
 - Outputs: `аномалии.xlsx` (sheet "Фразы" with the per-phrase funnel, then one sheet per run, newest first, each
   channel with its subscribers, age, score and most-viewed 20+ minute video as of that run), `finder.db` (every run's
-  snapshots), `finder.log`, `last_ok.txt` (the last successful run, for the 30-hour alarm).
+  snapshots), `finder.log` (with the API calls each run spent), `last_ok.txt` (the last successful run, for the
+  30-hour alarm).
 - A complete run (no search or channel-check error) is done at most once per 20 hours; an incomplete one does not
   count, so the next scheduled try carries on.
 - It calls no LLM, only the YouTube Data API.
@@ -27,6 +32,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -54,7 +60,8 @@ LISTS_TAB = "Списки"  # the tab people edit: columns A to C, the phrases, 
 LIST_KEYS = ("keywords", "blacklist", "ta")  # in the column order; "ta" holds tag names (Индия), not rules
 TAGS_FILE = "tags_ta.txt"  # what each tag of the black list of TA stands for: its countries, languages and words
 LISTS_CACHE = "lists_cache.json"  # the lists of the last good read of the tab, for when it cannot be read
-log =logging.getLogger("finder")
+CALLS = Counter()  # API answers that came back whole, by endpoint; per process, so one scheduled run is one count
+log = logging.getLogger("finder")
 logging.addLevelName(logging.INFO, "ИНФО")
 logging.addLevelName(logging.WARNING, "ВНИМАНИЕ")
 logging.addLevelName(logging.ERROR, "ОШИБКА")
@@ -81,6 +88,7 @@ CREATE TABLE IF NOT EXISTS funnel (
   keyword TEXT NOT NULL,
   found INTEGER NOT NULL,
   blacklisted INTEGER NOT NULL,
+  ta INTEGER NOT NULL,
   live_or_bad INTEGER NOT NULL,
   too_short INTEGER NOT NULL,
   qualified INTEGER NOT NULL,
@@ -178,7 +186,7 @@ def write_xlsx(path: Path, sheets: list[tuple[str, list[float], list[list]]], ac
                                for c, w in enumerate(widths, 1))
                 data = "".join('<row r="%d">%s</row>' % (r, "".join(xlsx_cell("%s%d" % (chr(65 + c), r), v)
                                                                     for c, v in enumerate(row)))
-                               for r, row in enumerate(rows, 1))  # ponytail: columns A-Z only, the tables use 10
+                               for r, row in enumerate(rows, 1))  # ponytail: columns A-Z only, the tables use 11
                 selected = ' tabSelected="1"' if i - 1 == active else ""
                 z.writestr("xl/worksheets/sheet%d.xml" % i,
                            XML_HEAD + '<worksheet xmlns="%s"><sheetViews><sheetView workbookViewId="0"%s>'
@@ -355,7 +363,9 @@ def api(endpoint: str, **params) -> dict:
     url = "https://www.googleapis.com/youtube/v3/%s?%s" % (endpoint, urllib.parse.urlencode(params))
     request = urllib.request.Request(url, headers={"X-Goog-Api-Key": API_KEY})
     with urllib.request.urlopen(request, timeout=30) as response:
-        return json.load(response)
+        answer = json.load(response)
+    CALLS[endpoint] += 1  # only a whole answer counts: a refused or cut one spent no quota
+    return answer
 
 
 def error_reason(err: Exception) -> str:
@@ -388,9 +398,48 @@ def search_video_ids(keyword: str, published_after: str) -> Iterator[str]:
         params["pageToken"] = response["nextPageToken"]
 
 
-def classify_videos(video_ids: list[str], blacklist: list[str]) -> dict[str, dict]:
-    """Every video that parsed, by id, with its bucket: blacklisted, live_or_bad, too_short or qualified."""
+# Devanagari, then Gurmukhi to Malayalam. Left out on purpose: Bengali (0980-09FF), and the signs all scripts share,
+# the om sign (0950) and the dandas (0964-0965), which a meditation title or a Bengali title has.
+INDIC = re.compile("[\u0900-\u094f\u0951-\u0963\u0966-\u097f\u0a00-\u0d7f]")
+# The letters Urdu has and Arabic and Persian do not. Not 06BE: in Kurdish and Uyghur that is a plain h.
+URDU = re.compile("[\u0679\u0688\u0691\u06ba\u06c1\u06d2]")
+SCRIPTS = {"in": INDIC, "pk": URDU}  # a script counts only while its country is on the list
+
+
+def parse_ta(lines: list[str]) -> dict:
+    """The black list of TA from the rule lines behind its tags (tags_ta.txt): country codes, language codes and whole-word terms."""
+    codes = {"страна": set(), "язык": set()}
+    terms = []
+    for line in lines:
+        kind, colon, value = line.partition(":")
+        kind, value = kind.strip().casefold(), value.strip().casefold()
+        if colon and kind in codes:
+            if value:  # an empty code must never match everything
+                codes[kind].add(value)
+        elif re.search(r"\w", line):  # a term of only "-" or "|" would match half of all titles
+            terms.append(line.strip())  # any other line, a colon in it or not, is a term
+    words = re.compile("(?<!\\w)(?:%s)(?!\\w)" % "|".join(map(re.escape, terms)), re.IGNORECASE) if terms else None
+    return {"countries": codes["страна"], "languages": codes["язык"], "words": words}
+
+
+NO_TA = parse_ta([])
+
+
+def ta_hit(ta: dict, text: str, langs=()) -> bool:
+    """True when the black list names a language tag (or its region), a script or a word of the text."""
+    for tag in langs:
+        if tag:
+            language, *regions = str(tag).casefold().split("-")
+            if language in ta["languages"] or not ta["countries"].isdisjoint(regions):
+                return True
+    return (any(rx.search(text) for code, rx in SCRIPTS.items() if code in ta["countries"])
+            or (ta["words"] is not None and ta["words"].search(text) is not None))
+
+
+def classify_videos(video_ids: list[str], blacklist: list[str], ta: dict | None = None) -> dict[str, dict]:
+    """Every video that parsed, by id, with its bucket: blacklisted, ta, live_or_bad, too_short or qualified."""
     terms = [term.casefold() for term in blacklist]
+    ta = NO_TA if ta is None else ta
     found, skipped = {}, []
     for i in range(0, len(video_ids), 50):
         response = api("videos", part="contentDetails,snippet", id=",".join(video_ids[i:i + 50]))
@@ -400,10 +449,14 @@ def classify_videos(video_ids: list[str], blacklist: list[str]) -> dict[str, dic
                 vid = str(v["id"])
                 snippet = v["snippet"]
                 channel_id, title = snippet["channelId"], snippet["title"]
-                text = (title + " " + snippet.get("channelTitle", "")).casefold()
-                duration = 0  # only read for items that are neither blacklisted nor live
+                channel_title = snippet.get("channelTitle", "")
+                text = (title + " " + channel_title).casefold()
+                duration = 0  # only read for items that are neither blacklisted, ta nor live
                 if any(term in text for term in terms):
                     bucket = "blacklisted"
+                elif ta_hit(ta, " ".join([title, channel_title, *map(str, snippet.get("tags") or [])]),
+                            [snippet.get("defaultLanguage"), snippet.get("defaultAudioLanguage")]):
+                    bucket = "ta"
                 elif snippet.get("liveBroadcastContent", "none") != "none":
                     bucket = "live_or_bad"
                 else:
@@ -417,21 +470,27 @@ def classify_videos(video_ids: list[str], blacklist: list[str]) -> dict[str, dic
     return found
 
 
-def big_channels(channel_ids: list[str]) -> list[dict]:
-    big, skipped = [], []
+def big_channels(channel_ids: list[str], ta: dict | None = None) -> tuple[list[dict], set[str]]:
+    """The channels that can be anomalies, and the ids of those the black list of TA flagged, whatever their size."""
+    ta = NO_TA if ta is None else ta
+    big, flagged, skipped = [], set(), []
     for i in range(0, len(channel_ids), 50):
         response = api("channels", part="snippet,statistics,contentDetails", id=",".join(channel_ids[i:i + 50]))
         for ch in response.get("items", []):
             cid = "?"
             try:  # a channel with missing or invalid fields is skipped and logged below
                 cid = str(ch["id"])
+                snippet = ch["snippet"]
+                if ta_hit(ta, snippet["title"], [snippet.get("defaultLanguage")]):
+                    flagged.add(cid)
+                    continue
                 stats = ch["statistics"]
                 subs = int(stats.get("subscriberCount", 0))  # absent when the count is hidden
                 video_count = int(stats.get("videoCount", 0))
                 if not stats.get("hiddenSubscriberCount", False) and subs >= MIN_SUBS and video_count < MAX_VIDEOS:
-                    custom = ch["snippet"].get("customUrl", "")
+                    custom = snippet.get("customUrl", "")
                     path = custom if isinstance(custom, str) and custom.startswith("@") else "channel/" + cid
-                    big.append({"channel_id": cid, "title": ch["snippet"]["title"], "subs": subs,
+                    big.append({"channel_id": cid, "title": snippet["title"], "subs": subs,
                                 "video_count": video_count,
                                 "uploads": ch["contentDetails"]["relatedPlaylists"]["uploads"],
                                 "url": "https://www.youtube.com/" + path})
@@ -439,7 +498,7 @@ def big_channels(channel_ids: list[str]) -> list[dict]:
                 skipped.append(cid)
     if skipped:
         log.info("Пропущено каналов без нужных полей: %d, первые 10: %s", len(skipped), ",".join(skipped[:10]))
-    return big
+    return big, flagged
 
 
 def channel_uploads(uploads_id: str, cutoff: datetime) -> tuple[datetime, list[str]] | None:
@@ -493,12 +552,13 @@ def write_table(folder: Path, push: bool = False) -> bool:
     with closing(sqlite3.connect(folder / "finder.db")) as con:
         con.row_factory = sqlite3.Row
         con.executescript(SCHEMA)
-        phrases = [[label(r["run_at"]), r["keyword"], r["found"], r["blacklisted"], r["live_or_bad"], r["too_short"],
-                    r["qualified"], r["channels"], r["anomalies"], "да" if r["cut"] else ""]
+        phrases = [[label(r["run_at"]), r["keyword"], r["found"], r["blacklisted"], r["ta"], r["live_or_bad"],
+                    r["too_short"], r["qualified"], r["channels"], r["anomalies"], "да" if r["cut"] else ""]
                    for r in con.execute("SELECT * FROM funnel ORDER BY run_at DESC, keyword")]
-        sheets = [("Фразы", [17, 25, 15, 15, 21, 17, 10, 10, 10, 10],
-                   [["Дата поиска", "Фраза", "Найдено видео", "Чёрный список", "Стрим или без данных",
-                     "Короче 20 минут", "Подошло", "Каналов", "Аномалий", "Прервано"], *phrases])]
+        sheets = [("Фразы", [17, 25, 15, 25, 19, 21, 17, 10, 10, 10, 10],
+                   [["Дата поиска", "Фраза", "Найдено видео", "Чёрный список ключевиков", "Чёрный список ЦА",
+                     "Стрим или без данных", "Короче 20 минут", "Подошло", "Каналов", "Аномалий", "Прервано"],
+                    *phrases])]
         names = set()
         for (run_at,) in con.execute("SELECT run_at FROM runs ORDER BY run_at DESC").fetchall():
             name = label(run_at)
@@ -529,17 +589,21 @@ def write_table(folder: Path, push: bool = False) -> bool:
     return saved
 
 
-def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime) -> dict:
+def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, ta: dict | None = None) -> dict:
     published_after = (now - timedelta(hours=SEARCH_WINDOW_HOURS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     cutoff = now - timedelta(days=MAX_AGE_DAYS)
 
     terms = [term.casefold() for term in blacklist]
-    searched = [k for k in keywords if not any(term in k.casefold() for term in terms)]  # a copy, shuffled below
+    ta = NO_TA if ta is None else ta
+    words = ta["words"]  # country and language lines do not apply to a search phrase
+    searched = [k for k in keywords if not any(term in k.casefold() for term in terms)
+                and not (words is not None and words.search(k))]  # a copy, shuffled below
     skipped_keywords = len(keywords) - len(searched)
     empty = {"keywords": 0, "skipped_keywords": skipped_keywords, "videos": 0, "qualified": 0, "channels": 0,
              "anomalies": 0, "new": 0, "quota_hit": False, "stale": False, "table": False, "recent": False}
     if not searched:
-        log.error("Исправьте keywords.txt или blacklist.txt: все фразы (%d) попали в чёрный список", skipped_keywords)
+        log.error("Исправьте keywords.txt, blacklist.txt или tags_ta.txt: все фразы (%d) попали в чёрные списки",
+                  skipped_keywords)
         return empty
     if (folder / "finder.db").exists():
         with closing(sqlite3.connect(folder / "finder.db")) as con:
@@ -581,15 +645,21 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime) 
         log.warning("Ничего делать не нужно: поиск остановлен на фразе %d из %d (%s), продолжаю с найденным: видео %d",
                     index, len(searched), reason, len(video_ids))
 
-    videos = classify_videos(list(video_ids), blacklist)
+    videos = classify_videos(list(video_ids), blacklist, ta)
     qualified = {vid: v for vid, v in videos.items() if v["bucket"] == "qualified"}
     found_channels = list(dict.fromkeys(v["channel_id"] for v in qualified.values()))  # in found order
+    ta_seen = {v["channel_id"] for v in videos.values() if v["bucket"] == "ta"}  # any hit removes its channel too
     with closing(sqlite3.connect(folder / "finder.db")) as con:
         con.executescript(SCHEMA)
         # every channel an earlier run stored and that is still young is checked again: each run is a full snapshot
         known = [r[0] for r in con.execute("SELECT DISTINCT channel_id FROM snapshots WHERE first_video_at > ?",
                                            (stamp(cutoff),))]
-        big = big_channels(list(dict.fromkeys([*found_channels, *known])))
+        big, ta_channels = big_channels([c for c in dict.fromkeys([*found_channels, *known]) if c not in ta_seen], ta)
+        ta_channels |= ta_seen
+        for v in qualified.values():  # a video of a channel the black list flagged is "ta" too: the funnel adds up
+            if v["channel_id"] in ta_channels:
+                v["bucket"] = "ta"
+        qualified = {vid: v for vid, v in qualified.items() if v["bucket"] == "qualified"}
         snapshots = []
         for index, ch in enumerate(big, 1):
             try:
@@ -612,19 +682,28 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime) 
             got = [videos.get(i, {"bucket": "live_or_bad"}) for i in ids]  # an id the API did not return counts as bad
             buckets = [v["bucket"] for v in got]
             channels = {v["channel_id"] for v in got if v["bucket"] == "qualified"} & big_ids
-            funnel.append((stamp(now), keyword, len(ids), buckets.count("blacklisted"), buckets.count("live_or_bad"),
-                           buckets.count("too_short"), buckets.count("qualified"), len(channels),
-                           len(channels & anomaly_ids), 1 if keyword in cut else 0))
+            funnel.append((stamp(now), keyword, len(ids), buckets.count("blacklisted"), buckets.count("ta"),
+                           buckets.count("live_or_bad"), buckets.count("too_short"), buckets.count("qualified"),
+                           len(channels), len(channels & anomaly_ids), 1 if keyword in cut else 0))
         with con:  # one transaction: a run is all there or not at all
-            con.execute("INSERT INTO runs VALUES (?, ?)", (stamp(now), 1 if complete else 0))
-            con.executemany("INSERT INTO snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?)", snapshots)
-            con.executemany("INSERT INTO funnel VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", funnel)
+            # the columns are named, so the column order of an older table cannot misplace a value
+            con.execute("INSERT INTO runs (run_at, complete) VALUES (?, ?)", (stamp(now), 1 if complete else 0))
+            con.executemany("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views, top_title,"
+                            " top_published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", snapshots)
+            con.executemany("INSERT INTO funnel (run_at, keyword, found, blacklisted, ta, live_or_bad, too_short,"
+                            " qualified, channels, anomalies, cut) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", funnel)
 
     (folder / "last_ok.txt").write_text(stamp(now), encoding="utf-8")  # a successful run: the data is saved
     return {"keywords": len(found_by), "skipped_keywords": skipped_keywords, "videos": len(video_ids),
             "qualified": len(qualified), "channels": len(big), "anomalies": len(snapshots),
             "new": sum(s[1] not in known for s in snapshots), "quota_hit": quota_hit, "stale": False,
             "table": write_table(folder, push=True), "recent": False}
+
+
+def log_spend() -> None:
+    log.info("Расход этого запуска: поисковых запросов %d (лимит 100 в сутки на весь проект), "
+             "остальных запросов %d (лимит 10000 единиц в сутки)", CALLS["search"],
+             sum(CALLS.values()) - CALLS["search"])
 
 
 def main() -> None:
@@ -650,7 +729,9 @@ def main() -> None:
             log.error("Впишите фразы в %s, по одной в строке: файл пуст", BASE / "keywords.txt")
             sys.exit(1)
         blacklist = lists["blacklist"]
-        stats = run(keywords, blacklist, BASE, datetime.now(timezone.utc))
+        ta = parse_ta(lists["ta"])
+        stats = run(keywords, blacklist, BASE, datetime.now(timezone.utc), ta)
+        log_spend()
         if stats["keywords"] == 0 and not stats["quota_hit"] and not stats["recent"]:
             sys.exit(1)  # every phrase is blacklisted (run() logged it); a spent quota or a recent run is no failure
         if stats["keywords"] > 0:
@@ -662,6 +743,7 @@ def main() -> None:
                       "успешного запуска не было больше %d часов", STALE_HOURS)
             sys.exit(1)
     except Exception as err:
+        log_spend()  # a run that failed has spent quota too
         # the traceback only shows "HTTP Error 403: Forbidden"; error_reason() has the API's reason
         log.exception("Посмотрите причину ниже: запуск не удался (%s)", error_reason(err))
         sys.exit(1)
