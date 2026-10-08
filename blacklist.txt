@@ -10,3 +10,5 @@ ASMR
 # stems, so other Russian word forms match too
 камин
 дожд
+cartoon
+мульт
