@@ -5,7 +5,7 @@ longer, ranked by subscribers per day of the channel's life.
   (one per line, `#` starts a comment); optional `blacklist.txt` (same format): a phrase containing one of its terms
   is not searched, a video whose title or channel name contains one is dropped and only counted.
 - Search: every phrase in 24-hour windows going back day by day (up to 90 days), newest first, until the 100 daily
-  searches of the project are spent, one search per 30 seconds (a burst gets HTTP 429), so a full run takes ~1 hour.
+  searches of the project are spent, one search per 30 seconds (the owner's pace), so a full run takes ~1 hour.
 - Black list of TA (countries, languages and words of India, Pakistan, Indonesia, the Philippines and Nigeria): a
   phrase containing one of its words is not searched, a video or channel it matches is dropped and counted in the
   column "Чёрный список ЦА"; a channel any of whose uploads matches it is dropped too.
@@ -53,7 +53,7 @@ SEARCH_DAYS = MAX_AGE_DAYS  # 24-hour windows, newest first, every phrase in eac
 # ponytail: each day re-searches the days swept the day before; remember swept days if the overlap wastes the bucket
 MUSIC_CATEGORY = "10"
 MAX_SEARCH_PAGES = 5
-SEARCH_PAUSE = 30  # seconds before each search: a burst got a 429 on 2026-10-08 while the day's bucket was not empty
+SEARCH_PAUSE = 30  # seconds before each search (the owner's pace); every 429 so far named the per-day limit
 MAX_PLAYLIST_PAGES = 200
 MAX_RUN_SHEETS = 90
 STALE_HOURS = 30  # no successful run for longer than this is an error
@@ -645,8 +645,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
     except NETWORK_ERRORS as err:
         complete = False
         reason = error_reason(err)
-        # an exhausted search bucket answers 429 rateLimitExceeded, not 403 quotaExceeded; so does a burst of
-        # searches (2026-10-08), which SEARCH_PAUSE keeps away
+        # a spent search bucket answers 429 rateLimitExceeded (limit defaultSearchListPerDayPerProject), not 403
         quota_hit = "quota" in reason.lower() or (isinstance(err, urllib.error.HTTPError) and err.code == 429)
         if found_by[keyword]:
             cut.add(keyword)

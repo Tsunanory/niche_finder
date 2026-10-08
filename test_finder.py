@@ -318,7 +318,7 @@ class ErrorReasonTest(unittest.TestCase):
         for err, reason in cases:
             self.assertEqual(finder.error_reason(err), reason)
 
-    def test_a_refusal_names_its_limit(self):  # 429 comes both for a spent day and for a burst: the limit tells which
+    def test_a_refusal_names_its_limit(self):  # the log then says which quota refused, per day or per minute
         body = {"error": {"code": 429, "errors": [{"reason": "rateLimitExceeded"}], "details": [
             {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "RATE_LIMIT_EXCEEDED",
              "metadata": {"quota_metric": "youtube.googleapis.com/search_queries",
@@ -751,7 +751,7 @@ class SearchTest(unittest.TestCase):
         with mock.patch.object(finder, "api", FakeAPI(search={("q", None): {"items": items}})):
             self.assertEqual(list(finder.search_video_ids("q", "x", "y")), ["ok"])
 
-    def test_every_search_page_waits_the_pause_first(self):  # a burst of searches got a 429 on 2026-10-08
+    def test_every_search_page_waits_the_pause_first(self):  # the owner's pace: one search per 30 s
         fake = FakeAPI(search={("q", None): search_page(["a"], "p2"), ("q", "p2"): search_page(["b"])})
         with mock.patch.object(finder, "api", fake), mock.patch.object(finder, "SEARCH_PAUSE", 30), \
                 mock.patch.object(finder.time, "sleep") as sleep:
