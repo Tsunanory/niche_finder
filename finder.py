@@ -4,26 +4,46 @@ longer, ranked by subscribers per day of the channel's life.
 - Inputs: the API key in `.env` next to this script, as a line `YT_API_KEY=...`; search phrases in `keywords.txt`
   (one per line, `#` starts a comment); optional `blacklist.txt` (same format): a phrase containing one of its terms
   is not searched, a video whose title or channel name contains one is dropped and only counted.
+- Pace: PAUSE (3 seconds) before every API call, searches included (the owner's pace). The one place every call goes
+  through is `api()`.
 - Search: every phrase in 24-hour windows going back day by day (up to 90 days), newest first, until the 100 daily
-  searches of the project are spent, one search per 30 seconds (the owner's pace), so a full run takes ~1 hour.
+  searches of the project are spent.
+- Crawl: after the search, the "featured channels" graph (channelSections.list, one unit per channel, no search quota)
+  is walked outward from the channels the search found, CRAWL_DEPTH steps far and while the run has spent fewer than
+  UNITS_PER_RUN non-search units. Young channels it meets that already post a 20+ minute music video are saved as
+  anomalies too, with the channel that features them as their source ("Найден через"); old channels are only walked
+  on from. The white list of TA decides the order of the walk: its channels are opened first. A channel that fails
+  with an error is skipped and counted; only a refusal (below) or 5 errors in a row stop the walk.
+  When the day's search quota is already spent and the database holds a young channel, the run does not stop: it
+  checks the known young channels again and crawls from them.
+- Loud refusals: a 429 or a quota error from the API is logged as an ERROR at once, naming the limit that refused
+  (per minute: raise PAUSE; per day: the day's quota is spent), and repeated at the very end of the run.
 - Black list of TA (countries, languages and words of India, Pakistan, Indonesia, the Philippines and Nigeria): a
   phrase containing one of its words is not searched, a video or channel it matches is dropped and counted in the
   column "Чёрный список ЦА"; a channel any of whose uploads matches it is dropped too.
+- White list of TA (the USA first, then Germany, France): it removes nothing, it ranks. A channel's rank is the first
+  tag, in the order of the list, that its title, description, language or profile country, or one of its uploads,
+  matches; the crawl opens the best ranks first, and a run sheet lists them first, with the tag in the column
+  "Белый список ЦА".
 - Lists in a shared Google Sheet: with the lines `SHEETS_WEBHOOK_URL=...` and `SHEETS_WEBHOOK_TOKEN=...` in `.env`
   (see `sheets_webhook.gs`) every run mirrors its workbook there (tab "Аномалии" = the newest run, then "Списки" and
-  "Фразы"; the older runs stay in the workbook only) and reads the phrases, their black list and the tags
-  of the black list of TA from the tab "Списки" (the files are then only the fallback). A tag such as "Индия" is a
-  human word; what it stands for (countries, languages, words; format in the file) is in `tags_ta.txt` and is
-  unrolled behind the scenes into the rules of the black list of TA.
+  "Фразы"; the older runs stay in the workbook only; the table is pushed once after the search and again after the
+  crawl) and reads the phrases, their black list and the tags of the black and the white list of TA from the tab
+  "Списки" (the files are then only the fallback). A tag such as "Индия" is a human word; what it stands for
+  (countries, languages, words; format in the file) is in `tags_ta.txt` and `tags_white.txt` and is unrolled behind
+  the scenes into rules. The order of the white column is the priority.
 - Outputs: `аномалии.xlsx` (sheet "Фразы" with the per-phrase funnel, then one sheet per run, newest first, each
-  channel with its subscribers, age, score and most-viewed 20+ minute video as of that run), `finder.db` (every run's
-  snapshots), `finder.log` (with the API calls each run spent), `last_ok.txt` (the last successful run, for the
-  30-hour alarm).
+  channel with its subscribers, age, score, most-viewed 20+ minute music video as of that run, white-list tag and
+  source), `finder.db` (every run's snapshots), `finder.log` (with the API calls each run spent), `last_ok.txt`
+  (the last successful run, for the 30-hour alarm).
 - A complete run (no search or channel-check error) is done at most once per 20 hours; an incomplete one does not
-  count, so the next scheduled try carries on.
+  count, so the next scheduled try carries on. The crawl comes after the run is saved and does not change that.
+- The last lines of a run are its summary, the API calls it spent and, if there were any, the refusals again.
 - It calls no LLM, only the YouTube Data API.
 """
+import heapq
 import http.client
+import itertools
 import json
 import logging
 import os
@@ -53,8 +73,12 @@ SEARCH_DAYS = MAX_AGE_DAYS  # 24-hour windows, newest first, every phrase in eac
 # ponytail: each day re-searches the days swept the day before; remember swept days if the overlap wastes the bucket
 MUSIC_CATEGORY = "10"
 MAX_SEARCH_PAGES = 5
-SEARCH_PAUSE = 30  # seconds before each search (the owner's pace); every 429 so far named the per-day limit
+PAUSE = 3  # seconds before every API call, searches included (the owner's pace)
 MAX_PLAYLIST_PAGES = 200
+CRAWL_DEPTH = 4  # steps of "featured channels" away from the found channels; 0 turns the crawl off
+UNITS_PER_RUN = 8000  # of the 10,000 daily non-search units: the crawl stops once the run has spent this many
+CRAWL_ERRORS_IN_A_ROW = 5  # the crawl skips a channel that fails with an error, and stops after this many in a row
+FROM_SEARCH = "поиск"  # the source of a channel the search phrases found (the other source is a channel's url)
 MAX_RUN_SHEETS = 90
 STALE_HOURS = 30  # no successful run for longer than this is an error
 RUN_EVERY_HOURS = 20  # at most one complete run per this many hours: the daily scheduler retries must not all search
@@ -64,11 +88,13 @@ SHEETS_URL: str | None = None  # the shared Google Sheet's Apps Script web app a
 SHEETS_TOKEN: str | None = None
 SHEETS_TIMEOUT = 300  # the script rewrites every missing tab, which can take a while on the first push
 ANOMALIES_TAB = "Аномалии"  # the Sheet's first tab: the channels of the newest run
-LISTS_TAB = "Списки"  # the tab people edit: columns A to C, the phrases, their black list, the black list of TA
-LIST_KEYS = ("keywords", "blacklist", "ta")  # in the column order; "ta" holds tag names (Индия), not rules
+LISTS_TAB = "Списки"  # the tab people edit: columns A to D, the phrases, their black list, the lists of TA
+LIST_KEYS = ("keywords", "blacklist", "ta", "white")  # in the column order; "ta" and "white" hold tag names, not rules
 TAGS_FILE = "tags_ta.txt"  # what each tag of the black list of TA stands for: its countries, languages and words
+WHITE_TAGS_FILE = "tags_white.txt"  # the same for the white list of TA, whose tags are in priority order
 LISTS_CACHE = "lists_cache.json"  # the lists of the last good read of the tab, for when it cannot be read
 CALLS = Counter()  # API answers that came back whole, by endpoint; per process, so one scheduled run is one count
+REFUSALS: list[str] = []  # a note for every 429 or spent quota of this process, repeated at the end of the run
 log = logging.getLogger("finder")
 logging.addLevelName(logging.INFO, "ИНФО")
 logging.addLevelName(logging.WARNING, "ВНИМАНИЕ")
@@ -89,6 +115,8 @@ CREATE TABLE IF NOT EXISTS snapshots (
   top_views INTEGER,
   top_title TEXT,
   top_published_at TEXT,
+  source TEXT,  -- FROM_SEARCH, or the url of the channel that features this one; NULL in rows of before the crawl
+  white TEXT,  -- the title of the white-list tag it matched, or NULL
   PRIMARY KEY (run_at, channel_id)
 );
 CREATE TABLE IF NOT EXISTS funnel (
@@ -106,6 +134,15 @@ CREATE TABLE IF NOT EXISTS funnel (
   PRIMARY KEY (run_at, keyword)
 );
 """
+
+
+def prepare(con: sqlite3.Connection) -> None:
+    """Create the tables, and give a snapshots table of an older layout the columns it lacks, keeping its rows."""
+    con.executescript(SCHEMA)
+    have = {r[1] for r in con.execute("PRAGMA table_info(snapshots)")}
+    for column in ("source", "white"):
+        if column not in have:
+            con.execute("ALTER TABLE snapshots ADD COLUMN %s TEXT" % column)
 
 
 def read_lines(path: Path) -> list[str]:
@@ -296,27 +333,31 @@ def clean_cells(cells) -> list[str]:
     return [t for t in texts if t and not t.startswith("#")]
 
 
-def file_lists(folder: Path, library: dict) -> dict[str, list[str]]:
-    """The lists as the files have them; with no Sheet every tag of the breakdown file is on, as the list was before."""
+def file_lists(folder: Path, library: dict, white_library: dict) -> dict[str, list[str]]:
+    """The lists as the files have them; with no Sheet every tag of the two breakdown files is on."""
     def lines(name):
         return read_lines(folder / name) if (folder / name).exists() else []
     return {"keywords": lines("keywords.txt"), "blacklist": lines("blacklist.txt"),
-            "ta": [title for title, _ in library.values()]}
+            "ta": [title for title, _ in library.values()], "white": [title for title, _ in white_library.values()]}
 
 
 def cached_lists(folder: Path) -> dict[str, list[str]] | None:
+    """The lists of the last good read of the tab. A cache from before the white list has no "white" (nor does this)."""
     try:
         data = json.loads((folder / LISTS_CACHE).read_text(encoding="utf-8"))
-        return {key: clean_cells(data[key]) for key in LIST_KEYS}
+        return {key: clean_cells(data[key]) for key in LIST_KEYS if key != "white" or "white" in data}
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
-def pull_lists(seed: dict[str, list[str]], titles: list[str]) -> dict[str, list[str]] | None:
-    """The three lists as the "Списки" tab has them now, or None. A missing tab is created from `seed`; the script
-    offers `titles` as the tags to pick and flags any other one in the black list of TA column."""
+def pull_lists(seed: dict[str, list[str]], titles: list[str], white_titles: list[str]) -> dict[str, list[str]] | None:
+    """The four lists as the "Списки" tab has them now, or None. A missing tab is created from `seed`; the script
+    offers `titles` as the tags to pick in the column of the black list of TA and `white_titles` in that of the white
+    list, and flags any other tag. A list the script's answer lacks (a deployment from before the white list answers
+    only three columns) keeps its value in `seed` instead of becoming empty."""
+    choices = {"ta": titles, "white": white_titles}
     body = {"lists": [{"key": key, "lines": [sheets_cell(v) for v in seed[key]],
-                       **({"choices": titles} if key == "ta" else {})} for key in LIST_KEYS]}
+                       **({"choices": choices[key]} if key in choices else {})} for key in LIST_KEYS]}
     answer = sheets_call(body, "Списки из Google-таблицы не прочитаны (%s): беру прежние")
     if answer is None:
         return None
@@ -328,20 +369,36 @@ def pull_lists(seed: dict[str, list[str]], titles: list[str]) -> dict[str, list[
         log.warning("Списки из Google-таблицы не прочитаны (ответ: %s): проверьте токен и адрес в .env",
                     answer[:40] or "пусто")
         return None
-    return {key: clean_cells(remote.get(key)) for key in LIST_KEYS}
+    return {key: clean_cells(remote[key]) if key in remote else seed[key] for key in LIST_KEYS}
 
 
-def load_lists(folder: Path) -> dict[str, list[str]]:
-    """The lists a run uses: the phrases, their black list and the rule lines behind the tags of the black list of TA.
+def pick_tags(names: list[str], library: dict) -> tuple[list[tuple[str, list[str]]], list[str]]:
+    """The tags of a list that have a breakdown, as (title, rule lines) in the order of the list, each once; and the
+    names that have none."""
+    picked: dict[str, tuple[str, list[str]]] = {}
+    unknown = []
+    for name in names:
+        if tag_key(name) in library:
+            picked.setdefault(tag_key(name), library[tag_key(name)])
+        else:
+            unknown.append(name)
+    return list(picked.values()), unknown
+
+
+def load_lists(folder: Path) -> dict:
+    """The lists a run uses: the phrases, their black list, the rule lines behind the tags of the black list of TA, and
+    the white list of TA as (title, rule lines) in priority order.
 
     With the Sheet set up they are what its "Списки" tab holds now (an empty phrase column does not count: the previous
     phrases stay), else those of the last good read, else the files. Never fatal.
     """
     library = read_tags(folder / TAGS_FILE)
-    lists = file_lists(folder, library)
+    white_library = read_tags(folder / WHITE_TAGS_FILE)
+    lists = file_lists(folder, library, white_library)
     if SHEETS_URL and SHEETS_TOKEN:
-        lists = cached_lists(folder) or lists
-        pulled = pull_lists(lists, [title for title, _ in library.values()])
+        lists = {**lists, **(cached_lists(folder) or {})}  # a cache from before the white list leaves it to the files
+        pulled = pull_lists(lists, [title for title, _ in library.values()],
+                            [title for title, _ in white_library.values()])
         if pulled is not None:
             if not pulled["keywords"]:
                 log.warning("На вкладке «%s» нет ни одной фразы: беру прежние", LISTS_TAB)
@@ -350,12 +407,16 @@ def load_lists(folder: Path) -> dict[str, list[str]]:
                 (folder / LISTS_CACHE).write_text(json.dumps(lists, ensure_ascii=False, indent=1), encoding="utf-8")
             except OSError as err:
                 log.warning("Не удалось записать %s (%s): при сбое таблицы возьму файлы", LISTS_CACHE, error_reason(err))
-            log.info("Списки из вкладки «%s»: фраз %d, чёрный список %d, тегов ЦА %d", LISTS_TAB,
-                     len(lists["keywords"]), len(lists["blacklist"]), len(lists["ta"]))
+            log.info("Списки из вкладки «%s»: фраз %d, чёрный список %d, тегов ЦА %d, тегов белого списка %d",
+                     LISTS_TAB, len(lists["keywords"]), len(lists["blacklist"]), len(lists["ta"]), len(lists["white"]))
     rules, unknown = expand_tags(lists["ta"], library)
     if unknown:
         log.warning("Теги ЦА без разбора не действуют: %s. Опишите их в %s", ", ".join(unknown), TAGS_FILE)
-    return {"keywords": lists["keywords"], "blacklist": lists["blacklist"], "ta": rules}
+    white, white_unknown = pick_tags(lists["white"], white_library)
+    if white_unknown:
+        log.warning("Теги белого списка без разбора не действуют: %s. Опишите их в %s", ", ".join(white_unknown),
+                    WHITE_TAGS_FILE)
+    return {"keywords": lists["keywords"], "blacklist": lists["blacklist"], "ta": rules, "white": white}
 
 
 def hours_since_ok(folder: Path, now: datetime) -> float:
@@ -367,13 +428,43 @@ def hours_since_ok(folder: Path, now: datetime) -> float:
 
 
 def api(endpoint: str, **params) -> dict:
+    """One YouTube Data API call, after the pause. The single place every call goes through, so a 429 or a spent quota
+    is made loud here, whoever asked."""
     # ponytail: no retries; re-running the same day spends search quota again
+    time.sleep(PAUSE)
     url = "https://www.googleapis.com/youtube/v3/%s?%s" % (endpoint, urllib.parse.urlencode(params))
     request = urllib.request.Request(url, headers={"X-Goog-Api-Key": API_KEY})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        answer = json.load(response)
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            answer = json.load(response)
+    except urllib.error.HTTPError as err:
+        note_refusal(endpoint, err)
+        raise
     CALLS[endpoint] += 1  # only a whole answer counts: a refused or cut one spent no quota
     return answer
+
+
+def is_refusal(err: Exception) -> bool:
+    """True for a 429 or a quota error: the API refuses for now, and the next call would only be refused too."""
+    return isinstance(err, urllib.error.HTTPError) and (err.code == 429 or "quota" in error_reason(err).casefold())
+
+
+def note_refusal(endpoint: str, err: urllib.error.HTTPError) -> None:
+    """A 429 or a quota error is an ERROR line now, naming the limit and what to do, and a note that log_spend() repeats
+    at the end of the run. Any other HTTP error is left to its caller."""
+    if not is_refusal(err):
+        return
+    reason = error_reason(err)  # remembered on the exception, so the callers can still ask
+    note = "%s: HTTP %d, %s; до отказа запросов: поисковых %d, остальных %d; пауза %d с" % (
+        endpoint, err.code, reason, CALLS["search"], sum(CALLS.values()) - CALLS["search"], PAUSE)
+    REFUSALS.append(note)
+    if "perminute" in reason.casefold():
+        advice = "Лимит в минуту: увеличьте PAUSE в finder.py"
+    elif "perday" in reason.casefold():
+        advice = "Лимит в сутки: квота на сегодня израсходована, продолжайте завтра"
+    else:
+        advice = "Какой это лимит, ответ не сказал"
+    log.error("Отказ API: %s. %s", note, advice)
 
 
 def error_reason(err: Exception) -> str:
@@ -399,7 +490,6 @@ def search_video_ids(keyword: str, published_after: str, published_before: str) 
               "maxResults": 50, "publishedAfter": published_after, "publishedBefore": published_before, "q": keyword,
               "videoCategoryId": MUSIC_CATEGORY, "regionCode": "US", "relevanceLanguage": "en"}
     for _ in range(MAX_SEARCH_PAGES):
-        time.sleep(SEARCH_PAUSE)
         response = api("search", **params)
         for item in response.get("items", []):
             try:
@@ -450,6 +540,22 @@ def ta_hit(ta: dict, text: str, langs=()) -> bool:
             or (ta["words"] is not None and ta["words"].search(text) is not None))
 
 
+def white_rank(white: list, text: str, langs=(), country: str | None = None) -> int:
+    """Where the text belongs on the white list `white`, a list of (title, parsed rules) with the most important tag
+    first: the index of the first tag that the text or a language tag hits (as ta_hit does) or that lists the profile
+    country (unlike the black list, the country in a channel's profile counts here); len(white) when no tag does."""
+    country = country.casefold() if isinstance(country, str) else ""
+    for index, (_, rules) in enumerate(white):
+        if ta_hit(rules, text, langs) or (country and country in rules["countries"]):
+            return index
+    return len(white)
+
+
+def white_title(white: list, rank: int) -> str | None:
+    """The title of the white-list tag at this rank, None for the rank past the list: no tag."""
+    return white[rank][0] if rank < len(white) else None
+
+
 def classify_videos(video_ids: list[str], blacklist: list[str], ta: dict | None = None) -> dict[str, dict]:
     """Every video that parsed, by id, with its bucket: blacklisted, ta, live_or_bad, too_short or qualified."""
     terms = [term.casefold() for term in blacklist]
@@ -484,12 +590,17 @@ def classify_videos(video_ids: list[str], blacklist: list[str], ta: dict | None 
     return found
 
 
-def big_channels(channel_ids: list[str], ta: dict | None = None) -> tuple[list[dict], set[str]]:
-    """The channels that can be anomalies, and the ids of those the black list of TA flagged, whatever their size."""
+def big_channels(channel_ids: list[str], ta: dict | None = None, white: list = ()) -> tuple[list[dict], set[str]]:
+    """The channels that can be anomalies, and the ids of those the black list of TA flagged, whatever their size.
+
+    Each candidate also has "white", its rank on the white list (len(white) = none), and "music", False only when
+    YouTube lists topics for the channel and none of them is music.
+    """
     ta = NO_TA if ta is None else ta
     big, flagged, skipped = [], set(), []
     for i in range(0, len(channel_ids), 50):
-        response = api("channels", part="snippet,statistics,contentDetails", id=",".join(channel_ids[i:i + 50]))
+        response = api("channels", part="snippet,statistics,contentDetails,topicDetails",
+                       id=",".join(channel_ids[i:i + 50]))
         for ch in response.get("items", []):
             cid = "?"
             try:  # a channel with missing or invalid fields is skipped and logged below
@@ -505,10 +616,15 @@ def big_channels(channel_ids: list[str], ta: dict | None = None) -> tuple[list[d
                 if not stats.get("hiddenSubscriberCount", False) and subs >= MIN_SUBS and video_count < MAX_VIDEOS:
                     custom = snippet.get("customUrl", "")
                     path = custom if isinstance(custom, str) and custom.startswith("@") else "channel/" + cid
+                    topics = (ch.get("topicDetails") or {}).get("topicCategories")
+                    about = snippet["title"] + " " + str(snippet.get("description") or "")
                     big.append({"channel_id": cid, "title": snippet["title"], "subs": subs,
                                 "video_count": video_count, "created": created,
                                 "uploads": ch["contentDetails"]["relatedPlaylists"]["uploads"],
-                                "url": "https://www.youtube.com/" + path})
+                                "url": "https://www.youtube.com/" + path,
+                                "white": white_rank(white, about, [snippet.get("defaultLanguage")],
+                                                    snippet.get("country")),
+                                "music": not topics or any("music" in str(t).casefold() for t in topics)})
             except BAD_ITEM:
                 skipped.append(cid)
     if skipped:
@@ -538,34 +654,155 @@ def channel_uploads(uploads_id: str) -> list[str] | None:
     return None  # page cap hit with pages left: far too many uploads for a young channel
 
 
-def top_video(video_ids: list[str], ta: dict | None = None) -> dict | None:
-    """The most viewed of these videos among those of 20 minutes or longer (the first wins a tie), as of now; or
-    {"ta": True} when any of them, whatever its length, hits the black list of TA: the channel is then out."""
+def top_video(video_ids: list[str], ta: dict | None = None, white: list = ()) -> dict:
+    """What the uploads say about their channel. {"ta": True} when any of them, whatever its length, hits the black
+    list of TA: the channel is then out. Otherwise a dict with "white", the best rank on the white list over all the
+    uploads (title and tags, whatever their length or category), and, when there is one, the most viewed upload of
+    20 minutes or longer in the music category (the first wins a tie) as "title", "views" and "published_at", as of
+    now."""
     ta = NO_TA if ta is None else ta
-    best = None
+    best, rank = {}, len(white)
     for i in range(0, len(video_ids), 50):
         response = api("videos", part="contentDetails,statistics,snippet", id=",".join(video_ids[i:i + 50]))
         for v in response.get("items", []):
             try:
                 duration = parse_duration(v["contentDetails"]["duration"])
                 views = int(v["statistics"]["viewCount"])
-                title, published_at = v["snippet"]["title"], v["snippet"]["publishedAt"]
-                if ta_hit(ta, " ".join([title, *map(str, v["snippet"].get("tags") or [])]),
-                          [v["snippet"].get("defaultLanguage"), v["snippet"].get("defaultAudioLanguage")]):
+                snippet = v["snippet"]
+                title, published_at = snippet["title"], snippet["publishedAt"]
+                langs = [snippet.get("defaultLanguage"), snippet.get("defaultAudioLanguage")]
+                text = " ".join([title, *map(str, snippet.get("tags") or [])])
+                if ta_hit(ta, text, langs):
                     return {"ta": True}
+                rank = min(rank, white_rank(white, text, langs))
             except BAD_ITEM:
                 continue  # a malformed item is skipped, never fatal
-            if duration >= MIN_DURATION and (best is None or views > best["views"]):
+            if (duration >= MIN_DURATION and snippet.get("categoryId") == MUSIC_CATEGORY
+                    and (not best or views > best["views"])):
                 best = {"title": title, "views": views, "published_at": published_at}
-    return best
+    return {**best, "white": rank}
 
 
-def write_table(folder: Path, push: bool = False) -> bool:
+def featured_channels(channel_id: str) -> list[str]:
+    """The ids of the channels this channel features in its channel sections, in order, each once, never itself; an
+    empty list when the channel is not found (404) or features nobody. One unit, and none of the search quota."""
+    try:
+        response = api("channelSections", part="contentDetails", channelId=channel_id)
+    except urllib.error.HTTPError as err:
+        if err.code == 404:
+            return []
+        raise
+    ids: dict[str, None] = {}  # an ordered set
+    for item in response.get("items", []):
+        try:  # a section of playlists has no "channels"
+            ids.update((str(cid), None) for cid in item["contentDetails"].get("channels") or [] if cid)
+        except BAD_ITEM:
+            continue  # a malformed item is skipped, never fatal
+    ids.pop(channel_id, None)
+    return list(ids)
+
+
+def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist: list[str], ta: dict, white: list,
+          cutoff: datetime, run_at: str) -> int:
+    """Walk outward from the found channels through the channels they feature, and save the new anomalies it meets:
+    young channels with a 20+ minute music upload, which the search phrases never turned up. Returns how many it saved.
+
+    `seeds` are (channel id, url, white rank, young) of the channels the search stage ended with; `seen` holds every
+    channel id already looked at and grows with every id the walk meets, so nothing is checked twice. The queue serves
+    the white list first (the best rank), then young channels before old, then the shallow before the deep. A channel
+    that passes channels.list is walked on from while CRAWL_DEPTH has steps left and YouTube does not rule out music for
+    it; young or old, since an old channel may feature young ones. The row of every anomaly is committed at once, so
+    whatever stops the walk, even a killed process, keeps what it found.
+
+    The walk stops when the queue is empty, when the run has spent UNITS_PER_RUN units, on a refusal (a 429 or a quota
+    error: api() has already made it loud), or after CRAWL_ERRORS_IN_A_ROW other errors in a row. One such error, a 403
+    on a suspended channel, a private playlist, a 500 or a timeout, only costs the channel it hit: opening a channel
+    (its sections and its kids' channels.list) and checking a young kid (uploads and top video) are separate steps, and
+    a failed one is skipped and counted. Any step that works breaks the streak.
+    """
+    # ponytail: only channels that pass big_channels (1000+ subscribers, under 200 videos, visible count) are walked
+    # on from; the crawl has no row in the funnel of "Фразы"
+    terms = [term.casefold() for term in blacklist]
+    queue: list[tuple] = []
+    counter = itertools.count()  # ties go to the earlier one, and the ids are never compared
+    for channel_id, url, rank, young in seeds:
+        heapq.heappush(queue, (rank, not young, 0, next(counter), channel_id, url))
+    opened = saved = skipped = streak = 0
+    why = "в очереди ничего не осталось"
+
+    def skip(err: Exception) -> None:
+        """Count a failed step and go on; raise the error again when it is a refusal or the last one allowed."""
+        nonlocal skipped, streak
+        if is_refusal(err):
+            raise err
+        skipped += 1
+        streak += 1
+        if streak >= CRAWL_ERRORS_IN_A_ROW:
+            raise err
+
+    try:
+        while queue:
+            spent = sum(CALLS.values()) - CALLS["search"]
+            if spent >= UNITS_PER_RUN:
+                why = "исчерпан бюджет единиц (%d)" % UNITS_PER_RUN
+                break
+            _, _, depth, _, channel_id, url = heapq.heappop(queue)
+            try:
+                kids = [kid for kid in featured_channels(channel_id) if kid not in seen]
+                seen.update(kids)  # also when the next call fails: a kid of a skipped node is not asked about again
+                found = big_channels(kids, ta, white)[0]
+            except NETWORK_ERRORS as err:
+                skip(err)
+                continue
+            opened += 1
+            streak = 0
+            for ch in found:
+                if any(term in ch["title"].casefold() for term in terms):
+                    continue  # neither saved nor walked on from
+                young = ch["created"] > cutoff
+                rank = ch["white"]
+                if young:
+                    try:
+                        uploads = channel_uploads(ch["uploads"])
+                        top = top_video(uploads, ta, white) if uploads else None
+                    except NETWORK_ERRORS as err:
+                        skip(err)  # neither saved nor walked on from
+                        continue
+                    streak = 0
+                    if not top or top.get("ta") or any(term in top.get("title", "").casefold() for term in terms):
+                        continue
+                    rank = min(rank, top["white"])
+                    if "views" in top:  # a 20+ minute music upload: an anomaly
+                        with con:
+                            saved += con.execute(
+                                "INSERT OR IGNORE INTO snapshots (run_at, channel_id, url, subs, first_video_at,"
+                                " top_views, top_title, top_published_at, source, white)"
+                                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                (run_at, ch["channel_id"], ch["url"], ch["subs"], stamp(ch["created"]), top["views"],
+                                 top["title"], top["published_at"], url, white_title(white, rank))).rowcount
+                if depth + 1 < CRAWL_DEPTH and ch["music"]:
+                    heapq.heappush(queue, (rank, not young, depth + 1, next(counter), ch["channel_id"], ch["url"]))
+            if opened % 50 == 0:
+                log.info("Обход: открыто каналов %d, в очереди %d, аномалий %d, потрачено единиц %d",
+                         opened, len(queue), saved, sum(CALLS.values()) - CALLS["search"])
+    except NETWORK_ERRORS as err:  # only what skip() let through: a refusal (api() made it loud) or the last allowed
+        why = error_reason(err) if is_refusal(err) else "%d ошибок подряд (%s)" % (streak, error_reason(err))
+    log.info("Обход закончен: открыто каналов %d, аномалий %d, пропущено из-за ошибок %d, остановка: %s",
+             opened, saved, skipped, why)
+    return saved
+
+
+def write_table(folder: Path, push: bool = False, white_order=()) -> bool:
     """Rebuild the workbook from the database, and with `push` mirror it to the Google Sheet; False when Excel has the
-    workbook open (the data is safe, the next run retries)."""
+    workbook open (the data is safe, the next run retries).
+
+    A run sheet lists the channels of the white list first, in the order of `white_order` (the tag titles, the most
+    important first; a channel whose tag is not there, or that has none, comes after them all), then by score.
+    """
     with closing(sqlite3.connect(folder / "finder.db")) as con:
         con.row_factory = sqlite3.Row
-        con.executescript(SCHEMA)
+        prepare(con)
+        priority = {title: index for index, title in enumerate(white_order)}
         phrases = [[label(r["run_at"]), r["keyword"], r["found"], r["blacklisted"], r["ta"], r["live_or_bad"],
                     r["too_short"], r["qualified"], r["channels"], r["anomalies"], "да" if r["cut"] else ""]
                    for r in con.execute("SELECT * FROM funnel ORDER BY run_at DESC, keyword")]
@@ -585,12 +822,13 @@ def write_table(folder: Path, push: bool = False) -> bool:
             for s in snapshots:
                 s["age"] = age_days(datetime.fromisoformat(s["first_video_at"]), datetime.fromisoformat(run_at))
                 s["score"] = s["subs"] / s["age"]
-            snapshots.sort(key=lambda s: (-s["score"], -s["subs"]))
-            sheets.append((name, [9, 45, 13, 14, 20, 60, 15],
+            snapshots.sort(key=lambda s: (priority.get(s["white"], len(priority)), -s["score"], -s["subs"]))
+            sheets.append((name, [9, 45, 13, 14, 20, 60, 15, 16, 45],
                            [["Score", "Ссылка на канал", "Подписчики", "Возраст (дни)", "Просмотры топ-видео",
-                             "Название топ-видео", "Дата топ-видео"],
+                             "Название топ-видео", "Дата топ-видео", "Белый список ЦА", "Найден через"],
                             *([round(s["score"], 1), s["url"], s["subs"], s["age"], s["top_views"], s["top_title"],
-                               s["top_published_at"] and s["top_published_at"][:10]] for s in snapshots)]))
+                               s["top_published_at"] and s["top_published_at"][:10], s["white"],
+                               s["source"] or FROM_SEARCH] for s in snapshots)]))
     saved = True
     try:
         write_xlsx(folder / TABLE, sheets, 1 if names else 0)
@@ -603,8 +841,20 @@ def write_table(folder: Path, push: bool = False) -> bool:
     return saved
 
 
-def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, ta: dict | None = None) -> dict:
+def young_channel_stored(folder: Path, cutoff: datetime) -> bool:
+    """True when the database already holds a snapshot of a channel created after `cutoff`: one to check again."""
+    if not (folder / "finder.db").exists():
+        return False
+    with closing(sqlite3.connect(folder / "finder.db")) as con:
+        prepare(con)
+        row = con.execute("SELECT 1 FROM snapshots WHERE first_video_at > ? LIMIT 1", (stamp(cutoff),)).fetchone()
+        return row is not None
+
+
+def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, ta: dict | None = None,
+        white: list = ()) -> dict:
     cutoff = now - timedelta(days=MAX_AGE_DAYS)
+    white_order = [title for title, _ in white]  # the white list as titles, the most important first, for the tables
 
     terms = [term.casefold() for term in blacklist]
     ta = NO_TA if ta is None else ta
@@ -613,26 +863,28 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
                 and not (words is not None and words.search(k))]  # a copy, shuffled below
     skipped_keywords = len(keywords) - len(searched)
     empty = {"keywords": 0, "skipped_keywords": skipped_keywords, "videos": 0, "qualified": 0, "channels": 0,
-             "anomalies": 0, "new": 0, "quota_hit": False, "stale": False, "table": False, "recent": False}
+             "anomalies": 0, "new": 0, "crawled": 0, "quota_hit": False, "stale": False, "table": False,
+             "recent": False}
     if not searched:
         log.error("Исправьте keywords.txt, blacklist.txt или tags_ta.txt: все фразы (%d) попали в чёрные списки",
                   skipped_keywords)
         return empty
     if (folder / "finder.db").exists():
         with closing(sqlite3.connect(folder / "finder.db")) as con:
-            con.executescript(SCHEMA)
+            prepare(con)
             last = con.execute("SELECT max(run_at) FROM runs WHERE complete = 1").fetchone()[0]
         if last and now - datetime.fromisoformat(last) < timedelta(hours=RUN_EVERY_HOURS):
             log.info("Ничего делать не нужно: полный поиск уже был %.1f ч назад, "
                      "следующий не раньше чем через %d ч после него",
                      (now - datetime.fromisoformat(last)).total_seconds() / 3600, RUN_EVERY_HOURS)
-            return {**empty, "recent": True, "table": write_table(folder)}
+            return {**empty, "recent": True, "table": write_table(folder, white_order=white_order)}
     random.shuffle(searched)
     found_by = {}  # keyword -> its video ids (a dict is an ordered set)
     video_ids = {}  # all of them, once each
     cut = set()  # keywords an error stopped after they had found something
     complete = True  # no search error and no stopped channel check: only then does it count for the 20-hour pause
     quota_hit = False
+    stale = False  # only a run whose search found nothing for want of quota can be stale
     try:
         for day in range(SEARCH_DAYS):
             before, after = (now - timedelta(hours=SEARCH_WINDOW_HOURS * d) for d in (day, day + 1))
@@ -654,31 +906,42 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
         if not video_ids:
             if not quota_hit:
                 raise  # nothing collected and not a spent quota: a bad key or config stays loud
-            # the bucket may reset late (scheduled re-runs follow): a quiet no-op, the database stays untouched
-            log.info("Ничего делать не нужно: квота поиска на сегодня уже израсходована (%s), новых данных нет", reason)
-            return {**empty, "quota_hit": True, "stale": hours_since_ok(folder, now) > STALE_HOURS,
-                    "table": write_table(folder) if (folder / "finder.db").exists() else False}
-        log.warning("Ничего делать не нужно: поиск остановлен на фразе %d из %d (%s), продолжаю с найденным: видео %d",
-                    index, len(searched), reason, len(video_ids))
+            if not (CRAWL_DEPTH > 0 and young_channel_stored(folder, cutoff)):
+                # the bucket may reset late (scheduled re-runs follow): a quiet no-op, the database stays untouched
+                log.info("Ничего делать не нужно: квота поиска на сегодня уже израсходована (%s), новых данных нет",
+                         reason)
+                return {**empty, "quota_hit": True, "stale": hours_since_ok(folder, now) > STALE_HOURS,
+                        "table": (write_table(folder, white_order=white_order)
+                                  if (folder / "finder.db").exists() else False)}
+            # the crawl needs no search quota: the known young channels are checked again and the walk starts from them
+            log.warning("Поиск ничего не дал: квота поиска израсходована (%s); "
+                        "проверяю известные каналы и обхожу рекомендованные", reason)
+            stale = hours_since_ok(folder, now) > STALE_HOURS  # no search worked: the alarm counts from the last one
+        else:
+            log.warning("Ничего делать не нужно: поиск остановлен на фразе %d из %d (%s), "
+                        "продолжаю с найденным: видео %d", index, len(searched), reason, len(video_ids))
 
     videos = classify_videos(list(video_ids), blacklist, ta)
     qualified = {vid: v for vid, v in videos.items() if v["bucket"] == "qualified"}
     found_channels = list(dict.fromkeys(v["channel_id"] for v in qualified.values()))  # in found order
     ta_seen = {v["channel_id"] for v in videos.values() if v["bucket"] == "ta"}  # any hit removes its channel too
     with closing(sqlite3.connect(folder / "finder.db")) as con:
-        con.executescript(SCHEMA)
-        # every channel an earlier run stored and that is still young is checked again: each run is a full snapshot
-        known = [r[0] for r in con.execute("SELECT DISTINCT channel_id FROM snapshots WHERE first_video_at > ?",
-                                           (stamp(cutoff),))]
-        big, ta_channels = big_channels([c for c in dict.fromkeys([*found_channels, *known]) if c not in ta_seen], ta)
+        prepare(con)
+        # every channel an earlier run stored and that is still young is checked again: each run is a full snapshot,
+        # and the channel keeps the source of its latest one (a NULL is a row of before the crawl: the search)
+        known = {cid: source or FROM_SEARCH for cid, source in con.execute(
+            "SELECT channel_id, source FROM snapshots WHERE first_video_at > ? ORDER BY run_at", (stamp(cutoff),))}
+        big, ta_channels = big_channels([c for c in dict.fromkeys([*found_channels, *known]) if c not in ta_seen],
+                                        ta, white)
         ta_channels |= ta_seen
         snapshots = []
+        tops = {}  # channel id -> the white rank its uploads gave, for the channels whose uploads were read
         for index, ch in enumerate(big, 1):
             if ch["created"] <= cutoff:
                 continue  # created 90 or more days ago: not an anomaly
             try:
                 uploads = channel_uploads(ch["uploads"])
-                top = top_video(uploads, ta) if uploads else None
+                top = top_video(uploads, ta, white) if uploads else None
             except NETWORK_ERRORS as err:  # keep what is confirmed; a persistent outage means hundreds of slow failures
                 log.warning("Ничего делать не нужно: проверка каналов остановлена на %d из %d (%s), "
                             "проверенные сохранены", index, len(big), error_reason(err))
@@ -687,9 +950,12 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
             if top and top.get("ta"):  # one of its uploads hits the black list of TA
                 ta_channels.add(ch["channel_id"])
             elif uploads:
-                top = top or {}
-                snapshots.append((stamp(now), ch["channel_id"], ch["url"], ch["subs"], stamp(ch["created"]),
-                                  top.get("views"), top.get("title"), top.get("published_at")))
+                cid = ch["channel_id"]
+                tops[cid] = top["white"]
+                source = FROM_SEARCH if cid in found_channels else known.get(cid, FROM_SEARCH)
+                snapshots.append((stamp(now), cid, ch["url"], ch["subs"], stamp(ch["created"]), top.get("views"),
+                                  top.get("title"), top.get("published_at"), source,
+                                  white_title(white, min(ch["white"], top["white"]))))
 
         for v in qualified.values():  # a video of a channel the black list flagged is "ta" too: the funnel adds up
             if v["channel_id"] in ta_channels:
@@ -709,21 +975,33 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
             # the columns are named, so the column order of an older table cannot misplace a value
             con.execute("INSERT INTO runs (run_at, complete) VALUES (?, ?)", (stamp(now), 1 if complete else 0))
             con.executemany("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views, top_title,"
-                            " top_published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", snapshots)
+                            " top_published_at, source, white) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", snapshots)
             con.executemany("INSERT INTO funnel (run_at, keyword, found, blacklisted, ta, live_or_bad, too_short,"
                             " qualified, channels, anomalies, cut) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", funnel)
 
-    (folder / "last_ok.txt").write_text(stamp(now), encoding="utf-8")  # a successful run: the data is saved
+        if video_ids or not quota_hit:  # a successful run: the data is saved (not one that only re-checked and crawled)
+            (folder / "last_ok.txt").write_text(stamp(now), encoding="utf-8")
+        crawled = 0
+        # the crawl starts from every candidate the black list of TA did not flag; a channel's rank on the white list
+        # is the better of its own and its uploads' (its uploads only if they were read: it is young)
+        seeds = [(ch["channel_id"], ch["url"], min(ch["white"], tops.get(ch["channel_id"], ch["white"])),
+                  ch["created"] > cutoff) for ch in big if ch["channel_id"] not in ta_channels]
+        if CRAWL_DEPTH > 0 and seeds:
+            write_table(folder, push=True, white_order=white_order)  # the search results are readable during the crawl
+            seen = {v["channel_id"] for v in videos.values()} | set(known) | ta_channels
+            crawled = crawl(con, seeds, seen, blacklist, ta, white, cutoff, stamp(now))
     return {"keywords": len(found_by), "skipped_keywords": skipped_keywords, "videos": len(video_ids),
             "qualified": len(qualified), "channels": len(big_ids), "anomalies": len(snapshots),
-            "new": sum(s[1] not in known for s in snapshots), "quota_hit": quota_hit, "stale": False,
-            "table": write_table(folder, push=True), "recent": False}
+            "new": sum(s[1] not in known for s in snapshots), "crawled": crawled, "quota_hit": quota_hit,
+            "stale": stale, "table": write_table(folder, push=True, white_order=white_order), "recent": False}
 
 
 def log_spend() -> None:
     log.info("Расход этого запуска: поисковых запросов %d (лимит 100 в сутки на весь проект), "
              "остальных запросов %d (лимит 10000 единиц в сутки)", CALLS["search"],
              sum(CALLS.values()) - CALLS["search"])
+    if REFUSALS:  # said once when it happened; said again here, where the owner reads last
+        log.error("Были отказы API за этот запуск (%d): %s", len(REFUSALS), "; ".join(REFUSALS))
 
 
 def main() -> None:
@@ -750,14 +1028,16 @@ def main() -> None:
             sys.exit(1)
         blacklist = lists["blacklist"]
         ta = parse_ta(lists["ta"])
-        stats = run(keywords, blacklist, BASE, datetime.now(timezone.utc), ta)
-        log_spend()
+        white = [(title, parse_ta(rules)) for title, rules in lists["white"]]
+        stats = run(keywords, blacklist, BASE, datetime.now(timezone.utc), ta, white=white)
+        if stats["keywords"] > 0 or stats["crawled"] > 0:  # a run that only crawled has a summary too
+            log.info("%s: аномалий %d (новых %d), обход добавил %d; каналов %d, видео %d, подошло %d, фраз %d",
+                     "Откройте " + TABLE if stats["table"] else "Закройте " + TABLE + " в Excel", stats["anomalies"],
+                     stats["new"], stats["crawled"], stats["channels"], stats["videos"], stats["qualified"],
+                     stats["keywords"])
+        log_spend()  # after the summary: the owner reads the last lines, and the refusals are repeated here
         if stats["keywords"] == 0 and not stats["quota_hit"] and not stats["recent"]:
             sys.exit(1)  # every phrase is blacklisted (run() logged it); a spent quota or a recent run is no failure
-        if stats["keywords"] > 0:
-            log.info("%s: аномалий %d (новых %d); каналов %d, видео %d, подошло %d, фраз %d",
-                     "Откройте " + TABLE if stats["table"] else "Закройте " + TABLE + " в Excel", stats["anomalies"],
-                     stats["new"], stats["channels"], stats["videos"], stats["qualified"], stats["keywords"])
         if stats["stale"]:
             log.error("Проверьте интернет, ключ API и finder.log: "
                       "успешного запуска не было больше %d часов", STALE_HOURS)

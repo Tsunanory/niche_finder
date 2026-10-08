@@ -8,22 +8,24 @@ const TOKEN = 'PASTE_THE_VALUE_OF_SHEETS_WEBHOOK_TOKEN';
 const SPREADSHEET_ID = 'PASTE_THE_SPREADSHEET_ID';  // the long part of the sheet's URL, between /d/ and /edit
 
 const LISTS_TAB = 'Списки';
-const LISTS_KEYS = ['keywords', 'blacklist', 'ta'];  // columns A to C
-const LISTS_HEAD = ['Ключи', 'Чёрный список ключей', 'Чёрный список ЦА'];
+const LISTS_KEYS = ['keywords', 'blacklist', 'ta', 'white'];  // columns A to D
+const LISTS_HEAD = ['Ключи', 'Чёрный список ключей', 'Чёрный список ЦА', 'Белый список ЦА'];
 const LISTS_HINT = [  // column E
   'Как пользоваться',
   'Одна запись в ячейке, пустые ячейки пропускаются. Строка, начинающаяся с #, — комментарий.',
   'Ключи и чёрный список ключей — обычные слова и фразы.',
-  'Чёрный список ЦА — названия тегов, их можно выбрать из списка в ячейке (Индия, Пакистан...). Что скрыто за тегом: страны, языки, слова — описано в файле tags_ta.txt на компьютере, таблицу этим засорять не нужно.',
-  'Тег, которого нет в списке, подсвечивается и не действует, пока его не разобрали в tags_ta.txt: попросите Claude.',
+  'Чёрный и белый списки ЦА — названия тегов, их можно выбрать из списка в ячейке (Индия, США...). Что скрыто за тегом: страны, языки, слова — описано в файлах tags_ta.txt и tags_white.txt на компьютере, таблицу этим засорять не нужно.',
+  'Тег, которого нет в списке, подсвечивается и не действует, пока его не разобрали в файле тегов: попросите Claude.',
   'Скрипт читает вкладку при каждом запуске. Если таблица недоступна, он берёт списки последнего удачного чтения.',
   'Чёрный список ЦА действует: канал убирается, если его видео, теги или язык попадают под тег.',
+  'Белый список ЦА — приоритет: каналы с признаками этих стран обходятся первыми и стоят выше в таблице. Верхний тег — самый главный.',
 ];
 
 // Two kinds of body, both with the token.
-// {lists: [{key, lines, choices?}]}: answers {keywords: [...], blacklist: [...], ta: [...]}, the non-empty cells of
-//   the three columns of the "Списки" tab. A missing tab is created and filled from `lines`; an existing tab keeps
-//   what people wrote. `choices` are the values the column offers in a dropdown; anything else in it is flagged.
+// {lists: [{key, lines, choices?}]}: answers {keywords: [...], blacklist: [...], ta: [...], white: [...]}, the
+//   non-empty cells of the four columns of the "Списки" tab. A missing tab is created and filled from `lines`; an
+//   existing tab keeps what people wrote. `choices` are the values the column offers in a dropdown; anything else
+//   in it is flagged.
 // {sheets: [{name, mode, widths, rows}]}: the tabs in their final order (first = leftmost). mode "replace" rewrites the
 //   tab every time, "once" writes it only when missing or incomplete (so a push that failed or ran twice is repaired
 //   by the next one), "keep" never touches the content, only the place. Answers "ok <tabs written>".
@@ -69,7 +71,7 @@ function readLists(ss, lists) {
     sh.getRange(1, 1, 1, LISTS_HEAD.length).setValues([LISTS_HEAD]).setFontWeight('bold');
     sh.getRange(1, 5, LISTS_HINT.length, 1).setValues(LISTS_HINT.map(t => [t])).setFontColor('#666666');
     sh.getRange(1, 5).setFontWeight('bold');
-    [30, 30, 30, 3, 90].forEach((w, c) => sh.setColumnWidth(c + 1, w * 7));
+    [30, 30, 30, 30, 90].forEach((w, c) => sh.setColumnWidth(c + 1, w * 7));
     sh.setFrozenRows(1);
     LISTS_KEYS.forEach((key, c) => {
       const lines = (given[key] || {}).lines || [];
@@ -82,7 +84,7 @@ function readLists(ss, lists) {
     const column = sh.getRange(2, c + 1, sh.getMaxRows() - 1, 1);
     column.setDataValidation(choices.length ? SpreadsheetApp.newDataValidation()
       .requireValueInList(choices, true).setAllowInvalid(true)
-      .setHelpText('Выберите тег из списка. Другого тега скрипт не знает: его нужно разобрать в tags_ta.txt.').build() : null);
+      .setHelpText('Выберите тег из списка. Другого тега скрипт не знает: его нужно разобрать в файле тегов (tags_ta.txt или tags_white.txt).').build() : null);
     out[key] = sh.getLastRow() < 2 ? [] :
       sh.getRange(2, c + 1, sh.getLastRow() - 1, 1).getValues().map(r => String(r[0]).trim()).filter(Boolean);
   });
