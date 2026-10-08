@@ -1,11 +1,11 @@
-"""Daily YouTube anomaly finder: music channels whose first video is under 90 days old but that already post
-videos of 20 minutes or longer, ranked by new subscribers per day.
+"""Daily YouTube anomaly finder: music channels created under 90 days ago that already post videos of 20 minutes or
+longer, ranked by subscribers per day of the channel's life.
 
 - Inputs: the API key in `.env` next to this script, as a line `YT_API_KEY=...`; search phrases in `keywords.txt`
   (one per line, `#` starts a comment); optional `blacklist.txt` (same format): a phrase containing one of its terms
   is not searched, a video whose title or channel name contains one is dropped and only counted.
 - Search: every phrase in 24-hour windows going back day by day (up to 90 days), newest first, until the 100 daily
-  searches of the project are spent.
+  searches of the project are spent, one search per 30 seconds (a burst gets HTTP 429), so a full run takes ~1 hour.
 - Black list of TA (countries, languages and words of India, Pakistan, Indonesia, the Philippines and Nigeria): a
   phrase containing one of its words is not searched, a video or channel it matches is dropped and counted in the
   column "Чёрный список ЦА"; a channel any of whose uploads matches it is dropped too.
@@ -31,6 +31,7 @@ import random
 import re
 import sqlite3
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -52,6 +53,7 @@ SEARCH_DAYS = MAX_AGE_DAYS  # 24-hour windows, newest first, every phrase in eac
 # ponytail: each day re-searches the days swept the day before; remember swept days if the overlap wastes the bucket
 MUSIC_CATEGORY = "10"
 MAX_SEARCH_PAGES = 5
+SEARCH_PAUSE = 30  # seconds before each search: a burst got a 429 on 2026-10-08 while the day's bucket was not empty
 MAX_PLAYLIST_PAGES = 200
 MAX_RUN_SHEETS = 90
 STALE_HOURS = 30  # no successful run for longer than this is an error
@@ -83,7 +85,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
   channel_id TEXT NOT NULL,
   url TEXT NOT NULL,
   subs INTEGER NOT NULL,
-  first_video_at TEXT NOT NULL,
+  first_video_at TEXT NOT NULL,  -- the age counts from it: the channel's creation (oldest upload until 2026-10-08)
   top_views INTEGER,
   top_title TEXT,
   top_published_at TEXT,
@@ -123,9 +125,9 @@ def stamp(dt: datetime) -> str:
     return dt.isoformat(timespec="seconds")
 
 
-def age_days(first_video_at: datetime, now: datetime) -> int:
-    """Whole days since the first video, at least 1: a younger channel (or a PC clock that runs behind) is 1 day old."""
-    return max(1, (now - first_video_at).days)
+def age_days(since: datetime, now: datetime) -> int:
+    """Whole days since the channel's creation, at least 1: a younger channel (or a PC clock that runs behind) is 1."""
+    return max(1, (now - since).days)
 
 
 def label(run_at: str) -> str:
@@ -381,7 +383,12 @@ def error_reason(err: Exception) -> str:
     """
     if not hasattr(err, "reason_code"):
         try:
-            err.reason_code = str(json.load(err)["error"]["errors"][0]["reason"])
+            body = json.load(err)["error"]
+            err.reason_code = str(body["errors"][0]["reason"])
+            limits = [d["metadata"]["quota_limit"] for d in body.get("details", [])
+                      if isinstance(d, dict) and "quota_limit" in d.get("metadata", {})]
+            if limits:  # which limit refused: per day or per minute
+                err.reason_code += " " + str(limits[0])
         except Exception:  # not an HTTPError, or an unreadable or unexpected error body
             err.reason_code = str(getattr(err, "code", type(err).__name__))
     return err.reason_code
@@ -392,6 +399,7 @@ def search_video_ids(keyword: str, published_after: str, published_before: str) 
               "maxResults": 50, "publishedAfter": published_after, "publishedBefore": published_before, "q": keyword,
               "videoCategoryId": MUSIC_CATEGORY, "regionCode": "US", "relevanceLanguage": "en"}
     for _ in range(MAX_SEARCH_PAGES):
+        time.sleep(SEARCH_PAUSE)
         response = api("search", **params)
         for item in response.get("items", []):
             try:
@@ -493,11 +501,12 @@ def big_channels(channel_ids: list[str], ta: dict | None = None) -> tuple[list[d
                 stats = ch["statistics"]
                 subs = int(stats.get("subscriberCount", 0))  # absent when the count is hidden
                 video_count = int(stats.get("videoCount", 0))
+                created = datetime.fromisoformat(snippet["publishedAt"])  # the channel's creation
                 if not stats.get("hiddenSubscriberCount", False) and subs >= MIN_SUBS and video_count < MAX_VIDEOS:
                     custom = snippet.get("customUrl", "")
                     path = custom if isinstance(custom, str) and custom.startswith("@") else "channel/" + cid
                     big.append({"channel_id": cid, "title": snippet["title"], "subs": subs,
-                                "video_count": video_count,
+                                "video_count": video_count, "created": created,
                                 "uploads": ch["contentDetails"]["relatedPlaylists"]["uploads"],
                                 "url": "https://www.youtube.com/" + path})
             except BAD_ITEM:
@@ -507,10 +516,10 @@ def big_channels(channel_ids: list[str], ta: dict | None = None) -> tuple[list[d
     return big, flagged
 
 
-def channel_uploads(uploads_id: str, cutoff: datetime) -> tuple[datetime, list[str]] | None:
-    """(date of the oldest upload, ids of the uploads that had a date), or None: not young, no playlist, no dates."""
+def channel_uploads(uploads_id: str) -> list[str] | None:
+    """The ids of the channel's uploads, or None: no playlist, no uploads, or too many of them."""
     params = {"part": "contentDetails", "playlistId": uploads_id, "maxResults": 50}
-    oldest, video_ids = None, []
+    video_ids = []
     for _ in range(MAX_PLAYLIST_PAGES):
         try:
             response = api("playlistItems", **params)
@@ -520,17 +529,11 @@ def channel_uploads(uploads_id: str, cutoff: datetime) -> tuple[datetime, list[s
             raise
         for item in response.get("items", []):
             try:
-                details = item["contentDetails"]
-                date = datetime.fromisoformat(details["videoPublishedAt"])
-                if date < cutoff:
-                    return None
-                video_id = str(details["videoId"])  # read first: an item without one is ignored whole, even its date
-                oldest = date if oldest is None else min(oldest, date)
-                video_ids.append(video_id)
+                video_ids.append(str(item["contentDetails"]["videoId"]))
             except BAD_ITEM:
-                pass  # no usable date (no contentDetails, null, unparseable): ignore the item
+                pass  # a malformed item is ignored
         if not response.get("nextPageToken"):
-            return None if oldest is None else (oldest, video_ids)
+            return video_ids or None
         params["pageToken"] = response["nextPageToken"]
     return None  # page cap hit with pages left: far too many uploads for a young channel
 
@@ -642,7 +645,8 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
     except NETWORK_ERRORS as err:
         complete = False
         reason = error_reason(err)
-        # an exhausted search bucket answers 429 rateLimitExceeded (probed), not 403 quotaExceeded
+        # an exhausted search bucket answers 429 rateLimitExceeded, not 403 quotaExceeded; so does a burst of
+        # searches (2026-10-08), which SEARCH_PAUSE keeps away
         quota_hit = "quota" in reason.lower() or (isinstance(err, urllib.error.HTTPError) and err.code == 429)
         if found_by[keyword]:
             cut.add(keyword)
@@ -671,9 +675,11 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
         ta_channels |= ta_seen
         snapshots = []
         for index, ch in enumerate(big, 1):
+            if ch["created"] <= cutoff:
+                continue  # created 90 or more days ago: not an anomaly
             try:
-                up = channel_uploads(ch["uploads"], cutoff)
-                top = top_video(up[1], ta) if up else None
+                uploads = channel_uploads(ch["uploads"])
+                top = top_video(uploads, ta) if uploads else None
             except NETWORK_ERRORS as err:  # keep what is confirmed; a persistent outage means hundreds of slow failures
                 log.warning("Ничего делать не нужно: проверка каналов остановлена на %d из %d (%s), "
                             "проверенные сохранены", index, len(big), error_reason(err))
@@ -681,10 +687,10 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
                 break
             if top and top.get("ta"):  # one of its uploads hits the black list of TA
                 ta_channels.add(ch["channel_id"])
-            elif up:
+            elif uploads:
                 top = top or {}
-                snapshots.append((stamp(now), ch["channel_id"], ch["url"], ch["subs"], stamp(up[0]), top.get("views"),
-                                  top.get("title"), top.get("published_at")))
+                snapshots.append((stamp(now), ch["channel_id"], ch["url"], ch["subs"], stamp(ch["created"]),
+                                  top.get("views"), top.get("title"), top.get("published_at")))
 
         for v in qualified.values():  # a video of a channel the black list flagged is "ta" too: the funnel adds up
             if v["channel_id"] in ta_channels:

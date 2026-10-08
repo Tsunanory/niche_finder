@@ -15,6 +15,8 @@ from xml.etree import ElementTree as ET
 
 import finder
 
+finder.SEARCH_PAUSE = 0  # the 30-second pause between searches is for the real API
+
 REPO = Path(__file__).resolve().parent  # the shipped blacklist.txt and tags_ta.txt live here (read only)
 NOW = datetime(2026, 10, 7, 3, 0, tzinfo=timezone.utc)
 LATER = NOW + timedelta(days=1)
@@ -145,11 +147,12 @@ def video(vid, channel_id, duration, live="none", title=None, channel_title=None
 
 
 def channel(cid, subs, uploads, video_count=10, hidden=False, title=None, custom_url=None, country=None,
-            language=None):
+            language=None, created=None):
+    """A channels.list item; `created` is its creation date, 10 days before NOW unless given."""
     stats = {"hiddenSubscriberCount": hidden, "videoCount": str(video_count)}
     if not hidden:
         stats["subscriberCount"] = str(subs)
-    item = {"id": cid, "snippet": {"title": title or cid}, "statistics": stats,
+    item = {"id": cid, "snippet": {"title": title or cid, "publishedAt": created or ago(10)}, "statistics": stats,
             "contentDetails": {"relatedPlaylists": {"uploads": uploads}}}
     if custom_url is not None:
         item["snippet"]["customUrl"] = custom_url
@@ -201,8 +204,8 @@ def young_channels(*specs):
     return FakeAPI(
         search={("t", None): search_page(["v_" + name for name, *_ in specs])},
         videos={"v_" + name: video("v_" + name, "C_" + name, "PT2H") for name, *_ in specs},
-        channels={"C_" + name: channel("C_" + name, subs, "UU_" + name, video_count=count, title=name)
-                  for name, subs, count, _ in specs},
+        channels={"C_" + name: channel("C_" + name, subs, "UU_" + name, video_count=count, title=name, created=ago(age))
+                  for name, subs, count, age in specs},
         playlists={("UU_" + name, None): page([ago(age)], ids=["v_" + name]) for name, _, _, age in specs})
 
 
@@ -314,6 +317,15 @@ class ErrorReasonTest(unittest.TestCase):
                  (http.client.IncompleteRead(b""), "IncompleteRead")]
         for err, reason in cases:
             self.assertEqual(finder.error_reason(err), reason)
+
+    def test_a_refusal_names_its_limit(self):  # 429 comes both for a spent day and for a burst: the limit tells which
+        body = {"error": {"code": 429, "errors": [{"reason": "rateLimitExceeded"}], "details": [
+            {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "RATE_LIMIT_EXCEEDED",
+             "metadata": {"quota_metric": "youtube.googleapis.com/search_queries",
+                          "quota_limit": "SearchQueriesPerMinutePerProject"}}]}}
+        err = urllib.error.HTTPError("https://example.invalid", 429, "Too Many Requests", {},
+                                     io.BytesIO(json.dumps(body).encode()))
+        self.assertEqual(finder.error_reason(err), "rateLimitExceeded SearchQueriesPerMinutePerProject")
 
     def test_reason_can_be_asked_twice(self):  # an HTTP error body can be read only once
         err = http_error(403, "accessNotConfigured")
@@ -575,7 +587,8 @@ class BigChannelsTest(unittest.TestCase):
         self.assertEqual([c["channel_id"] for c in big], ["C_1000", "C_199"])
         self.assertEqual(flagged, set())  # no list, nothing flagged
         self.assertEqual(big[0], {"channel_id": "C_1000", "title": "C_1000", "subs": 1000, "video_count": 10,
-                                  "uploads": "UU2", "url": "https://www.youtube.com/channel/C_1000"})
+                                  "created": datetime.fromisoformat(ago(10)), "uploads": "UU2",
+                                  "url": "https://www.youtube.com/channel/C_1000"})
 
     def test_the_link_is_the_handle_page_for_an_at_handle_else_the_channel_page(self):
         null_url = channel("C_null", 5000, "UU5")
@@ -738,71 +751,53 @@ class SearchTest(unittest.TestCase):
         with mock.patch.object(finder, "api", FakeAPI(search={("q", None): {"items": items}})):
             self.assertEqual(list(finder.search_video_ids("q", "x", "y")), ["ok"])
 
+    def test_every_search_page_waits_the_pause_first(self):  # a burst of searches got a 429 on 2026-10-08
+        fake = FakeAPI(search={("q", None): search_page(["a"], "p2"), ("q", "p2"): search_page(["b"])})
+        with mock.patch.object(finder, "api", fake), mock.patch.object(finder, "SEARCH_PAUSE", 30), \
+                mock.patch.object(finder.time, "sleep") as sleep:
+            self.assertEqual(list(finder.search_video_ids("q", "x", "y")), ["a", "b"])
+        self.assertEqual(sleep.call_args_list, [mock.call(30), mock.call(30)])
+
 
 class ChannelUploadsTest(unittest.TestCase):
-    cutoff = NOW - timedelta(days=90)
-
-    def test_stops_paging_at_first_old_video(self):
-        fake = FakeAPI(playlists={
-            ("UU1", None): page(["2026-10-01T00:00:00Z", "2026-09-01T00:00:00Z"], "p2"),
-            ("UU1", "p2"): page(["2026-08-01T00:00:00Z", "2026-05-01T00:00:00Z"], "p3"),
-        })
-        with mock.patch.object(finder, "api", fake):
-            self.assertIsNone(finder.channel_uploads("UU1", self.cutoff))
-        self.assertEqual(len(fake.calls), 2)  # page p3 is never requested
-
-    def test_returns_the_oldest_date_and_the_dated_video_ids_over_two_pages(self):
+    def test_returns_the_video_ids_over_two_pages_in_playlist_order(self):
         fake = FakeAPI(playlists={
             ("UU2", None): page(["2026-10-01T00:00:00Z", None], "p2", ids=["a", "no_date"]),
-            ("UU2", "p2"): page(["2026-08-20T10:00:00Z", "2026-09-15T00:00:00Z"], ids=["b", "c"]),
+            ("UU2", "p2"): page(["2025-01-01T00:00:00Z"], ids=["b"]),  # dates do not matter any more
         })
         with mock.patch.object(finder, "api", fake):
-            result = finder.channel_uploads("UU2", self.cutoff)
-        self.assertEqual(result, (datetime(2026, 8, 20, 10, 0, tzinfo=timezone.utc), ["a", "b", "c"]))  # playlist order
+            self.assertEqual(finder.channel_uploads("UU2"), ["a", "no_date", "b"])
         self.assertEqual(fake.calls[0], ("playlistItems", {"part": "contentDetails", "playlistId": "UU2", "maxResults": 50}))
         self.assertEqual(fake.calls[1][1]["pageToken"], "p2")
 
     def test_missing_playlist_is_not_an_anomaly(self):
         fake = FakeAPI(playlists={("UU3", None): ("error", 404, "playlistNotFound")})
         with mock.patch.object(finder, "api", fake):
-            self.assertIsNone(finder.channel_uploads("UU3", self.cutoff))
+            self.assertIsNone(finder.channel_uploads("UU3"))
 
     def test_other_http_errors_propagate(self):
         fake = FakeAPI(playlists={("UU3", None): ("error", 503, "backendError")})
         with mock.patch.object(finder, "api", fake), self.assertRaises(urllib.error.HTTPError):
-            finder.channel_uploads("UU3", self.cutoff)
+            finder.channel_uploads("UU3")
 
-    def test_items_without_a_usable_date_are_ignored_and_their_ids_not_returned(self):
-        resp = page(["2026-10-01T00:00:00Z", "2026-08-20T10:00:00Z"], ids=["a", "b"])
-        resp["items"] += [{}, {"contentDetails": None}, {"contentDetails": {"videoId": "z", "videoPublishedAt": "yesterday"}}]
+    def test_malformed_items_are_ignored_and_ids_are_strings(self):
+        resp = page([None, None], ids=["a", None])
+        resp["items"] += [{}, {"contentDetails": None}, {"contentDetails": {"videoPublishedAt": "2026-08-01T00:00:00Z"}}]
         with mock.patch.object(finder, "api", FakeAPI(playlists={("UU4", None): resp})):
-            result = finder.channel_uploads("UU4", self.cutoff)
-        self.assertEqual(result, (datetime(2026, 8, 20, 10, 0, tzinfo=timezone.utc), ["a", "b"]))
-
-    def test_a_null_video_id_still_gives_string_ids(self):
-        resp = page(["2026-10-01T00:00:00Z", "2026-09-01T00:00:00Z"], ids=["a", None])
-        with mock.patch.object(finder, "api", FakeAPI(playlists={("UU7", None): resp})):
-            oldest, ids = finder.channel_uploads("UU7", self.cutoff)
-        self.assertEqual(oldest, datetime(2026, 9, 1, tzinfo=timezone.utc))
+            ids = finder.channel_uploads("UU4")
         self.assertEqual(ids[0], "a")
+        self.assertEqual(len(ids), 2)  # the item without a video id is dropped
         self.assertTrue(all(isinstance(i, str) for i in ids))  # top_video joins them: a None would raise TypeError
 
-    def test_an_item_with_a_date_but_no_video_id_is_ignored_and_does_not_move_the_oldest_date(self):
-        resp = page(["2026-10-01T00:00:00Z"], ids=["a"])
-        resp["items"].append({"contentDetails": {"videoPublishedAt": "2026-08-01T00:00:00Z"}})
-        with mock.patch.object(finder, "api", FakeAPI(playlists={("UU8", None): resp})):
-            result = finder.channel_uploads("UU8", self.cutoff)
-        self.assertEqual(result, (datetime(2026, 10, 1, tzinfo=timezone.utc), ["a"]))
-
-    def test_no_upload_with_a_usable_date_gives_none(self):
-        with mock.patch.object(finder, "api", FakeAPI(playlists={("UU5", None): page([None, None])})):
-            self.assertIsNone(finder.channel_uploads("UU5", self.cutoff))
+    def test_no_uploads_gives_none(self):
+        with mock.patch.object(finder, "api", FakeAPI(playlists={("UU5", None): {"items": []}})):
+            self.assertIsNone(finder.channel_uploads("UU5"))
 
     def test_the_page_cap_gives_none(self):
         endless = page(["2026-10-01T00:00:00Z"], "t")
         fake = FakeAPI(playlists={("UU6", None): endless, ("UU6", "t"): endless})
         with mock.patch.object(finder, "api", fake), mock.patch.object(finder, "MAX_PLAYLIST_PAGES", 3):
-            self.assertIsNone(finder.channel_uploads("UU6", self.cutoff))
+            self.assertIsNone(finder.channel_uploads("UU6"))
         self.assertEqual(len(fake.calls), 3)
 
 
@@ -922,12 +917,13 @@ class RunCase(unittest.TestCase):
             },
             channels={
                 "C_new": channel("C_new", 2500, "UU_new", video_count=12, title="New Lofi Channel",
-                                 custom_url="@newlofi"),
-                "C_old": channel("C_old", 50000, "UU_old"),
+                                 custom_url="@newlofi", created="2026-08-20T10:00:00Z"),
+                "C_old": channel("C_old", 50000, "UU_old", created="2025-01-01T00:00:00Z"),
                 "C_small": channel("C_small", 500, "UU_small"),
                 "C_hidden": channel("C_hidden", None, "UU_hidden", hidden=True, title="Hidden Subs Channel"),
                 "C_many": channel("C_many", 8000, "UU_many", video_count=200),
-                "C_young": channel("C_young", 1800, "UU_young", video_count=30, title="Young Channel"),
+                "C_young": channel("C_young", 1800, "UU_young", video_count=30, title="Young Channel",
+                                   created="2026-09-01T00:00:00Z"),
             },
             playlists={  # no playlist for the channels that must never get this far
                 ("UU_new", None): page(["2026-09-30T00:00:00Z", "2026-08-20T10:00:00Z"], ids=["v_new", "u_new_a"]),
@@ -994,7 +990,8 @@ class RunTest(RunCase):
         # short and live videos never reach channels.list; hidden, small and 200-video channels stop right after it
         self.assertEqual(set(self.fake.ids_requested("channels")),
                          {"C_new", "C_old", "C_small", "C_hidden", "C_many", "C_young"})
-        self.assertEqual(set(self.fake.playlists_requested()), {"UU_new", "UU_old", "UU_young"})
+        # a channel created 90 or more days ago (C_old) is dropped before its uploads are read
+        self.assertEqual(set(self.fake.playlists_requested()), {"UU_new", "UU_young"})
         # the top video is read for the channels that passed, from their own uploads
         self.assertEqual(self.fake.ids_requested("videos", "contentDetails,statistics,snippet"),
                          ["v_new", "u_new_a", "v_young"])
@@ -1159,6 +1156,7 @@ class RunTest(RunCase):
         self.assertEqual(set(self.snapshots()), {"C_new", "C_young"})
 
     def test_channel_checks_stop_at_an_error_and_keep_confirmed_anomalies(self):
+        self.fake.channels["C_old"]["snippet"]["publishedAt"] = ago(10)  # young here, so its uploads are read
         self.fake.playlists[("UU_old", None)] = ("error", 503, "backendError")  # 2nd of the 3 big channels
         with self.assertLogs("finder", level="WARNING") as logs:
             stats = self.run_finder(["a"], NOW)
@@ -1221,7 +1219,7 @@ class TaRunTest(RunCase):
                                  "anomalies": 1, "new": 1, "quota_hit": False, "stale": False, "table": True,
                                  "recent": False})
         self.assertEqual(set(self.snapshots()), {"C_young"})  # C_new is flagged: no snapshot
-        self.assertEqual(set(self.fake.playlists_requested()), {"UU_old", "UU_young"})  # its uploads are never read
+        self.assertEqual(set(self.fake.playlists_requested()), {"UU_young"})  # its uploads are never read
 
     def test_a_channel_with_any_upload_that_hits_the_list_is_removed_even_when_the_found_video_does_not(self):
         self.fake.playlists[("UU_young", None)] = page(["2026-09-01T00:00:00Z", "2026-09-02T00:00:00Z"],
@@ -1364,7 +1362,8 @@ class RefreshTest(RunCase):
     def test_a_stored_channel_the_search_did_not_find_gets_a_snapshot_with_the_new_numbers(self):
         self.run_finder(["a"], NOW)
         self.fake.search[("e", None)] = search_page(["v_young"])  # this run finds only C_young
-        self.fake.channels["C_new"] = channel("C_new", 3100, "UU_new", video_count=12, custom_url="@newlofi")
+        self.fake.channels["C_new"] = channel("C_new", 3100, "UU_new", video_count=12, custom_url="@newlofi",
+                                              created="2026-08-20T10:00:00Z")
         self.fake.videos["v_new"]["statistics"]["viewCount"] = "1500"
         self.fake.calls.clear()
         stats = self.run_finder(["e"], LATER)
@@ -1378,12 +1377,12 @@ class RefreshTest(RunCase):
         self.assertEqual([r[2:5] for r in self.sheet(LATER)[1:]], [[3100, 48, 1500], [1800, 37, 77]])
         self.assertEqual([r[2:5] for r in self.sheet(NOW)[1:]], [[2500, 47, 900], [1800, 36, 77]])
 
-    def test_a_stored_channel_whose_oldest_video_is_now_90_days_old_is_not_requested(self):
+    def test_a_stored_channel_created_90_days_ago_is_not_requested(self):
         self.run_finder(["a"], NOW)
         with closing(sqlite3.connect(self.db)) as con, con:
             con.execute("UPDATE snapshots SET first_video_at = '2026-07-01T00:00:00+00:00' WHERE channel_id = 'C_new'")
         self.fake.calls.clear()
-        stats = self.run_finder(["nothing"], NOW + timedelta(hours=21))  # 98 days after that first video
+        stats = self.run_finder(["nothing"], NOW + timedelta(hours=21))  # 98 days after its creation
         self.assertEqual(self.fake.ids_requested("channels"), ["C_young"])  # not C_new: it is too old to look at
         self.assertEqual((stats["channels"], stats["anomalies"]), (1, 1))
         self.assertEqual(set(self.snapshots(NOW + timedelta(hours=21))), {"C_young"})
@@ -1464,13 +1463,21 @@ class WorkbookTest(RunCase):
         self.assertEqual([(r[0], r[1]) for r in rows],
                          [(333.3, url("C_Third")), (100, url("C_Higher")), (100, url("C_Exact"))])
 
+    def test_the_age_counts_from_the_channel_creation_not_from_its_uploads(self):
+        self.fake = young_channels(("Fresh", 3000, 2, 30), ("Bought", 9000, 2, 30))
+        self.fake.channels["C_Bought"]["snippet"]["publishedAt"] = ago(400)  # an old channel with new uploads only
+        self.fake.channels["C_Fresh"]["snippet"]["publishedAt"] = ago(60)  # its upload is 30 days old
+        stats = self.run_finder(["t"], NOW)
+        self.assertEqual((stats["channels"], stats["anomalies"]), (2, 1))
+        self.assertEqual(self.sheet(NOW)[1][:4], [50, url("C_Fresh"), 3000, 60])  # 3000 subscribers / 60 days
+
     def test_a_channel_under_a_day_old_is_one_day_old_and_scores_its_subscribers(self):
-        self.fake = young_channels(("Hours", 1400, 2, 5 / 24))  # first video 5 hours ago
+        self.fake = young_channels(("Hours", 1400, 2, 5 / 24))  # created 5 hours ago
         self.run_finder(["t"], NOW)
         self.assertEqual(self.sheet(NOW)[1][:4], [1400, url("C_Hours"), 1400, 1])
 
-    def test_a_first_video_after_the_run_because_the_clock_runs_behind_is_one_day_old(self):
-        self.fake = young_channels(("Ahead", 1400, 2, -2 / 24))  # first video 2 hours after `now`
+    def test_a_creation_after_the_run_because_the_clock_runs_behind_is_one_day_old(self):
+        self.fake = young_channels(("Ahead", 1400, 2, -2 / 24))  # created 2 hours after `now`
         self.run_finder(["t"], NOW)
         self.assertEqual(self.sheet(NOW)[1][:4], [1400, url("C_Ahead"), 1400, 1])
 
@@ -1553,7 +1560,7 @@ class FunnelTest(RunCase):
             },
             channels={
                 "C_ok": channel("C_ok", 3000, "UU_ok"),
-                "C_old": channel("C_old", 9000, "UU_old"),
+                "C_old": channel("C_old", 9000, "UU_old", created="2025-05-05T00:00:00Z"),
                 "C_small": channel("C_small", 100, "UU_small"),
                 "C_many": channel("C_many", 9000, "UU_many", video_count=500),
                 "C_hidden": channel("C_hidden", None, "UU_hidden", hidden=True),
@@ -1726,12 +1733,12 @@ class RecentRunTest(RunCase):
         self.assertEqual(self.complete_flags(), [0, 1])
 
     def test_a_run_whose_channel_checks_stopped_on_a_network_error_is_incomplete(self):
-        healthy = self.fake.playlists[("UU_old", None)]
-        self.fake.playlists[("UU_old", None)] = ("error", 503, "backendError")
+        healthy = self.fake.playlists[("UU_young", None)]
+        self.fake.playlists[("UU_young", None)] = ("error", 503, "backendError")
         with self.assertLogs("finder", level="WARNING"):
             self.run_finder(["a"], NOW)
         self.assertEqual(self.complete_flags(), [0])
-        self.fake.playlists[("UU_old", None)] = healthy
+        self.fake.playlists[("UU_young", None)] = healthy
         self.fake.calls.clear()
         stats = self.run_finder(["a"], NOW + timedelta(hours=2))
         self.assertFalse(stats["recent"])
