@@ -1,0 +1,4 @@
+# Channels that never become anomalies and are never walked from, one per line (# starts a comment).
+# A channel url (https://www.youtube.com/@name or .../channel/UC...), an @name or a channel id.
+# The tab "Списки" (column E) replaces this file when the Google Sheet is set up.
+https://www.youtube.com/@gagatimerhymes

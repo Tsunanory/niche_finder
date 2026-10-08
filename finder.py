@@ -18,7 +18,8 @@ their long videos, in four tabs by age and by how many long videos they have.
   or old with its first long video under 90 days old. The search stage and the crawl check a channel the same way.
 - Score: subscribers / age in days / the square root of the long videos. The age is the channel's creation for a young
   channel and the date of its first long video for an old one (at least 1 day). A row of before v4 has no count of long
-  videos and counts as 1.
+  videos and counts as 1. The column "*" right after it holds a "*" when the channel has more subscribers than its top
+  video has views: its subscribers are most likely old, not earned by the new videos.
 - Tabs: "Аномалии 1" young channels with at most 30 long videos, "Аномалии 2" young ones with under 270, "Аномалии 3"
   old ones with at most 30, "Аномалии 4" old ones with under 270; so a young channel with 30 videos is on 1 and 2.
   Each tab shows the newest run's channels that fit it. A channel is old when it was created 90 or more days before
@@ -44,14 +45,18 @@ their long videos, in four tabs by age and by how many long videos they have.
   tag, in the order of the list, that its title, description, language or profile country, or one of its long videos,
   matches; the crawl opens the best ranks first, and a tab lists them first, with the tag in the column
   "Белый список ЦА".
+- Black list of channels (`blacklist_channels.txt`, or the fifth column of the tab "Списки"): a channel on it, written
+  as its url, `@handle` or id, never becomes an anomaly and is never walked from. Each handle is turned into the
+  channel id once per run (one unit, right after the search stage); then the videos of such a channel count in the
+  column "Чёрный список ключевиков", it is not checked again, and the crawl takes it for seen.
 - Lists in a shared Google Sheet: with the lines `SHEETS_WEBHOOK_URL=...` and `SHEETS_WEBHOOK_TOKEN=...` in `.env`
   (see `sheets_webhook.gs`) every run mirrors its workbook there (the four tabs "Аномалии 1" to "Аномалии 4" = the
   newest run, then "Списки" and "Фразы"; the older runs stay in the workbook only; the table is pushed once after the
-  search and again after the crawl) and reads the phrases, their black list and the tags of the black and the white
-  list of TA from the tab "Списки" (the files are then only the fallback). The script finds each tab by a permanent key sent
-  with it, so the tabs may be renamed. A tag such as "Индия" is a human word; what it stands for
-  (countries, languages, words; format in the file) is in `tags_ta.txt` and `tags_white.txt` and is unrolled behind
-  the scenes into rules. The order of the white column is the priority.
+  search and again after the crawl) and reads the phrases, their black list, the tags of the black and the white
+  list of TA and the black list of channels from the tab "Списки" (the files are then only the fallback). The script
+  finds each tab by a permanent key sent with it, so the tabs may be renamed. A tag such as "Индия" is a human word;
+  what it stands for (countries, languages, words; format in the file) is in `tags_ta.txt` and `tags_white.txt` and is
+  unrolled behind the scenes into rules. The order of the white column is the priority.
 - Outputs: `аномалии.xlsx` (sheet "Фразы" with the per-phrase funnel, the four tabs of the newest run, then one sheet
   per run, newest first, with all its channels, each with its subscribers, age, long videos, score, most viewed 20+
   minute music video as of that run, white-list tag, source and the tabs it is on), `finder.db` (every run's
@@ -113,8 +118,9 @@ SHEETS_TIMEOUT = 300  # the script rewrites every missing tab, which can take a 
 ANOMALY_TABS = (  # (key, name, most long videos, old): the Sheet finds a tab by its key, so people may rename it
     ("anomalies_1", "Аномалии 1", FEW_VIDEOS, False), ("anomalies_2", "Аномалии 2", MAX_VIDEOS - 1, False),
     ("anomalies_3", "Аномалии 3", FEW_VIDEOS, True), ("anomalies_4", "Аномалии 4", MAX_VIDEOS - 1, True))
-LISTS_TAB = "Списки"  # the tab people edit: columns A to D, the phrases, their black list, the lists of TA
-LIST_KEYS = ("keywords", "blacklist", "ta", "white")  # in the column order; "ta" and "white" hold tag names, not rules
+LISTS_TAB = "Списки"  # the tab people edit: columns A to E, the phrases, their black list, both lists of TA, channels
+LIST_KEYS = ("keywords", "blacklist", "ta", "white", "channels")  # in the column order; "ta" and "white" hold tag names
+CHANNELS_FILE = "blacklist_channels.txt"  # the black list of channels (urls, @handles or ids), the fallback of column E
 TAGS_FILE = "tags_ta.txt"  # what each tag of the black list of TA stands for: its countries, languages and words
 WHITE_TAGS_FILE = "tags_white.txt"  # the same for the white list of TA, whose tags are in priority order
 LISTS_CACHE = "lists_cache.json"  # the lists of the last good read of the tab, for when it cannot be read
@@ -287,7 +293,7 @@ def write_xlsx(path: Path, sheets: list[tuple[str, list[float], list[list]]], ac
                                for c, w in enumerate(widths, 1))
                 data = "".join('<row r="%d">%s</row>' % (r, "".join(xlsx_cell("%s%d" % (chr(65 + c), r), v)
                                                                     for c, v in enumerate(row)))
-                               for r, row in enumerate(rows, 1))  # ponytail: columns A-Z only, the tables use 11
+                               for r, row in enumerate(rows, 1))  # ponytail: columns A-Z only, the tables use 12
                 selected = ' tabSelected="1"' if i - 1 == active else ""
                 z.writestr("xl/worksheets/sheet%d.xml" % i,
                            XML_HEAD + '<worksheet xmlns="%s"><sheetViews><sheetView workbookViewId="0"%s>'
@@ -397,23 +403,26 @@ def file_lists(folder: Path, library: dict, white_library: dict) -> dict[str, li
     def lines(name):
         return read_lines(folder / name) if (folder / name).exists() else []
     return {"keywords": lines("keywords.txt"), "blacklist": lines("blacklist.txt"),
-            "ta": [title for title, _ in library.values()], "white": [title for title, _ in white_library.values()]}
+            "ta": [title for title, _ in library.values()], "white": [title for title, _ in white_library.values()],
+            "channels": lines(CHANNELS_FILE)}
 
 
 def cached_lists(folder: Path) -> dict[str, list[str]] | None:
-    """The lists of the last good read of the tab. A cache from before the white list has no "white" (nor does this)."""
+    """The lists of the last good read of the tab. A cache from before the white list or the black list of channels
+    lacks that key (and so does this): the files then give it."""
     try:
         data = json.loads((folder / LISTS_CACHE).read_text(encoding="utf-8"))
-        return {key: clean_cells(data[key]) for key in LIST_KEYS if key != "white" or "white" in data}
+        return {key: clean_cells(data[key]) for key in LIST_KEYS if key not in ("white", "channels") or key in data}
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
 def pull_lists(seed: dict[str, list[str]], titles: list[str], white_titles: list[str]) -> dict[str, list[str]] | None:
-    """The four lists as the "Списки" tab has them now, or None. A missing tab is created from `seed`; the script
+    """The five lists as the "Списки" tab has them now, or None. A missing tab is created from `seed`; the script
     offers `titles` as the tags to pick in the column of the black list of TA and `white_titles` in that of the white
     list, and flags any other tag. A list the script's answer lacks (a deployment from before the white list answers
-    only three columns) keeps its value in `seed` instead of becoming empty."""
+    only three columns, one from before the black list of channels four) keeps its value in `seed` instead of
+    becoming empty."""
     choices = {"ta": titles, "white": white_titles}
     body = {"lists": [{"key": key, "lines": [sheets_cell(v) for v in seed[key]],
                        **({"choices": choices[key]} if key in choices else {})} for key in LIST_KEYS]}
@@ -444,9 +453,28 @@ def pick_tags(names: list[str], library: dict) -> tuple[list[tuple[str, list[str
     return list(picked.values()), unknown
 
 
+CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")  # a channel id; its case matters
+CHANNEL_HANDLE = re.compile(r"@[\w.\-]+")
+CHANNEL_URL = re.compile(r"(?i:(?:https?://)?(?:www\.|m\.)?youtube\.com)/"
+                         r"(@[\w.\-]+|channel/UC[A-Za-z0-9_-]{22})(?:[/?#].*)?")
+
+
+def channel_key(entry: str) -> str | None:
+    """A channel of the black list of channels as one key: "@handle" casefolded, or the channel id as it is. The entry
+    may be a channel url (`youtube.com/@handle` or `youtube.com/channel/UC...`, with or without scheme, `www.` or
+    `m.`, anything after the channel, percent-encoded or not), a bare `@handle` or a bare channel id; None for anything
+    else (the old `/c/name` and `/user/name` urls included: they name no handle)."""
+    text = urllib.parse.unquote(str(entry).strip())
+    url = CHANNEL_URL.fullmatch(text)
+    key = url.group(1).removeprefix("channel/") if url else text
+    if CHANNEL_ID.fullmatch(key):
+        return key
+    return key.casefold() if CHANNEL_HANDLE.fullmatch(key) else None
+
+
 def load_lists(folder: Path) -> dict:
-    """The lists a run uses: the phrases, their black list, the rule lines behind the tags of the black list of TA, and
-    the white list of TA as (title, rule lines) in priority order.
+    """The lists a run uses: the phrases, their black list, the rule lines behind the tags of the black list of TA, the
+    white list of TA as (title, rule lines) in priority order, and the black list of channels as its raw entries.
 
     With the Sheet set up they are what its "Списки" tab holds now (an empty phrase column does not count: the previous
     phrases stay), else those of the last good read, else the files. Never fatal.
@@ -475,7 +503,11 @@ def load_lists(folder: Path) -> dict:
     if white_unknown:
         log.warning("Теги белого списка без разбора не действуют: %s. Опишите их в %s", ", ".join(white_unknown),
                     WHITE_TAGS_FILE)
-    return {"keywords": lists["keywords"], "blacklist": lists["blacklist"], "ta": rules, "white": white}
+    for entry in lists["channels"]:
+        if channel_key(entry) is None:
+            log.warning("Не понял запись чёрного списка каналов: %s", entry)
+    return {"keywords": lists["keywords"], "blacklist": lists["blacklist"], "ta": rules, "white": white,
+            "channels": lists["channels"]}
 
 
 def hours_since_ok(folder: Path, now: datetime) -> float:
@@ -816,6 +848,35 @@ def featured_channels(channel_id: str) -> list[str]:
     return list(ids)
 
 
+def resolve_channels(entries) -> set[str]:
+    """The ids of the channels on the black list of channels, from its raw entries (see channel_key; an entry that is
+    none of its forms is skipped, load_lists has already named it). An id is taken as it is; each handle is looked up
+    once, with channels.list (one unit). A handle that no channel has is a warning, and so is a network error (the
+    entry is then skipped for this run; a refusal is already loud from api()). No entries, no call."""
+    # ponytail: every handle is looked up on every run (1 unit and one PAUSE each); keep the ids in the lists cache if
+    # the list ever grows to hundreds
+    ids: set[str] = set()
+    handles: dict[str, None] = {}  # an ordered set: each handle once
+    for entry in entries:
+        key = channel_key(entry)
+        if key is not None and key.startswith("@"):
+            handles[key] = None
+        elif key is not None:
+            ids.add(key)
+    for handle in handles:
+        try:
+            items = api("channels", part="id", forHandle=handle).get("items") or []
+        except NETWORK_ERRORS as err:
+            log.warning("Канал из чёрного списка каналов не проверен: %s (%s); в этом запуске он не исключён",
+                        handle, error_reason(err))
+            continue
+        try:
+            ids.add(str(items[0]["id"]))
+        except (IndexError, *BAD_ITEM):
+            log.warning("Канал из чёрного списка каналов не найден: %s", handle)
+    return ids
+
+
 def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist: list[str], ta: dict, white: list,
           cutoff: datetime, run_at: str) -> int:
     """Walk outward from the found channels through the channels they feature, and save the new anomalies it meets:
@@ -917,13 +978,15 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
     return saved
 
 
-ANOMALY_HEAD = ["Score", "Ссылка на канал", "Подписчики", "Возраст (дни)", "Всего видео", "Просмотры топ-видео",
+ANOMALY_HEAD = ["Score", "*", "Ссылка на канал", "Подписчики", "Возраст (дни)", "Всего видео", "Просмотры топ-видео",
                 "Название топ-видео", "Дата топ-видео", "Белый список ЦА", "Найден через"]
-ANOMALY_WIDTHS = [9, 45, 13, 14, 12, 20, 60, 15, 16, 45]
+ANOMALY_WIDTHS = [9, 3, 45, 13, 14, 12, 20, 60, 15, 16, 45]
 
 
 def anomaly_row(s: dict) -> list:
-    return [round(s["score"], 1), s["url"], s["subs"], s["age"], s["videos"], s["top_views"], s["top_title"],
+    """A sheet row. The "*" after the score: more subscribers than the top video has views (none known: no star)."""
+    star = "*" if s["top_views"] is not None and s["top_views"] < s["subs"] else ""
+    return [round(s["score"], 1), star, s["url"], s["subs"], s["age"], s["videos"], s["top_views"], s["top_title"],
             s["top_published_at"] and s["top_published_at"][:10], s["white"], s["source"] or FROM_SEARCH]
 
 
@@ -1012,7 +1075,8 @@ def known_channel_stored(folder: Path, cutoff: datetime) -> bool:
 
 
 def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, ta: dict | None = None,
-        white: list = ()) -> dict:
+        white: list = (), banned: list[str] = ()) -> dict:
+    """One run. `banned` are the raw entries of the black list of channels (see resolve_channels)."""
     cutoff = now - timedelta(days=MAX_AGE_DAYS)
     white_order = [title for title, _ in white]  # the white list as titles, the most important first, for the tables
 
@@ -1024,7 +1088,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
     skipped_keywords = len(keywords) - len(searched)
     empty = {"keywords": 0, "skipped_keywords": skipped_keywords, "videos": 0, "qualified": 0, "channels": 0,
              "anomalies": 0, "new": 0, "crawled": 0, "quota_hit": False, "stale": False, "table": False,
-             "recent": False, "tabs": [0] * len(ANOMALY_TABS)}
+             "recent": False, "tabs": [0] * len(ANOMALY_TABS), "banned": 0}
     if not searched:
         log.error("Исправьте keywords.txt, blacklist.txt или tags_ta.txt: все фразы (%d) попали в чёрные списки",
                   skipped_keywords)
@@ -1081,7 +1145,11 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
             log.warning("Ничего делать не нужно: поиск остановлен на фразе %d из %d (%s), "
                         "продолжаю с найденным: видео %d", index, len(searched), reason, len(video_ids))
 
+    banned_ids = resolve_channels(banned)  # after the search stage: its quiet no-op paths spend nothing
     videos = classify_videos(list(video_ids), blacklist, ta)
+    for v in videos.values():  # a video of a banned channel is black-listed, whatever else it is: never qualified
+        if v["channel_id"] in banned_ids:
+            v["bucket"] = "blacklisted"
     qualified = {vid: v for vid, v in videos.items() if v["bucket"] == "qualified"}
     found_channels = list(dict.fromkeys(v["channel_id"] for v in qualified.values()))  # in found order
     ta_seen = {v["channel_id"] for v in videos.values() if v["bucket"] == "ta"}  # any hit removes its channel too
@@ -1092,8 +1160,8 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
         # before the crawl: the search)
         known = {cid: source or FROM_SEARCH for cid, source in con.execute(
             "SELECT channel_id, source FROM snapshots WHERE %s ORDER BY run_at" % RECHECK, {"cutoff": stamp(cutoff)})}
-        big, ta_channels = big_channels([c for c in dict.fromkeys([*found_channels, *known]) if c not in ta_seen],
-                                        ta, white)
+        big, ta_channels = big_channels([c for c in dict.fromkeys([*found_channels, *known])
+                                         if c not in ta_seen and c not in banned_ids], ta, white)
         ta_channels |= ta_seen
         snapshots = []
         ranks = {}  # channel id -> its white rank (channel and long uploads), for the channels that were checked
@@ -1151,14 +1219,14 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
                  for ch in big if ch["channel_id"] not in ta_channels]
         if CRAWL_DEPTH > 0 and seeds:
             write_table(folder, push=True, white_order=white_order)  # the search results are readable during the crawl
-            seen = {v["channel_id"] for v in videos.values()} | set(known) | ta_channels
+            seen = {v["channel_id"] for v in videos.values()} | set(known) | ta_channels | banned_ids  # never walked
             crawled = crawl(con, seeds, seen, blacklist, ta, white, cutoff, stamp(now))
         tabs = tab_counts(con, stamp(now))
     return {"keywords": len(found_by), "skipped_keywords": skipped_keywords, "videos": len(video_ids),
             "qualified": len(qualified), "channels": len(big_ids), "anomalies": len(snapshots),
             "new": sum(s[1] not in known for s in snapshots), "crawled": crawled, "quota_hit": quota_hit,
             "stale": stale, "table": write_table(folder, push=True, white_order=white_order), "recent": False,
-            "tabs": tabs}
+            "tabs": tabs, "banned": len(banned_ids)}
 
 
 def log_spend() -> None:
@@ -1201,13 +1269,15 @@ def main() -> None:
         blacklist = lists["blacklist"]
         ta = parse_ta(lists["ta"])
         white = [(title, parse_ta(rules)) for title, rules in lists["white"]]
-        stats = run(keywords, blacklist, BASE, datetime.now(timezone.utc), ta, white=white)
+        stats = run(keywords, blacklist, BASE, datetime.now(timezone.utc), ta, white=white, banned=lists["channels"])
         if stats["keywords"] > 0 or stats["crawled"] > 0:  # a run that only crawled has a summary too
-            log.info("%s: аномалий %d (новых %d), обход добавил %d; каналов %d, видео %d, подошло %d, фраз %d; "
+            log.info("%s: аномалий %d (новых %d), обход добавил %d; каналов %d, видео %d, подошло %d, фраз %d%s; "
                      "на вкладках 1/2/3/4: %s",
                      "Откройте " + TABLE if stats["table"] else "Закройте " + TABLE + " в Excel", stats["anomalies"],
                      stats["new"], stats["crawled"], stats["channels"], stats["videos"], stats["qualified"],
-                     stats["keywords"], "/".join(map(str, stats["tabs"])))
+                     stats["keywords"],
+                     ", каналов из чёрного списка %d" % stats["banned"] if stats["banned"] else "",  # only if any
+                     "/".join(map(str, stats["tabs"])))
         log_spend()  # after the summary: the owner reads the last lines, and the refusals are repeated here
         if stats["keywords"] == 0 and not stats["quota_hit"] and not stats["recent"]:
             sys.exit(1)  # every phrase is blacklisted (run() logged it); a spent quota or a recent run is no failure

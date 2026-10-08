@@ -12,9 +12,10 @@ const TOKEN = 'PASTE_THE_VALUE_OF_SHEETS_WEBHOOK_TOKEN';
 const SPREADSHEET_ID = 'PASTE_THE_SPREADSHEET_ID';  // the long part of the sheet's URL, between /d/ and /edit
 
 const LISTS_TAB = 'Списки';
-const LISTS_KEYS = ['keywords', 'blacklist', 'ta', 'white'];  // columns A to D
-const LISTS_HEAD = ['Ключи', 'Чёрный список ключей', 'Чёрный список ЦА', 'Белый список ЦА'];
-const LISTS_HINT = [  // column E
+const LISTS_KEYS = ['keywords', 'blacklist', 'ta', 'white', 'channels'];  // columns A to E
+const LISTS_HEAD = ['Ключи', 'Чёрный список ключей', 'Чёрный список ЦА', 'Белый список ЦА', 'Чёрный список каналов'];
+// A tab made by an earlier version has its hints in column E: insert a column before E and put the header in E1.
+const LISTS_HINT = [  // column F
   'Как пользоваться',
   'Одна запись в ячейке, пустые ячейки пропускаются. Строка, начинающаяся с #, — комментарий.',
   'Ключи и чёрный список ключей — обычные слова и фразы.',
@@ -23,13 +24,15 @@ const LISTS_HINT = [  // column E
   'Скрипт читает вкладку при каждом запуске. Если таблица недоступна, он берёт списки последнего удачного чтения.',
   'Чёрный список ЦА действует: канал убирается, если его видео, теги или язык попадают под тег.',
   'Белый список ЦА — приоритет: каналы с признаками этих стран обходятся первыми и стоят выше в таблице. Верхний тег — самый главный.',
+  'Чёрный список каналов — ссылка на канал (https://www.youtube.com/@имя или …/channel/UC…), @имя или ID канала. Такой канал никогда не попадает в аномалии и не обходится.',
+  '«*» рядом со Score: у канала подписчиков больше, чем просмотров у его лучшего видео — подписчики, скорее всего, старые, а не от новых видео.',
 ];
 
 // Two kinds of body, both with the token.
-// {lists: [{key, lines, choices?}]}: answers {keywords: [...], blacklist: [...], ta: [...], white: [...]}, the
-//   non-empty cells of the four columns of the "Списки" tab. A missing tab is created and filled from `lines`; an
-//   existing tab keeps what people wrote. `choices` are the values the column offers in a dropdown; anything else
-//   in it is flagged.
+// {lists: [{key, lines, choices?}]}: answers {keywords: [...], blacklist: [...], ta: [...], white: [...],
+//   channels: [...]}, the non-empty cells of the five columns of the "Списки" tab. A missing tab is created and
+//   filled from `lines`; an existing tab keeps what people wrote. `choices` are the values the column offers in a
+//   dropdown; anything else in it is flagged.
 // {sheets: [{key, name, mode, widths, rows}]}: the tabs in their final order (first = leftmost). `key` is the tab's
 //   permanent id (anomalies_1 to anomalies_4, lists, phrases), `name` the one a missing tab is created under. mode
 //   "replace" rewrites the tab every time, "once" writes it only when missing or incomplete (so a push that failed or
@@ -96,9 +99,9 @@ function readLists(ss, lists) {
   lists.forEach(l => { given[l.key] = l; });
   const sh = tabFor(ss, 'lists', LISTS_TAB, fresh => {  // a missing tab is made and filled from the lines sent
     fresh.getRange(1, 1, 1, LISTS_HEAD.length).setValues([LISTS_HEAD]).setFontWeight('bold');
-    fresh.getRange(1, 5, LISTS_HINT.length, 1).setValues(LISTS_HINT.map(t => [t])).setFontColor('#666666');
-    fresh.getRange(1, 5).setFontWeight('bold');
-    [30, 30, 30, 30, 90].forEach((w, c) => fresh.setColumnWidth(c + 1, w * 7));
+    fresh.getRange(1, 6, LISTS_HINT.length, 1).setValues(LISTS_HINT.map(t => [t])).setFontColor('#666666');
+    fresh.getRange(1, 6).setFontWeight('bold');
+    [30, 30, 30, 30, 30, 90].forEach((w, c) => fresh.setColumnWidth(c + 1, w * 7));
     fresh.setFrozenRows(1);
     LISTS_KEYS.forEach((key, c) => {
       const lines = (given[key] || {}).lines || [];
