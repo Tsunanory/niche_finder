@@ -6,6 +6,8 @@ import unittest
 
 UTC = timezone.utc
 START = datetime(2026, 10, 1, tzinfo=UTC)
+NOW = datetime(2026, 10, 9, 12, tzinfo=UTC)
+END = NOW - timedelta(hours=48)
 
 
 class NextWindowTests(unittest.TestCase):
@@ -99,6 +101,67 @@ class CursorAfterTests(unittest.TestCase):
 
         self.assertFalse(wide_for(44))
         self.assertTrue(wide_for(45))
+
+
+class PlanVisitsTests(unittest.TestCase):
+    def test_new_phrase_gets_one_thirty_day_probe(self):
+        visits = M.plan_visits(["new"], {}, {}, NOW)
+        self.assertEqual(visits, [("new", END - timedelta(days=30), END, True)])
+
+    def test_duplicate_phrase_is_planned_once(self):
+        visits = M.plan_visits(["new", "new"], {}, {}, NOW)
+        self.assertEqual(len(visits), 1)
+        self.assertEqual(visits[0][0], "new")
+
+    def test_due_slack_skips_nineteen_hours_and_fifty_nine_minutes(self):
+        memory = {"late": {
+            "cursor": END - timedelta(hours=19, minutes=59), "length": 1,
+            "wide": False, "cap": 1,
+        }}
+        self.assertEqual(M.plan_visits(["late"], memory, {}, NOW), [])
+
+    def test_due_slack_includes_exactly_twenty_hours(self):
+        memory = {"due": {
+            "cursor": END - timedelta(hours=20), "length": 1,
+            "wide": False, "cap": 1,
+        }}
+        visits = M.plan_visits(["due"], memory, {}, NOW)
+        self.assertEqual(visits, [("due", END - timedelta(hours=20), END, False)])
+
+    def test_history_is_cut_to_thirty_days_and_window_respects_cap(self):
+        old = {"cursor": END - timedelta(days=100), "length": 1, "wide": False, "cap": 2.5}
+        visits = M.plan_visits(["old"], {"old": old}, {}, NOW)
+        self.assertEqual(visits[0][1], END - timedelta(days=30))
+        self.assertLessEqual((visits[0][2] - visits[0][1]).total_seconds(), 2.5 * 86400)
+        self.assertLessEqual(visits[0][2], END)
+
+    def test_wide_phrase_moves_to_the_newest_split_window(self):
+        memory = {"wide": {
+            "cursor": END - timedelta(days=10), "length": 1,
+            "wide": True, "cap": 3,
+        }}
+        visits = M.plan_visits(["wide"], memory, {}, NOW)
+        self.assertEqual(visits[0][1], END - timedelta(days=1.25))
+        self.assertEqual(visits[0][2], END)
+
+    def test_waited_days_are_multiplied_by_weight(self):
+        memory = {
+            "short": {"cursor": END - timedelta(days=2), "length": 1, "wide": False, "cap": 1},
+            "weighted": {"cursor": END - timedelta(days=1), "length": 1, "wide": False, "cap": 1},
+        }
+        visits = M.plan_visits(["short", "weighted"], memory, {"short": 0.5, "weighted": 2}, NOW)
+        self.assertEqual([visit[0] for visit in visits], ["weighted", "short"])
+
+    def test_equal_ranks_follow_the_seeded_shuffle(self):
+        keywords = ["alpha", "beta", "gamma", "delta", "epsilon"]
+        visits = M.plan_visits(keywords, {}, {}, NOW, random.Random(41))
+        self.assertEqual([visit[0] for visit in visits], ["beta", "epsilon", "alpha", "gamma", "delta"])
+
+    def test_future_cursor_is_skipped_and_never_emits_a_future_window(self):
+        future = {"cursor": END + timedelta(days=4), "length": 1, "wide": False, "cap": 2}
+        visits = M.plan_visits(["future", "new"], {"future": future}, {}, NOW)
+        self.assertEqual([visit[0] for visit in visits], ["new"])
+        self.assertTrue(all(visit[2] <= END for visit in visits))
 
 
 if __name__ == "__main__":
