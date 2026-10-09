@@ -44,10 +44,11 @@ def phrase_rows(con, until=None):
     A visit whose result set is known to be complete (row["core"] is not None) feeds ex_found / ex_days, the phrase's rate."""
     # ponytail: full scan of funnel per call, ~18k rows/year; add a run_at index or a cache when a run takes >2 s here
     con.row_factory = sqlite3.Row
-    sql = "SELECT * FROM funnel WHERE window_from IS NOT NULL" + ("" if until is None else " AND run_at <= ?")
+    sql = "SELECT * FROM funnel WHERE window_from IS NOT NULL AND window_to IS NOT NULL" + ("" if until is None else " AND run_at <= ?")
     total, rows = defaultdict(fresh_totals), []
     for r in con.execute(sql + " ORDER BY run_at, keyword", () if until is None else (until,)):
         row = dict(r)
+        row["searches"] = row["searches"] or 0
         row["days"] = (datetime.fromisoformat(row["window_to"]) - datetime.fromisoformat(row["window_from"])).total_seconds() / 86400
         t = total[row["keyword"]]
         t["run_at"] = row["run_at"]
@@ -113,7 +114,9 @@ def phrase_sheet_of(con):
             growth(history[row["keyword"]], to)]}
     con.row_factory = sqlite3.Row
     newest = (con.execute("SELECT MAX(run_at) FROM funnel").fetchone() or [None])[0]
-    added = {k: label(first)[:10] for k, first in con.execute("SELECT keyword, MIN(run_at) FROM funnel GROUP BY keyword")}
+    phrase_dates = {k: (first, latest) for k, first, latest in con.execute(
+        "SELECT keyword, MIN(run_at), MAX(run_at) FROM funnel GROUP BY keyword")}
+    added = {k: label(first)[:10] for k, (first, _) in phrase_dates.items()}
     out = []
     if newest:
         for r in con.execute("SELECT * FROM funnel ORDER BY run_at DESC, keyword"):
@@ -124,14 +127,16 @@ def phrase_sheet_of(con):
                          "да" if r["cut"] else "", *(c["right"] if c else [None] * 9)]))
         visited = {x[3] for x in out if x[0] == newest}
         active_since = (datetime.fromisoformat(newest) - timedelta(days=ACTIVE_DAYS)).isoformat(timespec="seconds")
-        for keyword, t in last.items():
-            if keyword not in visited and t["run_at"] >= active_since:
+        for keyword, (_, latest) in phrase_dates.items():
+            if keyword not in visited and latest >= active_since:
+                t = last.get(keyword, fresh_totals())
                 score = key_score(t, typical)
                 out.append((newest, False, score, keyword, 1.0,
                             [label(newest), keyword, added.get(keyword), t["searches"], t["found"], t["views_n"],
                              round(t["views_sum"] / t["views_n"]) if t["views_n"] else None,
                              round(t["ratio_sum"] / t["ratio_n"], 2) if t["ratio_n"] else None, round(score, 2),
-                             *[None] * 9, 0, None, None, "", None, None, None, "", growth(history[keyword], last_to[keyword])]))
+                             *[None] * 9, 0, None, None, "", None, None, None, "",
+                             growth(history[keyword], last_to.get(keyword, datetime.fromisoformat(latest)))]))
     out.sort(key=lambda x: x[3])                                       # phrase, then the keys below (each sort is stable)
     out.sort(key=lambda x: -x[2])                                      # key_score, the big first
     out.sort(key=lambda x: x[4])                                       # the least likely by luck first (1.0 for the rest)
@@ -187,7 +192,7 @@ def scorecard(con):
     flags = sum(1 for r in small if r["arch"])
     lines.append("Итоги 4. Малых выдач за 28 суток %d, из них со свежей аномалией %d, архианомалий %d (%.0f%% малых)" % (
         len(small), sum(1 for r in small if (r["core_fresh"] or 0) >= 1), flags, 100 * flags / max(1, len(small))))
-    latest = [r for r in rows if r["run_at"] == rows[-1]["run_at"] and r["found"]]
+    latest = [r for r in rows if r["run_at"] == rows[-1]["run_at"] and r["found"] and r["on_topic"] is not None]
     share = [r["on_topic"] / r["found"] for r in latest if r["on_topic"] is not None]
     if share:
         low = sorted(latest, key=lambda r: r["on_topic"] / r["found"])[:3]

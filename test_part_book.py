@@ -141,6 +141,22 @@ class BookTest(unittest.TestCase):
         self.assertEqual({r[2] for r in table[1:] if r[1] == "quiet"}, {quiet[2]})
         self.assertIsNone(latest["current"][6])
 
+    def test_latest_sheet_includes_active_legacy_only_phrases(self):
+        first = NOW - timedelta(days=30)
+        add_row(self.con, first, "legacy", found=17)
+        add_row(self.con, first - timedelta(seconds=1), "stale legacy", found=99)
+        add_row(self.con, NOW, "new", window_from=NOW - timedelta(days=1), window_to=NOW)
+        latest = {r[1]: r for r in M.phrase_sheet_of(self.con)[2][1:]
+                  if r[0] == finder.label(finder.stamp(NOW))}
+        self.assertEqual(set(latest), {"new", "legacy"})
+        row = latest["legacy"]
+        self.assertEqual(len(row), 27)
+        self.assertEqual(row[2], finder.label(finder.stamp(first))[:10])
+        # Totals start at v5, so no v5 visits mean zero, not 17 old videos.
+        self.assertEqual(row[3:9], [0, 0, 0, None, None, 1.0])
+        self.assertEqual(row[18], 0)
+        self.assertEqual(row[-1], "")
+
     def test_sheet_sorts_raw_run_time_then_arch_luck_score_and_phrase(self):
         common = dict(window_from=NOW - timedelta(days=1), window_to=NOW, found=4,
                       core=4, ratio_n=10, ratio_sum=10)
@@ -195,6 +211,33 @@ class BookTest(unittest.TestCase):
         add_row(self.con, NOW, "legacy")
         self.assertEqual(M.scorecard(self.con), [])
 
+    def test_scorecard_uses_only_rows_with_known_topic_counts(self):
+        for keyword, found, on_topic in [("known", 10, 8), ("unknown", 5, None)]:
+            add_row(self.con, NOW, keyword, window_from=NOW - timedelta(days=1), window_to=NOW,
+                    found=found, on_topic=on_topic)
+        line = next(s for s in M.scorecard(self.con) if s.startswith("Итоги 5."))
+        self.assertEqual(line, "Итоги 5. В этом запуске все слова фразы есть у 80% найденных видео; меньше всего у: known (80%)")
+
+    def test_nullable_v5_metrics_do_not_break_scorecard_or_sheet(self):
+        cells = {key: None for key, _ in M.FUNNEL_V5}
+        cells.update(window_from=NOW - timedelta(days=1), window_to=NOW)
+        add_row(self.con, NOW, "nullable", found=5, **cells)
+        lines = M.scorecard(self.con)
+        self.assertEqual([int(s.split('.')[0].split()[-1]) for s in lines], [1, 2, 3, 4])
+        self.assertIn("последние 7 суток 0, на 100 поисков 0.0 (поисков 0)", lines[0])
+        self.assertEqual(M.phrase_rows(self.con)[1]["nullable"]["searches"], 0)
+        row = M.phrase_sheet_of(self.con)[2][1]
+        self.assertEqual(len(row), 27)
+        self.assertEqual(row[18], 0)
+
+    def test_incomplete_window_is_displayed_as_legacy_and_not_scored(self):
+        add_row(self.con, NOW, "partial", window_from=NOW - timedelta(days=1), window_to=None)
+        self.assertEqual(M.phrase_rows(self.con), ([], {}))
+        self.assertEqual(M.scorecard(self.con), [])
+        row = M.phrase_sheet_of(self.con)[2][1]
+        self.assertEqual(len(row), 27)
+        self.assertEqual(row[3:9], [None] * 6)
+        self.assertEqual(row[18:], [None] * 9)
     def test_scorecard_reports_numeric_week_month_windows_flags_and_pages(self):
         end = NOW - timedelta(days=2)
         for phrase, days, cells in [
