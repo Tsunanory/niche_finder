@@ -66,7 +66,9 @@ def weight_of(score):
 
 def chance(n, k, p):
     """How often n videos, each an anomaly channel's with probability p, would hold k or more anomaly channels: P(X >= k), X ~ Binomial(n, p)."""
-    return 1.0 if k <= 0 else sum(math.comb(n, i) * p ** i * (1 - p) ** (n - i) for i in range(k, n + 1))
+    if k <= 0:
+        return 1.0
+    return min(1.0, max(0.0, sum(math.comb(n, i) * p ** i * (1 - p) ** (n - i) for i in range(k, n + 1))))
 
 def arch_base(anomalies, videos):
     """The usual anomaly channels a video: the figures of the last 30 days, with ARCH_PRIOR_VIDEOS videos at ARCH_PRIOR_RATE added."""

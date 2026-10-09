@@ -90,13 +90,17 @@ class ArchAnomalyTests(unittest.TestCase):
         self.assertAlmostEqual(M.chance(35, 6, 0.08), 0.06, delta=0.005)
 
     def test_chance_stays_finite_and_between_zero_and_one_for_small_p(self):
-        for p in (0.01, 0.08, 0.5, 0.9, 0.99, 1.0):
+        for p in (0.01, 0.08, 0.5, 0.9, 0.97, 0.99, 1.0):
             for n in range(1, 51):
                 for k in range(n + 1):
                     result = M.chance(n, k, p)
                     self.assertTrue(math.isfinite(result))
                     self.assertGreaterEqual(result, 0.0)
                     self.assertLessEqual(result, 1.0)
+
+    def test_probability_rounding_cannot_hide_a_default_arch_flag(self):
+        self.assertEqual(M.chance(18, 1, 0.97), 1.0)
+        self.assertTrue(M.is_archanomaly(18, 3.6, 1, 1, 0.97)[0])
 
     def test_arch_base_includes_prior_and_respects_its_floor(self):
         self.assertEqual(M.arch_base(0, 0), 0.05)
