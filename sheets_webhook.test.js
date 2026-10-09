@@ -3,12 +3,16 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 const TOKEN = 'PASTE_THE_VALUE_OF_SHEETS_WEBHOOK_TOKEN';
+const FIXED_NOW = '2026-10-08T18:30:00.000Z';
 const source = fs.readFileSync(__dirname + '/sheets_webhook.gs', 'utf8');
 
 function makeSheet(name, id, rows = [], maxRows = 100) {
   const sheet = {name, id, rows: rows.map(r => r.slice()), maxRows, validations: {}, widths: {}, formats: {}};
   Object.assign(sheet, {
-    getName() { return this.name; }, setName(name) { this.name = name; return this; }, getSheetId() { return this.id; },
+    getName() { return this.name; }, setName(name) {
+      if (this.ss.getSheetByName(name) && this.ss.getSheetByName(name) !== this) throw Error('duplicate sheet name');
+      this.name = name; return this;
+    }, getSheetId() { return this.id; },
     getIndex() { return this.ss.sheets.indexOf(this) + 1; }, getMaxRows() { return this.maxRows; },
     getLastRow() { return this.rows.reduce((n, r, i) => r.some(v => v !== '' && v != null) ? i + 1 : n, 0); },
     getRange(row, col, rows = 1, cols = 1) { return makeRange(this, row, col, rows, cols); },
@@ -66,7 +70,13 @@ function makeSpreadsheet(sheets, timezone = 'Asia/Tokyo') {
 
 function post(ss, body) {
   const properties = new Map();
+  const FixedDate = function (...args) { return new Date(...(args.length ? args : [FIXED_NOW])); };
+  FixedDate.now = () => Date.parse(FIXED_NOW);
+  FixedDate.parse = Date.parse;
+  FixedDate.UTC = Date.UTC;
+  FixedDate.prototype = Date.prototype;
   const context = vm.createContext({
+    Date: FixedDate,
     SpreadsheetApp: {openById: () => ss, newDataValidation: () => {
       const rule = {};
       return {requireValueInList(v) { rule.values = v; return this; }, setAllowInvalid() { return this; }, setHelpText() { return this; }, build() { return rule; }};
@@ -97,6 +107,39 @@ test('new and unknown list layouts are detected at the web-app boundary', () => 
   const before = unknown.rows.map(row => row.slice());
   assert.equal(post(makeSpreadsheet([unknown]), {lists: []}), 'layout');
   assert.deepEqual(unknown.rows, before);
+});
+
+test('old list layout is backed up before its columns are interleaved', () => {
+  const oldHead = ['Ключи', 'Чёрный список ключей', 'Чёрный список ЦА', 'Белый список ЦА', 'Чёрный список каналов', 'Как пользоваться'];
+  const rows = Array.from({length: 77}, () => Array(6).fill(''));
+  rows[0] = oldHead.slice();
+  for (let row = 2; row <= 77; row++) rows[row - 1][0] = row === 2 ? '# group' : `phrase-${row}`;
+  for (let row = 2; row <= 6; row++) rows[row - 1][2] = `ta-${row}`;
+  for (let row = 2; row <= 4; row++) rows[row - 1][3] = `white-${row}`;
+  rows[1][4] = 'UC123';
+  rows[1][5] = 'old hint';
+  const lists = makeSheet('Списки', 1, rows);
+  const ss = makeSpreadsheet([lists], 'Asia/Tokyo');
+
+  post(ss, {lists: []});
+
+  const backup = ss.getSheetByName('Списки (до дат, 2026-10-09)');
+  assert.ok(backup);
+  assert.notStrictEqual(backup, lists);
+  assert.deepEqual(backup.rows[0], oldHead);
+  assert.equal(backup.rows[1][0], '# group');
+  assert.deepEqual(lists.rows[0], ['Ключи', 'Дата добавления', 'Чёрный список ключей', 'Дата добавления', 'Чёрный список ЦА', 'Дата добавления', 'Белый список ЦА', 'Дата добавления', 'Чёрный список каналов', 'Дата добавления', 'Как пользоваться']);
+  assert.ok(lists.rows.some(row => String(row[10] || '').includes('Дата добавления — день')));
+  for (let row = 2; row <= 77; row++) {
+    const old = rows[row - 1];
+    const migrated = lists.rows[row - 1];
+    for (const [from, to] of [[0, 0], [1, 2], [2, 4], [3, 6], [4, 8]]) assert.equal(migrated[to], old[from]);
+  }
+  assert.deepEqual([1, 3, 5, 7, 9].map(c => lists.rows[0][c]), Array(5).fill('Дата добавления'));
+  assert.equal(lists.rows[0][10], 'Как пользоваться');
+  assert.deepEqual([1, 3, 5, 7, 9].map(c => lists.widths[c]), Array(5).fill(210));
+  assert.deepEqual([2, 4, 6, 8, 10].map(c => lists.widths[c]), Array(5).fill(98));
+  assert.equal(lists.widths[11], 630);
 });
 
 console.log(`ok ${count}`);

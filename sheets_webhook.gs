@@ -3,7 +3,8 @@
 // Set up once: create the sheet, Extensions > Apps Script, paste this file, fill in the two constants below, then
 // Deploy > New deployment > Web app > Execute as "Me", Who has access "Anyone". Put the /exec URL and the token in
 // finder's .env as SHEETS_WEBHOOK_URL and SHEETS_WEBHOOK_TOKEN. After editing this file deploy a NEW VERSION of the
-// same deployment (Manage deployments > edit), or the URL keeps running the old code.
+// same deployment (Manage deployments > edit), or the URL keeps running the old code. «Списки» now puts a date column
+// after each list. Before migrating the old A:E layout, the script keeps a copy named «Списки (до дат, yyyy-MM-dd)».
 // Tabs are found by a permanent key, not by their name: the first push with this version looks each tab up by the
 // name finder gives it (Аномалии 1 to Аномалии 4, Списки, Фразы) and remembers its id (gid) in Script Properties as
 // "tab:<key>". After that the tabs can be renamed freely, and the script never renames them. Deleting a tab makes the
@@ -12,10 +13,12 @@ const TOKEN = 'PASTE_THE_VALUE_OF_SHEETS_WEBHOOK_TOKEN';
 const SPREADSHEET_ID = 'PASTE_THE_SPREADSHEET_ID';  // the long part of the sheet's URL, between /d/ and /edit
 
 const LISTS_TAB = 'Списки';
-const LISTS_KEYS = ['keywords', 'blacklist', 'ta', 'white', 'channels'];  // columns A to E
-const LISTS_HEAD = ['Ключи', 'Чёрный список ключей', 'Чёрный список ЦА', 'Белый список ЦА', 'Чёрный список каналов'];
-// A tab made by an earlier version has its hints in column E: insert a column before E and put the header in E1.
-const LISTS_HINT = [  // column F
+const LISTS_KEYS = ['keywords', 'blacklist', 'ta', 'white', 'channels'];  // item columns A, C, E, G, I
+const LISTS_HEAD = ['Ключи', 'Дата добавления', 'Чёрный список ключей', 'Дата добавления', 'Чёрный список ЦА',
+  'Дата добавления', 'Белый список ЦА', 'Дата добавления', 'Чёрный список каналов', 'Дата добавления', 'Как пользоваться'];
+const LISTS_OLD_HEAD = ['Ключи', 'Чёрный список ключей', 'Чёрный список ЦА', 'Белый список ЦА', 'Чёрный список каналов'];
+// The old layout has its hints in F; this list is used only for a tab created before the layout migration.
+const LISTS_OLD_HINT = [  // column F
   'Как пользоваться',
   'Одна запись в ячейке, пустые ячейки пропускаются. Строка, начинающаяся с #, — комментарий.',
   'Ключи и чёрный список ключей — обычные слова и фразы.',
@@ -27,6 +30,9 @@ const LISTS_HINT = [  // column F
   'Чёрный список каналов — ссылка на канал (https://www.youtube.com/@имя или …/channel/UC…), @имя или ID канала. Такой канал никогда не попадает в аномалии и не обходится.',
   '«*» рядом со Score: у канала подписчиков больше, чем просмотров у его лучшего видео — подписчики, скорее всего, старые, а не от новых видео.',
 ];
+const LISTS_HINT = [...LISTS_OLD_HINT.slice(0, 2),
+  'Дата добавления — день, когда скрипт впервые увидел запись (первый запуск после того, как её вписали). Скрипт ставит её сам, править не нужно.',
+  ...LISTS_OLD_HINT.slice(2)];  // column K
 
 // Two kinds of body, both with the token.
 // {lists: [{key, lines, choices?}]}: answers {keywords: [...], blacklist: [...], ta: [...], white: [...],
@@ -101,8 +107,8 @@ function readLists(ss, lists) {
   const given = {};
   lists.forEach(l => { given[l.key] = l; });
   const sh = tabFor(ss, 'lists', LISTS_TAB, fresh => {  // a missing tab is made and filled from the lines sent
-    fresh.getRange(1, 1, 1, LISTS_HEAD.length).setValues([LISTS_HEAD]).setFontWeight('bold');
-    fresh.getRange(1, 6, LISTS_HINT.length, 1).setValues(LISTS_HINT.map(t => [t])).setFontColor('#666666');
+    fresh.getRange(1, 1, 1, LISTS_OLD_HEAD.length).setValues([LISTS_OLD_HEAD]).setFontWeight('bold');
+    fresh.getRange(1, 6, LISTS_OLD_HINT.length, 1).setValues(LISTS_OLD_HINT.map(t => [t])).setFontColor('#666666');
     fresh.getRange(1, 6).setFontWeight('bold');
     [30, 30, 30, 30, 30, 90].forEach((w, c) => fresh.setColumnWidth(c + 1, w * 7));
     fresh.setFrozenRows(1);
@@ -111,8 +117,12 @@ function readLists(ss, lists) {
       if (lines.length) fresh.getRange(2, c + 1, lines.length, 1).setValues(lines.map(v => [v]));
     });
   });
-  const layout = listsLayout(sh);
+  let layout = listsLayout(sh);
   if (!layout) return 'layout';
+  if (layout === 'old') {
+    migrateLists(ss, sh);
+    layout = 'new';
+  }
   const itemColumns = layout === 'new' ? LISTS_KEYS.map((_, i) => 2 * i + 1) : LISTS_KEYS.map((_, i) => i + 1);
   const out = {};
   LISTS_KEYS.forEach((key, i) => {
@@ -130,6 +140,20 @@ function readLists(ss, lists) {
 function listsLayout(sh) {
   const h = sh.getRange(1, 1, 1, 6).getValues()[0];
   if (h[1] === 'Дата добавления' && h[2] === 'Чёрный список ключей') return 'new';
-  if (LISTS_HEAD.every((title, i) => h[i] === title) && h[5] === LISTS_HINT[0]) return 'old';
+  if (LISTS_OLD_HEAD.every((title, i) => h[i] === title) && h[5] === LISTS_OLD_HINT[0]) return 'old';
   return null;
+}
+
+function migrateLists(ss, sh) {
+  const today = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), 'yyyy-MM-dd');
+  sh.copyTo(ss).setName(`Списки (до дат, ${today})`);
+  for (let col = 5; col >= 1; col--) {
+    sh.insertColumnAfter(col);
+    sh.getRange(1, col + 1).setValues([['Дата добавления']]);
+  }
+  sh.getRange(1, 1, 1, LISTS_HEAD.length).setValues([LISTS_HEAD]).setFontWeight('bold');
+  sh.getRange(1, 11, LISTS_HINT.length, 1).setValues(LISTS_HINT.map(t => [t])).setFontColor('#666666');
+  sh.getRange(1, 11).setFontWeight('bold');
+  [30, 14, 30, 14, 30, 14, 30, 14, 30, 14, 90].forEach((w, c) => sh.setColumnWidth(c + 1, w * 7));
+  sh.setFrozenRows(1);
 }
