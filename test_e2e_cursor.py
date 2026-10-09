@@ -3,6 +3,7 @@ import random
 import statistics
 import tempfile
 import unittest
+import urllib.error
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -30,6 +31,7 @@ class FakeYouTube:
         self.records, self.by_phrase_day = [], defaultdict(list)
         self.tokens, self.token_number = {}, 0
         self.served_ids = set()
+        self.budget, self.search_attempts = 100, Counter()
         for phrase, rate in rates.items():
             for day in range(-history_days, future_days):
                 count = int(rate) + (self.rng.random() < rate % 1)
@@ -46,6 +48,9 @@ class FakeYouTube:
     def __call__(self, endpoint, **params):
         if endpoint != "search":
             raise AssertionError("unexpected endpoint " + endpoint)
+        self.search_attempts[self.now.date()] += 1
+        if self.search_attempts[self.now.date()] > self.budget:
+            raise http_error(429, "rateLimitExceeded", "defaultSearchListPerDayPerProject")
         phrase = params["q"]
         start = datetime.fromisoformat(params["publishedAfter"].replace("Z", "+00:00"))
         end = datetime.fromisoformat(params["publishedBefore"].replace("Z", "+00:00"))
@@ -107,3 +112,17 @@ class FakeYouTubeTest(unittest.TestCase):
         self.assertGreater(indexed, published)
         self.assertEqual(hidden["items"], [])
         self.assertEqual([item["id"]["videoId"] for item in visible["items"]], [video_id])
+
+    def test_search_budget_refuses_the_first_attempt_past_the_limit(self):
+        world = FakeYouTube({"ambient": 1}, now=T0, history_days=3, future_days=0)
+        world.budget = 2
+        params = {"q": "ambient", "publishedAfter": api_time(T0 - timedelta(days=2)),
+                  "publishedBefore": api_time(T0 - timedelta(days=1))}
+        world("search", **params)
+        world("search", **params)
+
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            world("search", **params)
+
+        self.assertEqual(refused.exception.code, 429)
+        self.assertEqual(world.search_attempts[T0.date()], 3)
