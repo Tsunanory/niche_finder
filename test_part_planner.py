@@ -1,5 +1,6 @@
 import part_planner as M
 
+from bisect import bisect_left
 from datetime import datetime, timedelta, timezone
 import random
 import unittest
@@ -8,6 +9,39 @@ UTC = timezone.utc
 START = datetime(2026, 10, 1, tzinfo=UTC)
 NOW = datetime(2026, 10, 9, 12, tzinfo=UTC)
 END = NOW - timedelta(hours=48)
+PUBLISHED_AT = []
+
+
+def videos_in(a, b):
+    return bisect_left(PUBLISHED_AT, b) - bisect_left(PUBLISHED_AT, a)
+
+
+def seeded_world(rate, start, stop, seed):
+    rng = random.Random(seed)
+    step = timedelta(days=1 / rate)
+    stamp = start + timedelta(seconds=rng.random() * step.total_seconds())
+    times = []
+    while stamp < stop:
+        times.append(stamp)
+        stamp += step
+    return times
+
+
+def planned_visit(keyword, memory, now, rng):
+    visits = M.plan_visits([keyword], memory, {}, now, rng)
+    if not visits:
+        return None
+    keyword, start, stop, probe = visits[0]
+    prior = memory.get(keyword)
+    days = (stop - start).total_seconds() / 86400
+    pages = M.pages_wanted(days, probe, prior["wide"] if prior else False)
+    found = videos_in(start, stop)
+    exhausted = found <= pages * 50
+    state = M.cursor_after({
+        "from": start, "to": stop, "found": found,
+        "exhausted": exhausted, "probe": probe, "cut": False,
+    })
+    return keyword, start, stop, probe, found, pages, exhausted, state
 
 
 class NextWindowTests(unittest.TestCase):
@@ -24,6 +58,14 @@ class NextWindowTests(unittest.TestCase):
 
     def test_rounding_tolerates_a_rate_near_an_integer_window(self):
         self.assertEqual(M.next_window(41, 4.1, True), 3)
+
+
+class PagesWantedTests(unittest.TestCase):
+    def test_page_limit_depends_on_probe_window_and_wide_sample(self):
+        self.assertEqual(M.pages_wanted(30, True, False), 2)
+        self.assertEqual(M.pages_wanted(2, False, False), 5)
+        self.assertEqual(M.pages_wanted(1, False, False), 2)
+        self.assertEqual(M.pages_wanted(1.25, False, True), 1)
 
 
 class CursorAfterTests(unittest.TestCase):
