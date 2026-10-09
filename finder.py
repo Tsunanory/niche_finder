@@ -42,6 +42,11 @@ their long videos, in four tabs by age and by how many long videos they have.
   When the day's search quota is already spent and the database holds a channel to check again, the run does not
   stop: it checks the known channels again (young ones, and old ones with a recent first long video) and crawls
   from them.
+  Playlists: a channel whose featured links bring no channel not met before is walked through its own playlists
+  instead (playlists.list, then the first 50 videos of each): the owners of those videos are checked like featured
+  channels. The table `crawled` remembers every channel the walk queued and when its links and its playlists were
+  read: neither is read again for REVISIT_DAYS (14) days, unread links go before playlists, and a channel the unit
+  budget left unreached is picked up by the next run. No search quota is spent on any of it.
 - Loud refusals: a 429 or a quota error from the API is logged as an ERROR at once, naming the limit that refused
   (per minute: raise PAUSE; per day: the day's quota is spent), and repeated at the very end of the run. When none
   of the long-video playlists could be read and 5 or more were missing, that is an ERROR too: YouTube may have dropped
@@ -174,6 +179,7 @@ API_TIME = "%Y-%m-%dT%H:%M:%SZ"
 PAUSE = 3  # seconds before every API call, searches included (the owner's pace)
 CRAWL_DEPTH = 4  # steps of "featured channels" away from the found channels; 0 turns the crawl off
 UNITS_PER_RUN = 8000  # of the 10,000 daily non-search units: the crawl stops once the run has spent this many
+REVISIT_DAYS = 14  # a channel's featured links, and its playlists, are read again only this many days after the last read
 CRAWL_ERRORS_IN_A_ROW = 5  # the crawl skips a channel that fails with an error, and stops after this many in a row
 FROM_SEARCH = "поиск"  # the source of a channel the search phrases found (the other source is a channel's url)
 MAX_RUN_SHEETS = 90
@@ -236,6 +242,8 @@ CREATE TABLE IF NOT EXISTS funnel (
   cut INTEGER NOT NULL,
   PRIMARY KEY (run_at, keyword)
 );
+CREATE TABLE IF NOT EXISTS crawled (channel_id TEXT PRIMARY KEY, url TEXT NOT NULL, rank INTEGER NOT NULL,
+  young INTEGER NOT NULL, links_at TEXT, playlists_at TEXT);
 CREATE TABLE IF NOT EXISTS video_views (run_at TEXT NOT NULL, video_id TEXT NOT NULL, age REAL NOT NULL, views INTEGER NOT NULL,
   full INTEGER NOT NULL, PRIMARY KEY (run_at, video_id));
 """
@@ -1511,6 +1519,38 @@ def featured_channels(channel_id: str) -> list[str]:
     return list(ids)
 
 
+def playlist_channels(channel_id: str) -> list[str]:
+    """The ids of the channels whose videos this channel keeps in its own playlists, in order, each once, never itself:
+    a mix of other people's songs leads to channels the featured links never name. One unit for the list of playlists
+    and one per playlist, none of the search quota. A playlist that is gone or private (404, 403) is skipped."""
+    # ponytail: the first 50 playlists and the first 50 videos of each; page further if new channels hide deeper
+    try:
+        response = api("playlists", part="id", channelId=channel_id, maxResults=50)
+    except urllib.error.HTTPError as err:
+        if err.code == 404:
+            return []
+        raise
+    ids: dict[str, None] = {}  # an ordered set
+    for playlist in response.get("items", []):
+        try:
+            items = api("playlistItems", part="snippet", playlistId=playlist["id"], maxResults=50).get("items", [])
+        except urllib.error.HTTPError as err:
+            if err.code in (403, 404) and not is_refusal(err):
+                continue
+            raise
+        except BAD_ITEM:
+            continue
+        for item in items:
+            try:
+                owner = item["snippet"].get("videoOwnerChannelId")  # absent for a deleted or private video
+            except BAD_ITEM:
+                continue
+            if owner:
+                ids[str(owner)] = None
+    ids.pop(channel_id, None)
+    return list(ids)
+
+
 def resolve_channels(entries) -> set[str]:
     """The ids of the channels on the black list of channels, from its raw entries (see channel_key; an entry that is
     none of its forms is skipped, load_lists has already named it). An id is taken as it is; each handle is looked up
@@ -1556,6 +1596,12 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
     and a young channel without long videos stop both saving and walking. The row of every anomaly is committed at once,
     so whatever stops the walk, even a killed process, keeps what it found.
 
+    Each queued channel is kept in the table `crawled` with the time its featured links and its playlists were last
+    read. A channel is opened only when one of them is due (never read, or read REVISIT_DAYS days ago): its links when
+    they are due, and its playlists (playlist_channels) when they are due and the links gave no channel not met before.
+    Unread links go first. The channels of the table that are due join the seeds, so a channel the budget left
+    unreached is walked by the next run, and a channel of the table is never checked again as a new one.
+
     The walk stops when the queue is empty, when the run has spent UNITS_PER_RUN units, on a refusal (a 429 or a quota
     error: api() has already made it loud), or after CRAWL_ERRORS_IN_A_ROW other errors in a row. One such error, a 403
     on a suspended channel, a private playlist, a 500 or a timeout, only costs the channel it hit: opening a channel
@@ -1568,11 +1614,31 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
     terms = [term.casefold() for term in blacklist]
     # T0-FIX: an older anomaly can be found through a new seed; it is rechecked but is not a new crawl discovery.
     previously_stored = {cid for (cid,) in con.execute("SELECT DISTINCT channel_id FROM snapshots")}
+    read = {cid: (links, lists) for cid, links, lists in con.execute(
+        "SELECT channel_id, links_at, playlists_at FROM crawled")}
+    since = datetime.fromisoformat(run_at) - timedelta(days=REVISIT_DAYS)
+    due = lambda at: at is None or datetime.fromisoformat(at) < since
+    seen.update(read)  # a channel met on an earlier run is walked from the table, never checked again as new
     queue: list[tuple] = []
     counter = itertools.count()  # ties go to the earlier one, and the ids are never compared
+
+    def push(channel_id, url, rank, young, depth, roots):
+        """Queue a channel whose links or playlists are due: the unread links first, then the playlists. It goes to the
+        table at once, so a channel the budget leaves unreached waits there for the next run."""
+        links, lists = read.get(channel_id, (None, None))
+        if due(links) or due(lists):
+            heapq.heappush(queue, (not due(links), rank, not young, depth, next(counter), channel_id, url, roots))
+            with con:
+                con.execute("INSERT OR IGNORE INTO crawled (channel_id, url, rank, young) VALUES (?, ?, ?, ?)",
+                            (channel_id, url, rank, int(young)))
+
     for channel_id, url, rank, young, roots in seeds:
-        heapq.heappush(queue, (rank, not young, 0, next(counter), channel_id, url, roots))
-    opened = saved = skipped = streak = 0
+        push(channel_id, url, rank, young, 0, roots)
+    seeded = {seed[0] for seed in seeds}
+    for channel_id, url, rank, young in con.execute("SELECT channel_id, url, rank, young FROM crawled").fetchall():
+        if channel_id not in seeded:
+            push(channel_id, url, rank, bool(young), 0, ())
+    opened = saved = skipped = streak = lists_read = 0
     why = "в очереди ничего не осталось"
 
     def skip(err: Exception) -> None:
@@ -1591,14 +1657,26 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
             if spent >= UNITS_PER_RUN:
                 why = "исчерпан бюджет единиц (%d)" % UNITS_PER_RUN
                 break
-            _, _, depth, _, channel_id, url, roots = heapq.heappop(queue)
+            _, _, _, depth, _, channel_id, url, roots = heapq.heappop(queue)
+            links, lists = read.get(channel_id, (None, None))
             try:
-                kids = [kid for kid in featured_channels(channel_id) if kid not in seen]
+                kids = []
+                if due(links):
+                    kids = [kid for kid in featured_channels(channel_id) if kid not in seen]
+                    links = run_at
+                if not kids and due(lists):  # no new featured links: the channels behind its playlists
+                    kids = [kid for kid in playlist_channels(channel_id) if kid not in seen]
+                    lists = run_at
+                    lists_read += 1
                 seen.update(kids)  # also when the next call fails: a kid of a skipped node is not asked about again
                 found = big_channels(kids, ta, white)[0]
             except NETWORK_ERRORS as err:
                 skip(err)
                 continue
+            with con:
+                con.execute("UPDATE crawled SET links_at = ?, playlists_at = ? WHERE channel_id = ?",
+                            (links, lists, channel_id))
+            read[channel_id] = (links, lists)
             opened += 1
             streak = 0
             for ch in found:
@@ -1637,7 +1715,7 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
                             for keyword in roots:
                                 credit[keyword] += 1 / len(roots)
                 if depth + 1 < CRAWL_DEPTH and ch["music"]:
-                    heapq.heappush(queue, (rank, not young, depth + 1, next(counter), ch["channel_id"], ch["url"], roots))
+                    push(ch["channel_id"], ch["url"], rank, young, depth + 1, roots)
             if opened % 50 == 0:
                 log.info("Обход: открыто каналов %d, в очереди %d, аномалий %d, потрачено единиц %d",
                          opened, len(queue), saved, sum(CALLS.values()) - CALLS["search"])
@@ -1645,6 +1723,7 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
         why = error_reason(err) if is_refusal(err) else "%d ошибок подряд (%s)" % (streak, error_reason(err))
     log.info("Обход закончен: открыто каналов %d, аномалий %d, пропущено из-за ошибок %d, остановка: %s",
              opened, saved, skipped, why)
+    log.info("Плейлисты прочитаны у каналов: %d; ждут следующего запуска каналов: %d", lists_read, len(queue))
     return saved
 
 

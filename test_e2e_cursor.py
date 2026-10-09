@@ -161,6 +161,8 @@ class FakeYouTube:
                                  ids=[row[0] for row in selected], total=len(rows))
         if endpoint == "channelSections":
             return {"items": []}
+        if endpoint == "playlists":  # no channel keeps playlists of others' videos in this world
+            return {"items": []}
         raise AssertionError("unexpected endpoint " + endpoint)
 
 

@@ -327,13 +327,14 @@ class FakeAPI:
     A response given as ("error", code, reason) raises a fresh HTTPError on every call.
     """
 
-    def __init__(self, search=None, videos=None, channels=None, playlists=None, sections=None, handles=None):
+    def __init__(self, search=None, videos=None, channels=None, playlists=None, sections=None, handles=None, owned=None):
         self.search = search or {}        # (q, pageToken or None) -> response
         self.videos = videos or {}        # video id -> videos.list item
         self.channels = channels or {}    # channel id -> channels.list item
         self.playlists = playlists or {}  # (long-form playlistId "UULF...", pageToken or None) -> response (see page())
         self.sections = sections or {}    # channel id -> the ids it features, or ("error", code, reason); none: no sections
         self.handles = handles or {}      # casefolded "@handle" -> the channel id, or ("error", code, reason); none: not found
+        self.owned = owned or {}          # channel id -> {its playlist id: the channel ids owning its videos}; none: no playlists
         self.calls = []
 
     def __call__(self, endpoint, **params):
@@ -361,6 +362,11 @@ class FakeAPI:
             resp = found if isinstance(found, tuple) else {"items": [{"id": found}]} if found else {}
         elif endpoint == "channels":
             resp = {"items": [self.channels[i] for i in params["id"].split(",") if i in self.channels]}
+        elif endpoint == "playlists":
+            resp = {"items": [{"id": pid} for pid in self.owned.get(params["channelId"], {})]}
+        elif endpoint == "playlistItems" and params.get("part") == "snippet":  # a playlist's videos and their owners
+            owners = next(o for lists in self.owned.values() for pid, o in lists.items() if pid == params["playlistId"])
+            resp = {"items": [{"snippet": {"videoOwnerChannelId": c}} for c in owners]}
         elif endpoint == "playlistItems":
             resp = self.playlists[(params["playlistId"], params.get("pageToken"))]
         elif endpoint == "channelSections":
@@ -2043,7 +2049,7 @@ class RunTest(RunCase):
                     con.execute(row)
                 self.run_finder(["a"], NOW)
                 tables = {r["name"] for r in self.query("SELECT name FROM sqlite_master WHERE type = 'table'")}
-                self.assertEqual(tables, {"runs", "snapshots", "funnel", "video_views", "suggest_hits"})
+                self.assertEqual(tables, {"runs", "snapshots", "funnel", "video_views", "suggest_hits", "crawled"})
                 self.assertEqual(set(self.snapshots()), {"C_new", "C_young"})  # the old row is gone, not migrated
 
     def test_a_blacklisted_keyword_is_never_searched(self):
@@ -2854,6 +2860,72 @@ class CrawlCreditTest(unittest.TestCase):
         self.assertCountEqual(fake.sections_requested(), ["C_seed", "C_old", "C_new"])
 
 
+class PlaylistCrawlTest(unittest.TestCase):
+    """A channel whose featured links bring nothing new is walked through its playlists: the owners of their videos are
+    checked like featured channels. What was read, and when, is remembered: it is read again after REVISIT_DAYS."""
+
+    def setUp(self):
+        finder.CALLS.clear()
+        self.addCleanup(finder.CALLS.clear)
+        self.fake = FakeAPI(channels={"C_kid": channel("C_kid", 3000, "UU_kid")},
+                            videos={"u_kid": video("u_kid", "C_kid", "PT2H", views=500)},
+                            playlists={("UULF_kid", None): page([ago(10)], ids=["u_kid"])},
+                            owned={"C_seed": {"PL_mix": ["C_kid", "C_seed"]}})
+        con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
+        finder.prepare(con)
+        self.con = con
+
+    def counted(self, endpoint, **params):
+        answer = self.fake(endpoint, **params)
+        finder.CALLS[endpoint] += 1  # the crawl's budget reads it, as api() fills it
+        return answer
+
+    def crawl(self, when):
+        self.fake.calls.clear()
+        finder.CALLS.clear()
+        with mock.patch.object(finder, "api", self.counted):
+            return finder.crawl(self.con, [("C_seed", url("C_seed"), 0, True, ("x",))], set(), [], finder.NO_TA, [],
+                                when - timedelta(days=90), finder.stamp(when))
+
+    def read(self, endpoint):
+        return [p["channelId"] for ep, p in self.fake.calls if ep == endpoint]
+
+    def test_no_new_featured_links_reads_the_playlists_and_remembers_it(self):
+        self.assertEqual(self.crawl(NOW), 1)
+        self.assertEqual(self.con.execute("SELECT source FROM snapshots WHERE channel_id = 'C_kid'").fetchone()[0],
+                         url("C_seed"))
+        self.assertEqual(self.read("channelSections"), ["C_seed", "C_kid"])
+        self.assertEqual(self.read("playlists"), ["C_seed", "C_kid"])
+        self.assertEqual(self.con.execute("SELECT links_at, playlists_at FROM crawled WHERE channel_id = 'C_seed'")
+                         .fetchone(), (finder.stamp(NOW), finder.stamp(NOW)))
+
+        self.assertEqual(self.crawl(NOW + timedelta(days=1)), 0)  # all read a day ago: not a single call
+        self.assertEqual(self.fake.calls, [])
+
+        later = NOW + timedelta(days=finder.REVISIT_DAYS + 1)
+        self.crawl(later)  # due again; the kid comes back from the table, not from the seed's links
+        self.assertCountEqual(self.read("channelSections"), ["C_seed", "C_kid"])
+        self.assertCountEqual(self.read("playlists"), ["C_seed", "C_kid"])
+        self.assertEqual(self.fake.ids_requested("channels"), [])  # the kid is known: not checked again as new
+
+    def test_new_featured_links_leave_the_playlists_for_later(self):
+        self.fake.sections["C_seed"] = ["C_kid"]
+        self.crawl(NOW)
+        self.assertNotIn("C_seed", self.read("playlists"))
+        self.assertEqual(self.con.execute("SELECT links_at, playlists_at FROM crawled WHERE channel_id = 'C_seed'")
+                         .fetchone(), (finder.stamp(NOW), None))
+        self.crawl(NOW + timedelta(days=1))  # links fresh, playlists never read: now the playlists
+        self.assertEqual(self.read("channelSections"), [])
+        self.assertEqual(self.read("playlists"), ["C_seed"])
+
+    def test_an_unreached_channel_waits_in_the_table_for_the_next_run(self):
+        with mock.patch.object(finder, "UNITS_PER_RUN", 1):  # the seed's links, then the budget is gone
+            self.fake.sections["C_seed"] = ["C_kid"]
+            self.crawl(NOW)
+        self.assertEqual(self.con.execute("SELECT links_at FROM crawled WHERE channel_id = 'C_kid'").fetchone(), (None,))
+
+
 class CrawlTest(RunCase):
     """The walk through "featured channels" after the search. C_seed is found by the search phrase "t": a young
     channel with one 2-hour music upload. add() makes the others; sections say who features whom."""
@@ -3293,7 +3365,7 @@ class CrawlTest(RunCase):
         stats = self.run_finder(now=LATER)
         self.assertEqual(sorted(self.fake.ids_requested("channels")), ["C_K1", "C_seed"])  # once each, by the main stage
         self.assertEqual((stats["anomalies"], stats["crawled"]), (2, 0))
-        self.assertCountEqual(self.fake.sections_requested(), ["C_seed", "C_K1"])  # both are walked on from again
+        self.assertEqual(self.fake.sections_requested(), [])  # both were read a day ago: not again for REVISIT_DAYS
 
     def test_a_stored_channel_keeps_its_source_but_one_the_search_finds_now_is_from_the_search(self):
         self.add("K1")
@@ -3317,18 +3389,19 @@ class CrawlTest(RunCase):
         self.feature("seed", "kid")  # since then the seed features a new channel
         self.fake.search[("t", None)] = ("error", 429, "rateLimitExceeded")  # the day's searches are gone
         self.fake.calls.clear()
-        stats = self.run_finder(now=(NOW + timedelta(days=7)))
+        later = NOW + timedelta(days=finder.REVISIT_DAYS + 1)  # the seed's links are due again
+        stats = self.run_finder(now=later)
         self.assertEqual([m for lvl, m in self.logs if lvl == logging.WARNING], [self.SPENT])
         self.assertEqual(stats, {"keywords": 0, "skipped_keywords": 0, "videos": 0, "qualified": 0, "channels": 1,
                                  "anomalies": 1, "new": 0, "crawled": 1, "quota_hit": True, "stale": True,
                                  "table": True, "recent": False, "idle": False, "tabs": [2, 2, 0, 0], "banned": 0})
         self.assertEqual(self.searches(), ["t"])  # the one search that was refused
-        self.assertEqual(self.sources((NOW + timedelta(days=7))), {"C_seed": "поиск", "C_kid": url("C_seed")})
+        self.assertEqual(self.sources(later), {"C_seed": "поиск", "C_kid": url("C_seed")})
         self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_kid"])  # the crawl starts from the known channel
         self.assertEqual(self.query("SELECT run_at, complete FROM runs ORDER BY run_at"),
-                         [{"run_at": finder.stamp(NOW), "complete": 1}, {"run_at": finder.stamp((NOW + timedelta(days=7))), "complete": 0}])
-        self.assertEqual(self.query("SELECT * FROM funnel WHERE run_at = ?", finder.stamp((NOW + timedelta(days=7)))), [])
-        self.assertEqual(len(self.sheet((NOW + timedelta(days=7)))), 3)  # the header, the seed and the kid
+                         [{"run_at": finder.stamp(NOW), "complete": 1}, {"run_at": finder.stamp(later), "complete": 0}])
+        self.assertEqual(self.query("SELECT * FROM funnel WHERE run_at = ?", finder.stamp(later)), [])
+        self.assertEqual(len(self.sheet(later)), 3)  # the header, the seed and the kid
         self.assertEqual((self.folder / "last_ok.txt").read_text(encoding="utf-8"), finder.stamp(NOW))  # no search succeeded
         self.assertEqual(self.crawl_logs(), [CRAWL_DONE % (2, 1, 0, QUEUE_EMPTY)])
 
@@ -3383,11 +3456,11 @@ class CrawlTest(RunCase):
             stats = self.run_finder()
         self.assertEqual(stats["crawled"], 100)
         # the 4 units of the main stage, then per opened channel: 1 (its sections) and, for the seed, 2 channels.list
-        # calls (100 kids in chunks of 50), 100 uploads and 100 top videos
+        # calls (100 kids in chunks of 50), 100 uploads and 100 top videos; a kid features nobody, so its playlists: 1 more
         seed_node = 1 + 2 + 100 + 100
         progress = [t for t in self.crawl_logs() if t.startswith("Обход:")]
-        self.assertEqual(progress, [CRAWL_PROGRESS % (50, 51, 100, 4 + seed_node + 49),
-                                    CRAWL_PROGRESS % (100, 1, 100, 4 + seed_node + 99)])
+        self.assertEqual(progress, [CRAWL_PROGRESS % (50, 51, 100, 4 + seed_node + 49 * 2),
+                                    CRAWL_PROGRESS % (100, 1, 100, 4 + seed_node + 99 * 2)])
         self.assertEqual(self.crawl_logs()[-1], CRAWL_DONE % (101, 100, 0, QUEUE_EMPTY))
 
     def test_the_table_is_pushed_before_the_crawl_and_again_after_it(self):
@@ -3791,7 +3864,7 @@ class PrepareTest(unittest.TestCase):
             finder.prepare(con)
             self.assertEqual(self.columns(con)[-4:], self.LATE)
             self.assertEqual({r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")},
-                             {"runs", "snapshots", "funnel", "video_views", "suggest_hits"})
+                             {"runs", "snapshots", "funnel", "video_views", "suggest_hits", "crawled"})
             self.assertEqual({r[1]: r[2] for r in con.execute("PRAGMA table_info(snapshots)")}["videos"], "INTEGER")
 
     def test_base_funnel_migrates_once_and_keeps_old_rows(self):
