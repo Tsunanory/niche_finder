@@ -3072,6 +3072,14 @@ class OldChannelTest(RunCase):
 
 
 class PrepareTest(unittest.TestCase):
+    OLD_FUNNEL = """CREATE TABLE funnel (
+  run_at TEXT NOT NULL, keyword TEXT NOT NULL, found INTEGER NOT NULL, blacklisted INTEGER NOT NULL,
+  ta INTEGER NOT NULL, live_or_bad INTEGER NOT NULL, too_short INTEGER NOT NULL, qualified INTEGER NOT NULL,
+  channels INTEGER NOT NULL, anomalies INTEGER NOT NULL, cut INTEGER NOT NULL,
+  PRIMARY KEY (run_at, keyword))"""
+    NEW_FUNNEL = ["searches", "window_from", "window_to", "probe", "exhausted", "let_go", "on_topic", "views_n",
+                  "views_sum", "ratio_n", "ratio_sum", "new_anomalies", "crawl_anomalies", "core",
+                  "core_anomalies", "core_fresh", "arch", "arch_luck", "head_found", "head_new", "deep_new"]
     OLD_SNAPSHOTS = """CREATE TABLE snapshots (
   run_at TEXT NOT NULL, channel_id TEXT NOT NULL, url TEXT NOT NULL, subs INTEGER NOT NULL,
   first_video_at TEXT NOT NULL, top_views INTEGER, top_title TEXT, top_published_at TEXT,
@@ -3089,6 +3097,22 @@ class PrepareTest(unittest.TestCase):
             self.assertEqual({r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")},
                              {"runs", "snapshots", "funnel"})
             self.assertEqual({r[1]: r[2] for r in con.execute("PRAGMA table_info(snapshots)")}["videos"], "INTEGER")
+
+    def test_base_funnel_migrates_once_and_keeps_old_rows(self):
+        with closing(sqlite3.connect(":memory:")) as con:
+            con.execute(self.OLD_FUNNEL)
+            con.execute("INSERT INTO funnel VALUES ('2026-10-06T03:00:00+00:00', 'x', 5, 1, 0, 0, 0, 4, 2, 1, 0)")
+            finder.prepare(con)
+            finder.prepare(con)
+            columns = [r[1] for r in con.execute("PRAGMA table_info(funnel)")]
+            self.assertEqual(len(columns), 32)
+            self.assertEqual(columns[-len(self.NEW_FUNNEL):], self.NEW_FUNNEL)
+            self.assertEqual(con.execute("SELECT run_at, keyword, found, cut FROM funnel").fetchone(),
+                             ("2026-10-06T03:00:00+00:00", "x", 5, 0))
+            self.assertEqual(con.execute("SELECT searches, window_from, window_to, arch FROM funnel").fetchone(),
+                             (None, None, None, None))
+            self.assertEqual([r[1] for r in con.execute("PRAGMA table_info(video_views)")],
+                             ["run_at", "video_id", "age", "views", "full"])
 
     def test_an_old_snapshots_table_gets_every_late_column_and_keeps_its_rows(self):
         with closing(sqlite3.connect(":memory:")) as con:

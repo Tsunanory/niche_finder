@@ -78,14 +78,14 @@ import os
 import random
 import re
 import sqlite3
+import statistics
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from collections import Counter
-from collections.abc import Iterator
+from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -97,11 +97,50 @@ MAX_VIDEOS = 270  # long videos (those of the "Videos" tab): a channel with this
 FEW_VIDEOS = 30  # the tabs 1 and 3 hold the channels with at most this many
 MAX_AGE_DAYS = 90
 MIN_DURATION = 1200  # 20 minutes; there is no upper limit
-SEARCH_WINDOW_HOURS = 24
-SEARCH_DAYS = MAX_AGE_DAYS  # 24-hour windows, newest first, every phrase in each, until the 100 daily searches end
-# ponytail: each day re-searches the days swept the day before; remember swept days if the overlap wastes the bucket
 MUSIC_CATEGORY = "10"
-MAX_SEARCH_PAGES = 5
+SEARCH_BUDGET = 100        # search.list calls per run: the project's daily limit
+INDEX_LAG_HOURS = 48       # a window ends this long before the run: YouTube indexes late (not measured; the safe side)
+FIRST_WINDOW_DAYS = 30     # the window of a phrase never searched: the probe
+PROBE_PAGES = 2            # the probe reads at most this many pages: a sample when the phrase is wider
+MIN_WINDOW_DAYS = 1        # a later window holds about PAGE_FILL videos and is this many whole days ...
+MAX_WINDOW_DAYS = 7        # ... from 1 to 7
+MAX_SEARCH_PAGES = 5       # pages a window longer than a day may take to be read to the end
+PAGE_FILL = 30             # videos a window should hold: 60 % of a page, the rest is room for bursts
+CATCH_UP_VIDEOS = 150      # a phrase that is behind reads windows of about this many videos (3 pages) ...
+MAX_CATCH_UP_DAYS = 8      # ... and of at most this many days
+MAX_LAG_DAYS = 30          # no phrase is read from further back than this (the depth of the probe): older days are let go
+DUE_SLACK_HOURS = 4        # runs are at least RUN_EVERY_HOURS (20) apart, not 24: a window is due 4 hours early
+SPLIT_DAYS = 1.25          # a longer window that was not read to the end is searched again from its start, short
+WIDE_FOUND = 45            # a one-day window with this many videos, or not read to the end, marks a wide phrase
+DEEP_PAGES = 2             # a wide phrase gets a page 2 when the budget allows (it also measures what page 1 misses) ...
+DEEP_MAX, DEEP_UNTIL = 15, 80   # ... at most this many such searches a run, and only while the last 24 hours (this run included) hold fewer than DEEP_UNTIL
+NEW_PRIORITY = 3.0         # a never-searched phrase ranks like one that has waited 3 days
+WEIGHT_MIN, WEIGHT_MAX = 0.5, 2.0   # the order of the queue moves at most so much by key_score
+SMALL_PER_DAY, SMALL_VIDEOS = 5, 50   # a small result set (archanomaly): at most this many videos a day, and this many in all
+ARCH_CHANCE = 1.0          # archanomaly needs "by luck, at the usual rate, so many anomalies in a set this small" to happen in at most this share of cases: 1.0 = no such test
+ARCH_PRIOR_RATE, ARCH_PRIOR_VIDEOS = 0.05, 100   # the usual rate (anomaly channels a video) starts as 0.05 worth 100 videos, then follows the data
+ARCH_BASE_MIN = 0.01       # ... and is never taken lower than this
+AGE_EDGES = (3, 5, 9, 16)  # days: the age classes of the views norm
+MIN_REF = 30               # videos an age class needs before it has a norm
+VIEW_CAP = 10              # one video counts at most 10 times the median of its age class
+K_VIEWS, K_DAYS = 10, 3    # key_score: pseudo-videos at the norm, pseudo-days at the typical rate
+MIN_SCORED = 3             # videos with a norm a phrase needs before its key_score leaves 1.00
+SCORE_MAX = 10.0
+FUNNEL_V5 = (("searches", "INTEGER"), ("window_from", "TEXT"), ("window_to", "TEXT"), ("probe", "INTEGER"),
+             ("exhausted", "INTEGER"), ("let_go", "REAL"), ("on_topic", "INTEGER"),
+             ("views_n", "INTEGER"), ("views_sum", "INTEGER"), ("ratio_n", "INTEGER"), ("ratio_sum", "REAL"),
+             ("new_anomalies", "REAL"), ("crawl_anomalies", "REAL"), ("core", "INTEGER"), ("core_anomalies", "INTEGER"),
+             ("core_fresh", "INTEGER"), ("arch", "INTEGER"), ("arch_luck", "REAL"), ("head_found", "INTEGER"),
+             ("head_new", "INTEGER"), ("deep_new", "INTEGER"))
+PHRASE_HEAD = ["Дата поиска", "Фраза", "Дата добавления", "Поисков всего", "Видео всего", "Видео с просмотрами", "Просмотров в среднем",
+               "Просмотры к норме", "key_score", "Найдено видео", "Чёрный список ключевиков", "Чёрный список ЦА",
+               "Стрим или без данных", "Короче 20 минут", "Подошло", "Каналов", "Аномалий", "Прервано",
+               "Поисков в запуске", "Окно с", "Окно по", "Выдача целиком", "Видео в сутки", "Новых аномалий",
+               "Через обход", "Архианомалия", "Рост числа новых видео"]
+PHRASE_WIDTHS = [17, 25, 14, 11, 11, 13, 14, 12, 10, 15, 25, 19, 21, 17, 10, 10, 10, 10, 12, 16, 16, 12, 11, 11, 10, 14, 15]
+ACTIVE_DAYS = 30           # the typical figures count the phrases visited in the last 30 days
+NARROW_PER_DAY = 10        # the scorecard calls a phrase narrow at this many videos a day or fewer
+API_TIME = "%Y-%m-%dT%H:%M:%SZ"
 PAUSE = 3  # seconds before every API call, searches included (the owner's pace)
 CRAWL_DEPTH = 4  # steps of "featured channels" away from the found channels; 0 turns the crawl off
 UNITS_PER_RUN = 8000  # of the 10,000 daily non-search units: the crawl stops once the run has spent this many
@@ -167,6 +206,8 @@ CREATE TABLE IF NOT EXISTS funnel (
   cut INTEGER NOT NULL,
   PRIMARY KEY (run_at, keyword)
 );
+CREATE TABLE IF NOT EXISTS video_views (run_at TEXT NOT NULL, video_id TEXT NOT NULL, age REAL NOT NULL, views INTEGER NOT NULL,
+  full INTEGER NOT NULL, PRIMARY KEY (run_at, video_id));
 """
 
 
@@ -177,6 +218,10 @@ def prepare(con: sqlite3.Connection) -> None:
     for column, kind in (("source", "TEXT"), ("white", "TEXT"), ("videos", "INTEGER"), ("oldest_at", "TEXT")):
         if column not in have:
             con.execute("ALTER TABLE snapshots ADD COLUMN %s %s" % (column, kind))
+    have = {r[1] for r in con.execute("PRAGMA table_info(funnel)")}
+    for column, kind in FUNNEL_V5:
+        if column not in have:
+            con.execute("ALTER TABLE funnel ADD COLUMN %s %s" % (column, kind))
 
 
 def read_lines(path: Path) -> list[str]:
