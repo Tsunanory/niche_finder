@@ -269,5 +269,56 @@ class SuggestSheetTests(unittest.TestCase):
         ))
 
 
+class RealisticSuggestionsTests(unittest.TestCase):
+    def test_suggests_only_shared_anomaly_tags_in_a_realistic_run(self):
+        suggest_rows = function("suggest_rows")
+        suggestions = function("suggestions")
+        self.assertIsNotNone(suggest_rows, "suggest_rows must exist")
+        self.assertIsNotNone(suggestions, "suggestions must exist")
+        if suggest_rows is None or suggestions is None:
+            return
+        run_at = "2026-10-09T12:00:00+00:00"
+        videos = {
+            **{f"anomaly_video_{i}": {
+                "channel_id": f"anomaly_{i}", "bucket": "qualified", "tags": ["western gothic", "dark americana"],
+                "channel_title": f"Anomaly {i}",
+            } for i in range(3)},
+            **{f"ordinary_video_{i}": {
+                "channel_id": f"ordinary_{i}", "bucket": "qualified", "tags": ["relaxing music", "country music"],
+                "channel_title": f"Ordinary {i}",
+            } for i in range(20)},
+        }
+        qualified = [video for video in videos.values() if video["bucket"] == "qualified"]
+        without_tags = [video for video in qualified if not video.get("tags")]
+        self.assertEqual((len(qualified), len(without_tags)), (23, 0))
+        con = database()
+        self.addCleanup(con.close)
+        con.executemany("INSERT INTO suggest_hits VALUES (?, ?, ?, ?)",
+                        suggest_rows(videos, {f"anomaly_{i}" for i in range(3)}, run_at))
+
+        with patch("finder.label", side_effect=lambda value: value.replace("T", " ")):
+            got = suggestions(con, datetime.fromisoformat(run_at), [], lambda term: False)
+
+        self.assertEqual([row["term"] for row in got], ["dark americana", "western gothic"])
+        self.assertEqual([(row["anomaly_channels"], row["channels"], row["share"]) for row in got],
+                         [(3, 3, 1.0), (3, 3, 1.0)])
+
+    def test_qualified_videos_with_missing_or_empty_tags_add_no_rows(self):
+        suggest_rows = function("suggest_rows")
+        self.assertIsNotNone(suggest_rows, "suggest_rows must exist")
+        if suggest_rows is None:
+            return
+        videos = {
+            "missing": {"channel_id": "a1", "bucket": "qualified"},
+            "empty": {"channel_id": "a2", "bucket": "qualified", "tags": []},
+        }
+        no_tag_count = sum(not video.get("tags") for video in videos.values())
+
+        got = suggest_rows(videos, {"a1", "a2"}, "2026-10-09T12:00:00+00:00")
+
+        self.assertEqual((len(videos), no_tag_count), (2, 2))
+        self.assertEqual(got, [])
+
+
 if __name__ == "__main__":
     unittest.main()
