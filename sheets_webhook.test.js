@@ -207,4 +207,27 @@ test('date columns have no inherited dropdowns and TA choices stay on item colum
   for (const col of [1, 3, 9]) assert.equal(lists.validations[`2,${col}`] ?? null, null);
 });
 
+test('a missing lists tab starts in the dated layout and receives lines', () => {
+  const ss = makeSpreadsheet([]);
+  const answer = JSON.parse(post(ss, {lists: [
+    {key: 'keywords', lines: ['ambient', '# keyword comment']},
+    {key: 'blacklist', lines: ['spam']},
+    {key: 'ta', lines: ['India'], choices: ['India']},
+    {key: 'white', lines: ['US'], choices: ['US']},
+    {key: 'channels', lines: ['UC123']}
+  ]}));
+  const lists = ss.getSheetByName('Списки');
+
+  assert.equal(ss.getSheets().length, 1);
+  assert.deepEqual(lists.rows[0], ['Ключи', 'Дата добавления', 'Чёрный список ключей', 'Дата добавления', 'Чёрный список ЦА', 'Дата добавления', 'Белый список ЦА', 'Дата добавления', 'Чёрный список каналов', 'Дата добавления', 'Как пользоваться']);
+  assert.deepEqual([lists.rows[1][0], lists.rows[1][2], lists.rows[1][4], lists.rows[1][6], lists.rows[1][8]], ['ambient', 'spam', 'India', 'US', 'UC123']);
+  assert.deepEqual([lists.rows[1][1], lists.rows[1][3], lists.rows[1][5], lists.rows[1][7], lists.rows[1][9]], Array(5).fill('2026-10-09'));
+  assert.equal(lists.rows[2][0], '# keyword comment');
+  assert.equal(lists.rows[2][1], '');
+  assert.equal(lists.rows[0][10], 'Как пользоваться');
+  assert.ok(lists.rows.some(row => String(row[10] || '').includes('Дата добавления — день')));
+  assert.equal(lists.widths[11], 630);
+  assert.deepEqual(answer.keywords, ['ambient', '# keyword comment']);
+});
+
 console.log(`ok ${count}`);

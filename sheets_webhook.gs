@@ -17,10 +17,10 @@ const LISTS_KEYS = ['keywords', 'blacklist', 'ta', 'white', 'channels'];  // ite
 const LISTS_HEAD = ['Ключи', 'Дата добавления', 'Чёрный список ключей', 'Дата добавления', 'Чёрный список ЦА',
   'Дата добавления', 'Белый список ЦА', 'Дата добавления', 'Чёрный список каналов', 'Дата добавления', 'Как пользоваться'];
 const LISTS_OLD_HEAD = ['Ключи', 'Чёрный список ключей', 'Чёрный список ЦА', 'Белый список ЦА', 'Чёрный список каналов'];
-// The old layout has its hints in F; this list is used only for a tab created before the layout migration.
-const LISTS_OLD_HINT = [  // column F
+const LISTS_HINT = [  // column K
   'Как пользоваться',
   'Одна запись в ячейке, пустые ячейки пропускаются. Строка, начинающаяся с #, — комментарий.',
+  'Дата добавления — день, когда скрипт впервые увидел запись (первый запуск после того, как её вписали). Скрипт ставит её сам, править не нужно.',
   'Ключи и чёрный список ключей — обычные слова и фразы.',
   'Чёрный и белый списки ЦА — названия тегов, их можно выбрать из списка в ячейке (Индия, США...). Что скрыто за тегом: страны, языки, слова — описано в файлах tags_ta.txt и tags_white.txt на компьютере, таблицу этим засорять не нужно.',
   'Тег, которого нет в списке, подсвечивается и не действует, пока его не разобрали в файле тегов: попросите Claude.',
@@ -30,9 +30,6 @@ const LISTS_OLD_HINT = [  // column F
   'Чёрный список каналов — ссылка на канал (https://www.youtube.com/@имя или …/channel/UC…), @имя или ID канала. Такой канал никогда не попадает в аномалии и не обходится.',
   '«*» рядом со Score: у канала подписчиков больше, чем просмотров у его лучшего видео — подписчики, скорее всего, старые, а не от новых видео.',
 ];
-const LISTS_HINT = [...LISTS_OLD_HINT.slice(0, 2),
-  'Дата добавления — день, когда скрипт впервые увидел запись (первый запуск после того, как её вписали). Скрипт ставит её сам, править не нужно.',
-  ...LISTS_OLD_HINT.slice(2)];  // column K
 
 // Two kinds of body, both with the token.
 // {lists: [{key, lines, choices?}]}: answers {keywords: [...], blacklist: [...], ta: [...], white: [...],
@@ -107,23 +104,20 @@ function readLists(ss, lists) {
   const given = {};
   lists.forEach(l => { given[l.key] = l; });
   const sh = tabFor(ss, 'lists', LISTS_TAB, fresh => {  // a missing tab is made and filled from the lines sent
-    fresh.getRange(1, 1, 1, LISTS_OLD_HEAD.length).setValues([LISTS_OLD_HEAD]).setFontWeight('bold');
-    fresh.getRange(1, 6, LISTS_OLD_HINT.length, 1).setValues(LISTS_OLD_HINT.map(t => [t])).setFontColor('#666666');
-    fresh.getRange(1, 6).setFontWeight('bold');
-    [30, 30, 30, 30, 30, 90].forEach((w, c) => fresh.setColumnWidth(c + 1, w * 7));
+    fresh.getRange(1, 1, 1, LISTS_HEAD.length).setValues([LISTS_HEAD]).setFontWeight('bold');
+    fresh.getRange(1, 11, LISTS_HINT.length, 1).setValues(LISTS_HINT.map(t => [t])).setFontColor('#666666');
+    fresh.getRange(1, 11).setFontWeight('bold');
+    [30, 14, 30, 14, 30, 14, 30, 14, 30, 14, 90].forEach((w, c) => fresh.setColumnWidth(c + 1, w * 7));
     fresh.setFrozenRows(1);
-    LISTS_KEYS.forEach((key, c) => {
+    LISTS_KEYS.forEach((key, i) => {
       const lines = (given[key] || {}).lines || [];
-      if (lines.length) fresh.getRange(2, c + 1, lines.length, 1).setValues(lines.map(v => [v]));
+      if (lines.length) fresh.getRange(2, 2 * i + 1, lines.length, 1).setValues(lines.map(v => [v]));
     });
   });
-  let layout = listsLayout(sh);
+  const layout = listsLayout(sh);
   if (!layout) return 'layout';
-  if (layout === 'old') {
-    migrateLists(ss, sh);
-    layout = 'new';
-  }
-  const itemColumns = layout === 'new' ? LISTS_KEYS.map((_, i) => 2 * i + 1) : LISTS_KEYS.map((_, i) => i + 1);
+  if (layout === 'old') migrateLists(ss, sh);
+  const itemColumns = LISTS_KEYS.map((_, i) => 2 * i + 1);
   const today = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), 'yyyy-MM-dd');
   const rowCount = Math.max(0, sh.getLastRow() - 1);
   const out = {};
@@ -157,7 +151,7 @@ function readLists(ss, lists) {
 function listsLayout(sh) {
   const h = sh.getRange(1, 1, 1, 6).getValues()[0];
   if (h[1] === 'Дата добавления' && h[2] === 'Чёрный список ключей') return 'new';
-  if (LISTS_OLD_HEAD.every((title, i) => h[i] === title) && h[5] === LISTS_OLD_HINT[0]) return 'old';
+  if (LISTS_OLD_HEAD.every((title, i) => h[i] === title) && h[5] === 'Как пользоваться') return 'old';
   return null;
 }
 
