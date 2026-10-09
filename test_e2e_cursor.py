@@ -1,4 +1,3 @@
-import math
 import random
 import sqlite3
 import statistics
@@ -35,7 +34,7 @@ class FakeYouTube:
         self.by_phrase_day = defaultdict(list)
         self.by_channel, self.by_channel_dates, self.channel_meta = defaultdict(list), defaultdict(list), {}
         self.anomaly_channels, self.anomaly_video_ids = {}, set()
-        self.real_ids, self.padding_videos, self.query_ids = set(), {}, {}
+        self.padding_videos, self.query_ids = {}, {}
         self.tokens, self.token_number = {}, 0
         self.served_ids, self.search_attempts, self.search_requests = set(), Counter(), []
         self.budget, self.padding = budget, padding
@@ -341,6 +340,7 @@ class CursorEndToEndTest(unittest.TestCase):
                 world.search_attempts[(T0 + timedelta(days=day)).date()] for day in range(15, 30)
             )
             print("mean searches from day 16: %.1f" % late_mean)
+            self.assertGreater(late_mean, 0)
             self.assertLess(late_mean, 90)
 
     def test_search_windows_do_not_overlap_across_runs_or_requests(self):
@@ -372,6 +372,13 @@ class CursorEndToEndTest(unittest.TestCase):
                 {(r["phrase"], r["run_at"], r["start"], r["end"]) for r in saved},
                 {(r["phrase"], r["run_at"], r["start"], r["end"]) for r in request_windows.values()},
             )
+            self.assertEqual({window["phrase"] for window in saved}, set(rates))
+            self.assertEqual({window["phrase"] for window in request_windows.values()}, set(rates))
+            for phrase in rates:
+                self.assertTrue(any(window["phrase"] == phrase and not window["probe"] for window in saved),
+                                phrase)
+                self.assertTrue(any(window["phrase"] == phrase and not window["probe"]
+                                    for window in request_windows.values()), phrase)
             self._assert_no_overlaps(saved)
             self._assert_no_overlaps(list(request_windows.values()))
 
@@ -393,13 +400,8 @@ class CursorEndToEndTest(unittest.TestCase):
                     )
                     retry = (previous["cut"] and previous["start"] == current["start"]
                              and previous["end"] == current["end"])
-                    span = (current["end"] - current["start"]).total_seconds() / 86400
-                    wide_latest = (
-                        current["head"] >= 45 and span <= 1.000001
-                        and current["end"] == current["run_at"] - timedelta(hours=48)
-                    )
                     self.assertTrue(
-                        probe_restart or retry or wide_latest,
+                        probe_restart or retry,
                         "%s reread overlapping windows %s..%s and %s..%s" % (
                             phrase, previous["start"], previous["end"], current["start"], current["end"]),
                     )
@@ -408,10 +410,10 @@ class CursorEndToEndTest(unittest.TestCase):
         rates = {"quiet": 0.5, "mid": 13}
         with simulated_runs(rates, 30) as (world, _, _):
             start, end = T0 + timedelta(days=2), T0 + timedelta(days=20, seconds=1)
-            expected = {row[0] for phrase in rates for row in world.by_phrase[phrase]
-                        if start <= row[2] < end}
-            self.assertTrue(expected)
-            self.assertGreaterEqual(len(expected & world.served_ids) / len(expected), 0.95)
+            for phrase in rates:
+                expected = {row[0] for row in world.by_phrase[phrase] if start <= row[2] < end}
+                self.assertTrue(expected, phrase)
+                self.assertGreaterEqual(len(expected & world.served_ids) / len(expected), 0.95, phrase)
 
     def test_quiet_phrase_visits_space_out_after_probe(self):
         with simulated_runs({"quiet": 0.5}, 45) as (_, folder, _):
@@ -427,8 +429,8 @@ class CursorEndToEndTest(unittest.TestCase):
 
     def test_quiet_and_mid_anomalies_are_snapshotted_within_ten_days(self):
         rates = {"quiet": 0.5, "mid": 13}
-        anomalies = {"quiet": [-8, -5], "mid": [-8, -5]}
-        with simulated_runs(rates, 3, anomalies=anomalies, world_seed=5) as (world, folder, _):
+        anomalies = {"quiet": [2, 10], "mid": [2, 10]}
+        with simulated_runs(rates, 30, anomalies=anomalies) as (world, folder, _):
             first_seen = dict(db_rows(
                 folder, "SELECT channel_id, MIN(run_at) FROM snapshots GROUP BY channel_id",
             ))
@@ -436,6 +438,7 @@ class CursorEndToEndTest(unittest.TestCase):
             for video_id in world.anomaly_video_ids:
                 row = world.record_by_id[video_id]
                 expected[row[4]] = min(row[2], expected.get(row[4], row[2]))
+            self.assertEqual(len(expected), 4)
             self.assertEqual(set(expected), set(first_seen))
             for channel_id, published in expected.items():
                 observed = datetime.fromisoformat(first_seen[channel_id])
@@ -455,7 +458,7 @@ class CursorEndToEndTest(unittest.TestCase):
         rates.update({"quiet": 0.5, "target": 13})
         # This cohort is already indexable at T0; the live day-2-to-20 cohort is checked separately through day 30.
         # The extra time there covers the 48-hour index lag and quiet phrase cadence.
-        with simulated_runs(rates, 21, budget=30, planner_seed=93) as (world, folder, _):
+        with simulated_runs(rates, 20, budget=30, planner_seed=93) as (world, folder, _):
             first_day = [call for call in world.search_requests if call["at"] == T0]
             self.assertEqual(len(first_day), 31)
             self.assertEqual(sum(call["accepted"] for call in first_day), 30)
@@ -473,11 +476,12 @@ class CursorEndToEndTest(unittest.TestCase):
             self.assertEqual(db_rows(folder, "SELECT complete FROM runs WHERE run_at = ?", (finder.stamp(T0),)),
                              [(0,)])
 
+            # T0 is day 1; 20 daily runs end at T0+19, after the full prehistory is indexable.
             start, end = T0 - timedelta(days=20), T0 - timedelta(days=2)
-            expected = {row[0] for phrase in rates for row in world.by_phrase[phrase]
-                        if start <= row[2] < end}
-            self.assertTrue(expected)
-            self.assertGreaterEqual(len(expected & world.served_ids) / len(expected), 0.95)
+            for phrase in rates:
+                expected = {row[0] for row in world.by_phrase[phrase] if start <= row[2] < end}
+                self.assertTrue(expected, phrase)
+                self.assertGreaterEqual(len(expected & world.served_ids) / len(expected), 0.95, phrase)
 
     def test_padding_is_bounded_and_quiet_topic_estimates_remain_known(self):
         rates = {f"quiet{i}": 0.5 for i in range(5)}
