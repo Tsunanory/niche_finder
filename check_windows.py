@@ -154,13 +154,19 @@ def main(argv=None, now=None):
     total = sum(len(item[0]) for item in complete)
     missed = sum(item[1] for item in complete)
     extra = sum(item[2] for item in complete)
-    if len(complete) != len(comparisons):
-        print("Итог не делаю: есть неполные запросы или сравнения.")
-    elif total < 100:
-        print("Мало данных: по суткам набрано %d видео, нужно хотя бы 100." % total)
+    has_incomplete = len(complete) != len(args.phrase)
+    if complete:
+        label = " по завершённым сравнениям" if has_incomplete else ""
+        summary = "Сводка%s: окно потеряло %d из %d видео" % (label, missed, total)
+        summary += " (%.1f%%)" % (100 * missed / total) if total else " (доля не считается при нуле видео)"
+        print("%s; лишних нашло %d." % (summary, extra))
     else:
-        print("Сводка: окно потеряло %d из %d видео (%.1f%%); лишних нашло %d." % (
-            missed, total, 100 * missed / total, extra))
+        print("Нет завершённых сравнений; потери надёжно не оцениваю.")
+    if total < 100:
+        print("Мало данных: по завершённым суткам набрано %d видео, нужно хотя бы 100." % total)
+    elif has_incomplete:
+        print("Вердикт не делаю: часть запрошенных сравнений неполна.")
+    else:
         loss_percent = 100 * missed / total
         if loss_percent <= 10:
             print("Вердикт: потери в пределах 10%; нормально.")

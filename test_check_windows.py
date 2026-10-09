@@ -15,8 +15,9 @@ import finder
 NOW = datetime(2026, 10, 9, 12, tzinfo=timezone.utc)
 
 
-def videos_by_day(days, per_day):
-    start = datetime(2026, 10, 3, 12, tzinfo=timezone.utc)
+def videos_by_day(days, per_day, start=None):
+    if start is None:
+        start = datetime(2026, 10, 3, 12, tzinfo=timezone.utc)
     return [
         {"id": "v%d" % (day * per_day + n), "published_at": start + timedelta(days=day)}
         for day in range(days)
@@ -168,3 +169,13 @@ class CheckWindowsTest(TestCase):
 
         self.assertEqual(len(calls), 2)
         self.assertNotIn(secret, out + err)
+
+    def test_under_one_hundred_reports_loss_but_withholds_verdict(self):
+        api, _ = fake_search(videos_by_day(2, 25, datetime(2026, 10, 5, 12, tzinfo=timezone.utc)),
+                             drop_multiday=5)
+        _, out, _ = run_check(
+            ["--phrase", "hurdy gurdy", "--days", "2", "--end-days-ago", "2", "--yes"], api)
+
+        self.assertIn("окно потеряло 5 из 50 видео (10.0%)", out)
+        self.assertIn("Мало данных", out)
+        self.assertNotIn("Вердикт:", out)
