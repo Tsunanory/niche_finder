@@ -22,7 +22,7 @@ def videos_by_day(days, per_day):
     ]
 
 
-def fake_search(videos, drop_multiday=0):
+def fake_search(videos, drop_multiday=0, always_next=False, reported_total=None):
     calls = []
 
     def api(endpoint, **params):
@@ -36,10 +36,14 @@ def fake_search(videos, drop_multiday=0):
             matches = matches[drop_multiday:]
         offset = int(params.get("pageToken", "0"))
         page = matches[offset:offset + 50]
+        next_token = str(offset + 50) if offset + 50 < len(matches) else None
+        if always_next:
+            next_token = str(offset + 50)
         return {
             "items": [{"id": {"kind": "youtube#video", "videoId": v["id"]}} for v in page],
-            "pageInfo": {"totalResults": len(matches) if offset == 0 else 999},
-            "nextPageToken": str(offset + 50) if offset + 50 < len(matches) else None,
+            "pageInfo": {"totalResults": (reported_total if reported_total is not None else len(matches))
+                         if offset == 0 else 999},
+            "nextPageToken": next_token,
         }
 
     return api, calls
@@ -108,3 +112,12 @@ class CheckWindowsTest(TestCase):
 
         self.assertIn("потеряло 25 из 100 видео (25.0%)", out)
         self.assertIn("MAX_WINDOW_DAYS = 1", out)
+
+    def test_padded_queries_that_do_not_end_cannot_give_a_verdict(self):
+        api, _ = fake_search(videos_by_day(4, 25), always_next=True, reported_total=25)
+        _, out, _ = run_check(
+            ["--phrase", "hurdy gurdy", "--days", "4", "--end-days-ago", "2", "--yes"], api)
+
+        self.assertIn("не закончился сам", out)
+        self.assertIn("сравнение неполное", out.casefold())
+        self.assertNotIn("Вердикт:", out)

@@ -71,12 +71,18 @@ def query_note(name, result):
 
 def report(phrase, start, end, window, daily):
     daily_ids = set().union(*(query["ids"] for query in daily)) if daily else set()
-    missed, extra = len(daily_ids - window["ids"]), len(window["ids"] - daily_ids)
+    complete = window["ended"] and len(daily) == (end - start).days and all(query["ended"] for query in daily)
     detail = [query_note("окно", window)]
     detail.extend(query_note("сутки %d" % (index + 1), query) for index, query in enumerate(daily))
-    print("%s: %s .. %s; по суткам %d видео, целым окном %d; окно потеряло %d, нашло лишних %d; %s" % (
-        phrase, start.date(), end.date(), len(daily_ids), len(window["ids"]), missed, extra, "; ".join(detail)))
-    return daily_ids, missed, extra, [window, *daily]
+    if complete:
+        missed, extra = len(daily_ids - window["ids"]), len(window["ids"] - daily_ids)
+        comparison = "окно потеряло %d, нашло лишних %d" % (missed, extra)
+    else:
+        missed = extra = None
+        comparison = "сравнение неполное; потерю и лишние надёжно не оцениваю"
+    print("%s: %s .. %s; по суткам %d видео, целым окном %d; %s; %s" % (
+        phrase, start.date(), end.date(), len(daily_ids), len(window["ids"]), comparison, "; ".join(detail)))
+    return daily_ids, missed, extra, [window, *daily], complete
 
 
 def main(argv=None, now=None):
@@ -110,10 +116,13 @@ def main(argv=None, now=None):
                             start + timedelta(days=day + 1), state) for day in range(args.days)]
         comparisons.append(report(phrase, start, end, window, daily))
 
-    total = sum(len(item[0]) for item in comparisons)
-    missed = sum(item[1] for item in comparisons)
-    extra = sum(item[2] for item in comparisons)
-    if total < 100:
+    complete = [item for item in comparisons if item[4]]
+    total = sum(len(item[0]) for item in complete)
+    missed = sum(item[1] for item in complete)
+    extra = sum(item[2] for item in complete)
+    if len(complete) != len(comparisons):
+        print("Итог не делаю: есть неполные запросы или сравнения.")
+    elif total < 100:
         print("Мало данных: по суткам набрано %d видео, нужно хотя бы 100." % total)
     else:
         print("Сводка: окно потеряло %d из %d видео (%.1f%%); лишних нашло %d." % (
