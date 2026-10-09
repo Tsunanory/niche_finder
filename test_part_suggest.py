@@ -180,5 +180,26 @@ class SuggestionsTests(unittest.TestCase):
 
         self.assertEqual(got[0]["added"], "2026-09-09")
 
+    def test_example_uses_latest_snapshot_for_a_recent_anomaly_channel(self):
+        suggestions = function("suggestions")
+        self.assertIsNotNone(suggestions, "suggestions must exist")
+        if suggestions is None:
+            return
+        con = database()
+        self.addCleanup(con.close)
+        hit(con, "2026-10-08T12:00:00+00:00", "western gothic", "a1", 1)
+        hit(con, "2026-10-09T12:00:00+00:00", "western gothic", "a2", 1)
+        con.executemany("INSERT INTO snapshots VALUES (?, ?, ?)", [
+            ("2026-10-04T12:00:00+00:00", "a1", "https://example.test/a1-old"),
+            ("2026-10-05T12:00:00+00:00", "a1", "https://example.test/a1-new"),
+            ("2026-10-05T12:00:00+00:00", "a2", "https://example.test/a2-new"),
+            ("2026-10-10T12:00:00+00:00", "a2", "https://example.test/future"),
+            ("2026-10-08T12:00:00+00:00", "other", "https://example.test/other"),
+        ])
+
+        got = suggestions(con, datetime.fromisoformat("2026-10-09T12:00:00+00:00"), [], lambda term: False)
+
+        self.assertEqual(got[0]["example_url"], "https://example.test/a1-new")
+
 if __name__ == "__main__":
     unittest.main()

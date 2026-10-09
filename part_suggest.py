@@ -91,4 +91,11 @@ def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
             (row["term"], keep_start, end),
         ).fetchone()[0]
         row["added"] = label(first_run)[:10] if first_run else ""
+        snapshot = con.execute(
+            "SELECT url FROM snapshots WHERE run_at <= ? AND channel_id IN ("
+            "SELECT channel_id FROM suggest_hits WHERE term = ? AND anomaly = 1 AND run_at >= ? AND run_at <= ?) "
+            "ORDER BY run_at DESC, channel_id LIMIT 1",
+            (end, row["term"], start, end),
+        ).fetchone()
+        row["example_url"] = snapshot[0] if snapshot else ""
     return out
