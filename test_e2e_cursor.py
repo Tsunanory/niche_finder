@@ -140,7 +140,7 @@ class FakeYouTube:
             ids = params.get("id", "").split(",")
             items = []
             for channel_id in ids:
-                if channel_id in self.channel_meta:
+                if channel_id in self.channel_meta and self.channel_meta[channel_id][1] <= self.now:
                     subs, created, title = self.channel_meta[channel_id]
                     count = bisect_right(self.by_channel_dates[channel_id], self.now)
                     items.append(channel_item(channel_id, subs, "UU" + channel_id, video_count=count,
@@ -269,9 +269,8 @@ class FakeYouTubeTest(unittest.TestCase):
         future_channel = future.record_by_id[future_id][4]
         with mock.patch.object(finder, "api", future):
             self.assertEqual(finder.classify_videos([future_id], []), {})
-            channel_before = future("channels", id=future_channel)["items"][0]
+            self.assertEqual(future("channels", id=future_channel)["items"], [])
             playlist_before = finder.long_uploads("UU" + future_channel)
-        self.assertEqual(channel_before["statistics"]["videoCount"], "0")
         self.assertIsNone(playlist_before)
         future.now = future.record_by_id[future_id][2]
         with mock.patch.object(finder, "api", future):
@@ -280,3 +279,7 @@ class FakeYouTubeTest(unittest.TestCase):
             playlist_after = finder.long_uploads("UU" + future_channel)
         self.assertEqual(channel_after["statistics"]["videoCount"], "1")
         self.assertEqual(playlist_after, [(future_id, api_time(future.record_by_id[future_id][2]))])
+        future.now += timedelta(days=1)
+        with mock.patch.object(finder, "api", future):
+            views_after_a_day = int(future("videos", id=future_id)["items"][0]["statistics"]["viewCount"])
+        self.assertGreater(views_after_a_day, 100)
