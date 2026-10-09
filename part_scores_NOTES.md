@@ -18,17 +18,18 @@
 
 ## Spec example numbers
 
-- Section 5 inputs reproduce the examples: `hurdy gurdy` computes to `3.136842105263` → **3.14**; the noisy phrase computes to `0.503869325838` → **0.50**; two scored videos produce **1.00**.
-- Section 11.8 separately lists **0.52** for the noisy phrase. That value does not follow from the section 5 inputs and formula; no alternate inputs are supplied.
+- All section 5 examples reproduce: `hurdy gurdy` computes to `3.136842105263` → **3.14**; the noisy phrase computes to `0.503869325838` → **0.50**; two scored videos produce **1.00**.
+- Section 11.8 additionally mentions **0.52** without input data, so that separate example cannot be checked.
 
 ## Self-review checklist
 
 - ✅ `chance` stays finite and in `[0, 1]` for every `n ≤ 50`, every `k`, and `p` values 0.01, 0.08, 0.5, 0.9, 0.97, 0.99, and 1.0. A regression test also verifies the default flag at `p = 0.97`.
-- ✅ `key_score` rises with more views and falls with more videos per day. The `max(rate, typical/4)` floor caps the rate penalty at a factor of 2.
+- ✅ `key_score` rises with more views and falls with more videos per day. The `typical/4` floor caps the low-rate bonus at ×2. The high-rate penalty can exceed ×2 and is bounded below by the score's 0.1 minimum clamp.
 - ✅ `funnel_rows`: empty `found_by` returns no rows; missing IDs are counted as `live_or_bad` and cannot create a sampled size; `published_at=None` keeps raw view counts but no ratio or `video_views` row.
 - ✅ `holds_words` uses substring matching. False positives include phrase `rap` matching text `grape`, and phrase `art` matching text `party`. This behavior is retained for statistics only.
+- Runtime limit: tests ran locally on Python 3.14.7. `python3.12` is absent from `PATH`; Python 3.12 runtime behavior was not verified here.
 
 ## Open questions
 
-- The section 5 noisy example computes to 0.50, while section 11.8 says 0.52. The tests follow the formula and inputs in section 5.
+- Section 11.8 mentions 0.52 without inputs; the section 5 examples are reproduced from their stated inputs.
 - A fresh anomaly found by a probe that is later omitted after a stopped channel check still participates in the `1/k` share denominator. Stored rows can therefore sum to less than one for that channel. This follows the literal share rule; no change was made.
