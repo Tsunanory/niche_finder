@@ -204,6 +204,24 @@ class PlanVisitsTests(unittest.TestCase):
         visits = M.plan_visits(["short", "weighted"], memory, {"short": 0.5, "weighted": 2}, NOW)
         self.assertEqual([visit[0] for visit in visits], ["weighted", "short"])
 
+    def test_wide_phrase_priority_uses_its_actual_wait(self):
+        memory = {
+            "wide": {"cursor": END - timedelta(days=10), "length": 1, "wide": True, "cap": 3},
+            "narrow": {"cursor": END - timedelta(days=2), "length": 1, "wide": False, "cap": 1},
+        }
+        visits = M.plan_visits(["wide", "narrow"], memory, {}, NOW)
+        self.assertEqual([visit[0] for visit in visits], ["wide", "narrow"])
+        self.assertEqual(visits[0][1], END - timedelta(days=1.25))
+
+    def test_thirty_day_window_clamp_preserves_relative_queue_wait(self):
+        memory = {
+            "older": {"cursor": END - timedelta(days=60), "length": 1, "wide": False, "cap": 1},
+            "less_old": {"cursor": END - timedelta(days=40), "length": 1, "wide": False, "cap": 1},
+        }
+        visits = M.plan_visits(["older", "less_old"], memory, {}, NOW, random.Random(1))
+        self.assertEqual([visit[0] for visit in visits], ["older", "less_old"])
+        self.assertEqual([visit[1] for visit in visits], [END - timedelta(days=30)] * 2)
+
     def test_equal_ranks_follow_the_seeded_shuffle(self):
         keywords = ["alpha", "beta", "gamma", "delta", "epsilon"]
         visits = M.plan_visits(keywords, {}, {}, NOW, random.Random(41))

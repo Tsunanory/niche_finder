@@ -80,6 +80,7 @@ def plan_visits(keywords, memory, weights, now, rng=random):
         if seen is None:
             plan.append((NEW_PRIORITY, keyword, end - timedelta(days=FIRST_WINDOW_DAYS), end, True))
             continue
+        waited = (end - seen["cursor"]).total_seconds() / 86400
         cursor = max(seen["cursor"], end - timedelta(days=MAX_LAG_DAYS))            # older than this is let go
         if seen["wide"]:
             cursor = max(cursor, end - timedelta(days=SPLIT_DAYS))                  # a sampled phrase: only its newest day is worth a page
@@ -87,7 +88,7 @@ def plan_visits(keywords, memory, weights, now, rng=random):
         if gap < seen["length"] - DUE_SLACK_HOURS / 24 - 1e-9:
             continue                                                # not due yet
         stop = min(end, cursor + timedelta(days=seen["cap"]))
-        plan.append((gap * weights.get(keyword, 1.0), keyword, cursor, stop, False))
+        plan.append((waited * weights.get(keyword, 1.0), keyword, cursor, stop, False))
     rng.shuffle(plan)                                              # equal ranks in random order: the sort is stable
     plan.sort(key=lambda item: item[0], reverse=True)
     return [(k, a, b, probe) for _, k, a, b, probe in plan]
