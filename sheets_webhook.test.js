@@ -101,6 +101,15 @@ function post(ss, body) {
 let count = 0;
 function test(name, fn) { fn(); count++; }
 
+test('the lists response preserves item-only JSON including comments', () => {
+  const head = ['Ключи', 'Дата добавления', 'Чёрный список ключей', 'Дата добавления', 'Чёрный список ЦА', 'Дата добавления', 'Белый список ЦА', 'Дата добавления', 'Чёрный список каналов', 'Дата добавления', 'Как пользоваться'];
+  const lists = makeSheet('Списки', 1, [head, ['# phrase comment', '2024-01-02', '# blacklist comment', '2024-01-03', 'TA', '2024-01-04', '# white comment', '2024-01-05', 'UC123', '2024-01-06', '']]);
+  const answer = post(makeSpreadsheet([lists]), {lists: []});
+
+  assert.equal(answer, '{"keywords":["# phrase comment"],"blacklist":["# blacklist comment"],"ta":["TA"],"white":["# white comment"],"channels":["UC123"]}');
+  assert.deepEqual([lists.rows[1][1], lists.rows[1][3], lists.rows[1][5], lists.rows[1][7], lists.rows[1][9]], ['2024-01-02', '2024-01-03', '2024-01-04', '2024-01-05', '2024-01-06']);
+});
+
 test('new and unknown list layouts are detected at the web-app boundary', () => {
   const head = ['Ключи', 'Дата добавления', 'Чёрный список ключей', 'Дата добавления', 'Чёрный список ЦА', 'Дата добавления', 'Белый список ЦА', 'Дата добавления', 'Чёрный список каналов', 'Дата добавления', 'Как пользоваться'];
   const fresh = makeSheet('Списки', 1, [head, ['ambient', '', '# keep comment', '', 'TA', '', 'white', '', 'UC123', '', 'hint']]);
@@ -130,6 +139,7 @@ test('old list layout is backed up before its columns are interleaved', () => {
   const backup = ss.getSheetByName('Списки (до дат, 2026-10-09)');
   assert.ok(backup);
   assert.notStrictEqual(backup, lists);
+  assert.deepEqual(backup.rows, rows);
   assert.deepEqual(backup.rows[0], oldHead);
   assert.equal(backup.rows[1][0], '# group');
   assert.deepEqual(lists.rows[0], ['Ключи', 'Дата добавления', 'Чёрный список ключей', 'Дата добавления', 'Чёрный список ЦА', 'Дата добавления', 'Белый список ЦА', 'Дата добавления', 'Чёрный список каналов', 'Дата добавления', 'Как пользоваться']);
@@ -144,6 +154,10 @@ test('old list layout is backed up before its columns are interleaved', () => {
   assert.deepEqual([1, 3, 5, 7, 9].map(c => lists.widths[c]), Array(5).fill(210));
   assert.deepEqual([2, 4, 6, 8, 10].map(c => lists.widths[c]), Array(5).fill(98));
   assert.equal(lists.widths[11], 630);
+  const migrated = lists.rows.map(row => row.slice());
+  post(ss, {lists: []});
+  assert.equal(ss.getSheets().filter(sheet => sheet.getName().startsWith('Списки (до дат,')).length, 1);
+  assert.deepEqual(lists.rows, migrated);
 });
 
 test('list dates are added once as local text without rewriting item cells', () => {
@@ -168,9 +182,12 @@ test('list dates are added once as local text without rewriting item cells', () 
   assert.equal(lists.rows[4][1], '');
   assert.equal(lists.rows[5][1], '2026-10-09');
   assert.equal(lists.rows[6][1], 0);
+  assert.equal(lists.rows[1][3], '');
+  assert.equal(lists.rows[2][5], '');
+  assert.equal(lists.rows[1][7], '');
   for (const [row, dateCol] of [[3, 3], [2, 5], [3, 7], [2, 9]]) assert.equal(lists.rows[row - 1][dateCol], '2026-10-09');
   assert.equal(lists.rows[5][0], '=FORMULA()');
-  assert.ok(lists.formats[2] === '@');
+  assert.deepEqual([2, 4, 6, 8, 10].map(c => lists.formats[c]), Array(5).fill('@'));
   assert.deepEqual(answer, {
     keywords: ['# phrase comment', 'phrase', 'kept', '=FORMULA()', 'zero date'],
     blacklist: ['# blacklist comment', 'blocked'], ta: ['tag', '# ta comment'],
@@ -180,6 +197,8 @@ test('list dates are added once as local text without rewriting item cells', () 
   assert.deepEqual(pairReads.map(r => r.col), [1, 3, 5, 7, 9]);
   const itemWrites = lists.writes.filter(w => w.row >= 2 && [1, 3, 5, 7, 9].includes(w.col));
   assert.deepEqual(itemWrites, []);
+  const dateWrites = lists.writes.filter(w => w.row === 2 && [2, 4, 6, 8, 10].includes(w.col));
+  assert.deepEqual(dateWrites, [2, 4, 6, 8, 10].map(col => ({row: 2, col, rows: 6, cols: 1})));
   const snapshot = lists.rows.map(row => row.slice());
   lists.reads = [];
   lists.writes = [];
@@ -226,7 +245,11 @@ test('a missing lists tab starts in the dated layout and receives lines', () => 
   assert.equal(lists.rows[2][1], '');
   assert.equal(lists.rows[0][10], 'Как пользоваться');
   assert.ok(lists.rows.some(row => String(row[10] || '').includes('Дата добавления — день')));
+  assert.deepEqual([1, 3, 5, 7, 9].map(c => lists.widths[c]), Array(5).fill(210));
+  assert.deepEqual([2, 4, 6, 8, 10].map(c => lists.widths[c]), Array(5).fill(98));
   assert.equal(lists.widths[11], 630);
+  assert.equal(lists.frozenRows, 1);
+  assert.deepEqual([2, 4, 6, 8, 10].map(c => lists.formats[c]), Array(5).fill('@'));
   assert.deepEqual(answer.keywords, ['ambient', '# keyword comment']);
 });
 
