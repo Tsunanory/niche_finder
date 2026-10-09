@@ -187,5 +187,216 @@ class GrowthTests(unittest.TestCase):
         self.assertEqual(M.growth(few_videos, to), "")
 
 
+FUNNEL_NOW = datetime(2026, 10, 9, tzinfo=timezone.utc)
+
+
+def funnel_inputs(videos, found_by, *, days=3, exhausted=None, cut=None, probes=None, heads=None,
+                  big_ids=None, anomaly_ids=None, known=None, stopped=None, tables=None, prior=(0, 0)):
+    keywords = found_by
+    heads = heads or {}
+    return {
+        "now": FUNNEL_NOW,
+        "found_by": found_by,
+        "windows": {keyword: (FUNNEL_NOW - timedelta(days=days), FUNNEL_NOW, keyword in (probes or set()))
+                    for keyword in keywords},
+        "stage": {
+            "exhausted": set(exhausted or ()),
+            "cut": set(cut or ()),
+            "head": {keyword: heads.get(keyword, len(ids)) for keyword, ids in found_by.items()},
+            "pages": {keyword: 1 for keyword in found_by},
+        },
+        "videos": videos,
+        "big_ids": set(big_ids or ()),
+        "anomaly_ids": set(anomaly_ids or ()),
+        "known": set(known or ()),
+        "stopped": set(stopped or ()),
+        "let_go": {},
+        "tables": tables if tables is not None else {0: {}, 1: {}},
+        "prior": prior,
+    }
+
+
+class FunnelRowsTests(unittest.TestCase):
+    def test_empty_found_by_returns_no_rows_views_or_flags(self):
+        self.assertEqual(M.funnel_rows(**funnel_inputs({}, {})), ([], [], {}))
+
+    def test_row_has_the_exact_32_columns_in_the_required_order(self):
+        expected = (
+            "run_at", "keyword", "found", "blacklisted", "ta", "live_or_bad", "too_short", "qualified", "channels", "anomalies",
+            "cut", "searches", "window_from", "window_to", "probe", "exhausted", "let_go", "on_topic", "views_n", "views_sum",
+            "ratio_n", "ratio_sum", "new_anomalies", "crawl_anomalies", "core", "core_anomalies", "core_fresh", "arch", "arch_luck",
+            "head_found", "head_new", "deep_new",
+        )
+        self.assertEqual(M.FUNNEL_COLUMNS, expected)
+        video = {"v": {"bucket": "qualified", "channel_id": "ch", "text": "hurdy gurdy", "views": 100,
+                       "published_at": FUNNEL_NOW - timedelta(days=1)}}
+        inputs = funnel_inputs(video, {"hurdy gurdy": ["v"]}, exhausted={"hurdy gurdy"}, big_ids={"ch"},
+                               tables={0: {}, 1: {0: (1_000, 100)}})
+        rows, _, _ = M.funnel_rows(**inputs)
+        self.assertEqual(len(rows[0]), len(M.FUNNEL_COLUMNS))
+        self.assertNotIn("total_est", M.FUNNEL_COLUMNS)
+        self.assertEqual(rows[0], (
+            "2026-10-09T00:00:00+00:00", "hurdy gurdy", 1, 0, 0, 0, 0, 1, 1, 0, 0, 1,
+            "2026-10-06T00:00:00+00:00", "2026-10-09T00:00:00+00:00", 0, 1, 0.0, 1,
+            1, 100, 1, 1.0, 0.0, 0.0, 1, 0, 0, 0, None, 1, 0, 0,
+        ))
+
+    def test_one_new_anomaly_found_by_two_phrases_is_shared_equally(self):
+        videos = {"v": {"bucket": "qualified", "channel_id": "new", "text": "hurdy gurdy", "views": None, "published_at": None}}
+        inputs = funnel_inputs(videos, {"hurdy gurdy": ["v"], "hurdy music": ["v"]},
+                               big_ids={"new"}, anomaly_ids={"new"})
+        rows, _, _ = M.funnel_rows(**inputs)
+        credits = [dict(zip(M.FUNNEL_COLUMNS, row))["new_anomalies"] for row in rows]
+        self.assertEqual(credits, [0.5, 0.5])
+
+    def test_previously_known_anomaly_is_not_new_and_does_not_flag(self):
+        video = {"v": {"bucket": "qualified", "channel_id": "known", "text": "hurdy gurdy", "views": None, "published_at": None}}
+        inputs = funnel_inputs(video, {"hurdy gurdy": ["v"]}, exhausted={"hurdy gurdy"},
+                               big_ids={"known"}, anomaly_ids={"known"}, known={"known"})
+        rows, _, flagged = M.funnel_rows(**inputs)
+        row = dict(zip(M.FUNNEL_COLUMNS, rows[0]))
+        self.assertEqual(row["new_anomalies"], 0.0)
+        self.assertEqual(row["core_fresh"], 0)
+        self.assertEqual(row["arch"], 0)
+        self.assertEqual(flagged, {})
+
+    def test_stopped_channel_rolls_back_window_and_excludes_views(self):
+        video = {"v": {"bucket": "qualified", "channel_id": "stopped", "text": "hurdy gurdy", "views": 10,
+                        "published_at": FUNNEL_NOW - timedelta(days=1)}}
+        inputs = funnel_inputs(video, {"hurdy gurdy": ["v"]}, big_ids={"stopped"}, stopped={"stopped"})
+        rows, views, _ = M.funnel_rows(**inputs)
+        row = dict(zip(M.FUNNEL_COLUMNS, rows[0]))
+        self.assertEqual(row["window_to"], row["window_from"])
+        self.assertEqual(row["exhausted"], 0)
+        self.assertEqual(views, [])
+
+    def test_stopped_probe_leaves_no_row(self):
+        video = {"v": {"bucket": "qualified", "channel_id": "stopped", "text": "hurdy gurdy", "views": None,
+                        "published_at": None}}
+        inputs = funnel_inputs(video, {"hurdy gurdy": ["v"]}, probes={"hurdy gurdy"}, big_ids={"stopped"},
+                               stopped={"stopped"})
+        self.assertEqual(M.funnel_rows(**inputs), ([], [], {}))
+
+    def test_full_and_sampled_rows_use_their_own_norm_tables(self):
+        video = {"v": {"bucket": "qualified", "channel_id": "ch", "text": "hurdy gurdy", "views": 100,
+                        "published_at": FUNNEL_NOW - timedelta(days=1)}}
+        tables = {0: {0: (1_000, 100)}, 1: {0: (1_000, 200)}}
+        sample = funnel_inputs(video, {"hurdy gurdy": ["v"]}, tables=tables)
+        full = funnel_inputs(video, {"hurdy gurdy": ["v"]}, exhausted={"hurdy gurdy"}, tables=tables)
+        sample_row = dict(zip(M.FUNNEL_COLUMNS, M.funnel_rows(**sample)[0][0]))
+        full_row = dict(zip(M.FUNNEL_COLUMNS, M.funnel_rows(**full)[0][0]))
+        self.assertEqual(sample_row["ratio_sum"], 1.0)
+        self.assertEqual(full_row["ratio_sum"], 0.5)
+
+    def test_raw_views_count_without_publish_date_but_age_data_does_not(self):
+        video = {"v": {"bucket": "qualified", "channel_id": "ch", "text": "hurdy gurdy", "views": 1_234,
+                        "published_at": None}}
+        inputs = funnel_inputs(video, {"hurdy gurdy": ["v"]}, exhausted={"hurdy gurdy"},
+                               tables={0: {}, 1: {}})
+        rows, views, _ = M.funnel_rows(**inputs)
+        row = dict(zip(M.FUNNEL_COLUMNS, rows[0]))
+        self.assertEqual(row["views_n"], 1)
+        self.assertEqual(row["views_sum"], 1_234)
+        self.assertEqual(row["ratio_n"], 0)
+        self.assertEqual(views, [])
+
+    def test_padding_estimates_six_on_topic_videos_and_flags_two_fresh_anomalies(self):
+        anomaly_channels = {"anomaly-1", "anomaly-2", "padding-anomaly"}
+        videos = {
+            f"v{i}": {
+                "bucket": "qualified", "channel_id": ("anomaly-1" if i == 0 else "anomaly-2" if i == 1 else
+                                                           "padding-anomaly" if i == 6 else f"channel-{i}"),
+                "text": "hurdy gurdy" if i < 6 else "unrelated result", "views": None, "published_at": None,
+            }
+            for i in range(40)
+        }
+        inputs = funnel_inputs(videos, {"hurdy gurdy": list(videos)}, big_ids=anomaly_channels, anomaly_ids=anomaly_channels)
+        rows, _, flagged = M.funnel_rows(**inputs)
+        row = dict(zip(M.FUNNEL_COLUMNS, rows[0]))
+        self.assertEqual(row["on_topic"], 6)
+        self.assertEqual(row["core"], 6)
+        self.assertEqual(row["core_anomalies"], 2)
+        self.assertEqual(row["core_fresh"], 2)
+        self.assertEqual(row["arch"], 1)
+        self.assertIn("hurdy gurdy", flagged)
+        self.assertIsNotNone(row["arch_luck"])
+        self.assertAlmostEqual(row["arch_luck"], flagged["hurdy gurdy"], places=4)
+
+    def test_no_on_topic_videos_and_cut_windows_have_unknown_size(self):
+        videos = {f"v{i}": {"bucket": "qualified", "channel_id": f"ch{i}", "text": "unrelated result",
+                             "views": None, "published_at": None} for i in range(40)}
+        no_hits = funnel_inputs(videos, {"hurdy gurdy": list(videos)})
+        cut = funnel_inputs({"v": {"bucket": "qualified", "channel_id": "ch", "text": "hurdy gurdy",
+                                   "views": None, "published_at": None}}, {"hurdy gurdy": ["v"]}, cut={"hurdy gurdy"})
+        no_hits_row = dict(zip(M.FUNNEL_COLUMNS, M.funnel_rows(**no_hits)[0][0]))
+        cut_row = dict(zip(M.FUNNEL_COLUMNS, M.funnel_rows(**cut)[0][0]))
+        self.assertIsNone(no_hits_row["core"])
+        self.assertIsNone(cut_row["core"])
+
+    def test_missing_video_id_is_counted_as_bad_without_crashing(self):
+        inputs = funnel_inputs({}, {"hurdy gurdy": ["missing"]})
+        rows, _, _ = M.funnel_rows(**inputs)
+        row = dict(zip(M.FUNNEL_COLUMNS, rows[0]))
+        self.assertEqual(row["found"], 1)
+        self.assertEqual(row["live_or_bad"], 1)
+        self.assertEqual(row["qualified"], 0)
+
+    def test_channel_seen_on_first_page_is_not_new_on_later_pages(self):
+        videos = {
+            "head": {"bucket": "qualified", "channel_id": "new-head", "text": "hurdy gurdy", "views": None, "published_at": None},
+            "deep-duplicate": {"bucket": "qualified", "channel_id": "new-head", "text": "hurdy gurdy", "views": None,
+                               "published_at": None},
+            "deep-new": {"bucket": "qualified", "channel_id": "new-deep", "text": "hurdy gurdy", "views": None,
+                         "published_at": None},
+        }
+        inputs = funnel_inputs(videos, {"hurdy gurdy": ["head", "deep-duplicate", "deep-new"]}, heads={"hurdy gurdy": 1},
+                               big_ids={"new-head", "new-deep"}, anomaly_ids={"new-head", "new-deep"})
+        rows, _, _ = M.funnel_rows(**inputs)
+        row = dict(zip(M.FUNNEL_COLUMNS, rows[0]))
+        self.assertEqual(row["head_new"], 1)
+        self.assertEqual(row["deep_new"], 1)
+
+    def test_video_view_rows_keep_full_flag_and_deduplicate_repeated_video(self):
+        video = {"v": {"bucket": "qualified", "channel_id": "ch", "text": "hurdy gurdy", "views": 100,
+                        "published_at": FUNNEL_NOW - timedelta(days=1)}}
+        sample = funnel_inputs(video, {"hurdy gurdy": ["v"]})
+        full = funnel_inputs(video, {"hurdy gurdy": ["v"]}, exhausted={"hurdy gurdy"})
+        duplicate = funnel_inputs(video, {"hurdy gurdy": ["v"], "hurdy country": ["v"]},
+                                  exhausted={"hurdy country"})
+        sample_views = M.funnel_rows(**sample)[1]
+        full_views = M.funnel_rows(**full)[1]
+        duplicate_views = M.funnel_rows(**duplicate)[1]
+        self.assertEqual(sample_views[0][4], 0)
+        self.assertEqual(full_views[0][4], 1)
+        self.assertEqual(len(duplicate_views), 1)
+        self.assertEqual(duplicate_views[0][4], 1)
+
+    def test_empty_phrase_words_do_not_create_a_topic_size_from_missing_videos(self):
+        ids = [f"v{i}" for i in range(40)]
+        videos = {"v0": {"bucket": "qualified", "channel_id": "c", "text": "unrelated", "views": 10,
+                          "published_at": FUNNEL_NOW - timedelta(days=3)}}
+        inputs = funnel_inputs(videos, {"music mix": ids}, days=14, big_ids={"c"}, anomaly_ids={"c"})
+        rows, _, flagged = M.funnel_rows(**inputs)
+        row = dict(zip(M.FUNNEL_COLUMNS, rows[0]))
+        self.assertIsNone(row["core"])
+        self.assertEqual(row["arch"], 0)
+        self.assertEqual(flagged, {})
+
+    def test_missing_video_text_prevents_sampled_topic_size_estimate(self):
+        ids = [f"v{i}" for i in range(40)]
+        videos = {
+            f"v{i}": {"bucket": "qualified", "channel_id": f"anomaly-{i}" if i < 2 else f"ch-{i}",
+                       "text": "hurdy gurdy", "views": None, "published_at": None}
+            for i in range(6)
+        }
+        anomalies = {"anomaly-0", "anomaly-1"}
+        inputs = funnel_inputs(videos, {"hurdy gurdy": ids}, big_ids=anomalies, anomaly_ids=anomalies)
+        rows, _, flagged = M.funnel_rows(**inputs)
+        row = dict(zip(M.FUNNEL_COLUMNS, rows[0]))
+        self.assertIsNone(row["core"])
+        self.assertEqual(row["arch"], 0)
+        self.assertEqual(flagged, {})
+
+
 if __name__ == "__main__":
     unittest.main()

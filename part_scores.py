@@ -134,8 +134,9 @@ def funnel_rows(now, found_by, windows, stage, videos, big_ids, anomaly_ids, kno
         taken_back = bool(channels & stopped)                         # the channel check stopped before one of its channels
         ended = keyword in stage["exhausted"]
         words = phrase_words(keyword)
-        hits = ["text" in v and holds_words(v["text"], words) for v in got]               # in the order Google gave them
-        core = None if taken_back or keyword in stage["cut"] else (len(got) if ended else topic_end(hits))
+        hits = [bool(words) and "text" in v and holds_words(v["text"], words) for v in got]  # in the order Google gave them
+        topic_size = topic_end(hits) if all("text" in v for v in got) else None
+        core = None if taken_back or keyword in stage["cut"] else (len(got) if ended else topic_size)
         inside = {v["channel_id"] for v, h in zip(got, hits) if v["bucket"] == "qualified" and (ended or h)} & big_ids
         head = stage["head"].get(keyword, len(got))
         new = lambda part: {v["channel_id"] for v in part if v["bucket"] == "qualified"} & big_ids & (anomaly_ids - set(known))
@@ -168,11 +169,13 @@ def funnel_rows(now, found_by, windows, stage, videos, big_ids, anomaly_ids, kno
             flagged[keyword] = luck
         figures = [0, 0, 0, 0.0]                                      # videos with views, their views, videos with a norm, their ratios
         for v in got:
-            if v["bucket"] != "qualified" or v.get("views") is None or v.get("published_at") is None or taken_back:
+            if v["bucket"] != "qualified" or v.get("views") is None or taken_back:
                 continue
-            age = max(0.0, (now - v["published_at"]).total_seconds() / 86400)
             figures[0] += 1
             figures[1] += v["views"]
+            if v.get("published_at") is None:
+                continue
+            age = max(0.0, (now - v["published_at"]).total_seconds() / 86400)
             if (r := ratio(age, v["views"], tables[full])) is not None:
                 figures[2] += 1
                 figures[3] += r
