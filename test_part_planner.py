@@ -63,6 +63,35 @@ class CursorAfterTests(unittest.TestCase):
         })
         self.assertEqual(result, {"cursor": START, "length": 2, "wide": False, "cap": 2})
 
+    def test_empty_cut_has_a_minimum_retry_cap(self):
+        result = M.cursor_after({
+            "from": START, "to": START, "found": 10,
+            "exhausted": False, "probe": False, "cut": True,
+        })
+        self.assertEqual(result["cap"], 1)
+
+    def test_empty_cut_can_retry_a_nonempty_window(self):
+        memory = {"empty": M.cursor_after({
+            "from": START, "to": START, "found": 10,
+            "exhausted": False, "probe": False, "cut": True,
+        })}
+        visits = M.plan_visits(["empty"], memory, {}, START + timedelta(days=3))
+        self.assertGreater(visits[0][2], visits[0][1])
+
+    def test_negative_cut_has_a_minimum_retry_cap(self):
+        result = M.cursor_after({
+            "from": START, "to": START - timedelta(hours=1), "found": 10,
+            "exhausted": False, "probe": False, "cut": True,
+        })
+        self.assertEqual(result["cap"], 1)
+
+    def test_twenty_hour_cut_keeps_its_original_cap(self):
+        result = M.cursor_after({
+            "from": START, "to": START + timedelta(hours=20), "found": 10,
+            "exhausted": False, "probe": False, "cut": True,
+        })
+        self.assertAlmostEqual(result["cap"], 20 / 24)
+
     def test_catch_up_cap_targets_about_one_hundred_fifty_videos(self):
         result = M.cursor_after({
             "from": START, "to": START + timedelta(days=4), "found": 100,

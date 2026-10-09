@@ -50,7 +50,8 @@ def cursor_after(visit):
     if visit["probe"] and (visit["cut"] or not visit["exhausted"]):
         return {"cursor": visit["from"], "length": MIN_WINDOW_DAYS, "wide": False, "cap": MIN_WINDOW_DAYS}
     if visit["cut"]:
-        return {"cursor": visit["from"], "length": max(MIN_WINDOW_DAYS, math.ceil(days - 1e-9)), "wide": False, "cap": days}
+        return {"cursor": visit["from"], "length": max(MIN_WINDOW_DAYS, math.ceil(days - 1e-9)),
+                "wide": False, "cap": days if days > 0 else MIN_WINDOW_DAYS}
     if not visit["exhausted"] and not visit["probe"] and days > SPLIT_DAYS:
         return {"cursor": visit["from"], "length": MIN_WINDOW_DAYS, "wide": False, "cap": MIN_WINDOW_DAYS}
     length = next_window(visit["found"], days, visit["exhausted"])
