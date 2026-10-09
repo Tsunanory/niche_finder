@@ -14,9 +14,8 @@ const SPREADSHEET_ID = 'PASTE_THE_SPREADSHEET_ID';  // the long part of the shee
 
 const LISTS_TAB = 'Списки';
 const LISTS_KEYS = ['keywords', 'blacklist', 'ta', 'white', 'channels'];  // item columns A, C, E, G, I
-const LISTS_HEAD = ['Ключи', 'Дата добавления', 'Чёрный список ключей', 'Дата добавления', 'Чёрный список ЦА',
-  'Дата добавления', 'Белый список ЦА', 'Дата добавления', 'Чёрный список каналов', 'Дата добавления', 'Как пользоваться'];
-const LISTS_OLD_HEAD = ['Ключи', 'Чёрный список ключей', 'Чёрный список ЦА', 'Белый список ЦА', 'Чёрный список каналов'];
+const LISTS_HEAD = ['Ключи', 'Чёрный список ключей', 'Чёрный список ЦА', 'Белый список ЦА', 'Чёрный список каналов'];
+const LISTS_DATED_HEAD = [...LISTS_HEAD.flatMap(title => [title, 'Дата добавления']), 'Как пользоваться'];
 const LISTS_HINT = [  // column K
   'Как пользоваться',
   'Одна запись в ячейке, пустые ячейки пропускаются. Строка, начинающаяся с #, — комментарий.',
@@ -104,7 +103,7 @@ function readLists(ss, lists) {
   const given = {};
   lists.forEach(l => { given[l.key] = l; });
   const sh = tabFor(ss, 'lists', LISTS_TAB, fresh => {  // a missing tab is made and filled from the lines sent
-    fresh.getRange(1, 1, 1, LISTS_HEAD.length).setValues([LISTS_HEAD]).setFontWeight('bold');
+    fresh.getRange(1, 1, 1, LISTS_DATED_HEAD.length).setValues([LISTS_DATED_HEAD]).setFontWeight('bold');
     fresh.getRange(1, 11, LISTS_HINT.length, 1).setValues(LISTS_HINT.map(t => [t])).setFontColor('#666666');
     fresh.getRange(1, 11).setFontWeight('bold');
     [30, 14, 30, 14, 30, 14, 30, 14, 30, 14, 90].forEach((w, c) => fresh.setColumnWidth(c + 1, w * 7));
@@ -151,7 +150,7 @@ function readLists(ss, lists) {
 function listsLayout(sh) {
   const h = sh.getRange(1, 1, 1, 6).getValues()[0];
   if (h[1] === 'Дата добавления' && h[2] === 'Чёрный список ключей') return 'new';
-  if (LISTS_OLD_HEAD.every((title, i) => h[i] === title) && h[5] === 'Как пользоваться') return 'old';
+  if (LISTS_HEAD.every((title, i) => h[i] === title) && h[5] === 'Как пользоваться') return 'old';
   return null;
 }
 
@@ -162,7 +161,7 @@ function migrateLists(ss, sh) {
     sh.insertColumnAfter(col);
     sh.getRange(1, col + 1).setValues([['Дата добавления']]);
   }
-  sh.getRange(1, 1, 1, LISTS_HEAD.length).setValues([LISTS_HEAD]).setFontWeight('bold');
+  sh.getRange(1, 1, 1, LISTS_DATED_HEAD.length).setValues([LISTS_DATED_HEAD]).setFontWeight('bold');
   sh.getRange(1, 11, LISTS_HINT.length, 1).setValues(LISTS_HINT.map(t => [t])).setFontColor('#666666');
   sh.getRange(1, 11).setFontWeight('bold');
   [30, 14, 30, 14, 30, 14, 30, 14, 30, 14, 90].forEach((w, c) => sh.setColumnWidth(c + 1, w * 7));
