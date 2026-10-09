@@ -4,7 +4,8 @@
 // Deploy > New deployment > Web app > Execute as "Me", Who has access "Anyone". Put the /exec URL and the token in
 // finder's .env as SHEETS_WEBHOOK_URL and SHEETS_WEBHOOK_TOKEN. After editing this file deploy a NEW VERSION of the
 // same deployment (Manage deployments > edit), or the URL keeps running the old code. «Списки» now puts a date column
-// after each list. Before migrating the old A:E layout, the script keeps a copy named «Списки (до дат, yyyy-MM-dd)».
+// after each list. Before migrating the old A:E layout, the script keeps a copy named «Списки (до дат, yyyy-MM-dd)»;
+// if that name already exists, it adds «(2)», «(3)», and so on.
 // Tabs are found by a permanent key, not by their name: the first push with this version looks each tab up by the
 // name finder gives it (Аномалии 1 to Аномалии 4, Списки, Фразы) and remembers its id (gid) in Script Properties as
 // "tab:<key>". After that the tabs can be renamed freely, and the script never renames them. Deleting a tab makes the
@@ -156,7 +157,10 @@ function listsLayout(sh) {
 
 function migrateLists(ss, sh) {
   const today = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), 'yyyy-MM-dd');
-  sh.copyTo(ss).setName(`Списки (до дат, ${today})`);
+  const backupBase = `Списки (до дат, ${today})`;
+  let backupName = backupBase;
+  for (let suffix = 2; ss.getSheetByName(backupName); suffix++) backupName = `${backupBase} (${suffix})`;
+  sh.copyTo(ss).setName(backupName);
   for (let col = 5; col >= 1; col--) {
     sh.insertColumnAfter(col);
     sh.getRange(1, col + 1).setValues([['Дата добавления']]);

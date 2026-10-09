@@ -160,6 +160,34 @@ test('old list layout is backed up before its columns are interleaved', () => {
   assert.deepEqual(lists.rows, migrated);
 });
 
+test('old-list migration can be retried after rollback without replacing either backup', () => {
+  const oldHead = ['Ключи', 'Чёрный список ключей', 'Чёрный список ЦА', 'Белый список ЦА', 'Чёрный список каналов', 'Как пользоваться'];
+  const firstRows = [oldHead, ['first phrase', 'first blocked', 'TA one', 'white one', 'UC111', 'first hint']];
+  const secondRows = [oldHead, ['second phrase', 'second blocked', 'TA two', 'white two', 'UC222', 'second hint']];
+  const lists = makeSheet('Списки', 1, firstRows);
+  const ss = makeSpreadsheet([lists], 'Asia/Tokyo');
+  const backupName = 'Списки (до дат, 2026-10-09)';
+
+  post(ss, {lists: []});
+  assert.deepEqual(ss.getSheetByName(backupName).rows, firstRows);
+
+  // Simulate restoring the old-layout tab while keeping its migration backup.
+  lists.rows = secondRows.map(row => row.slice());
+  let answer;
+  assert.doesNotThrow(() => { answer = JSON.parse(post(ss, {lists: []})); });
+
+  assert.deepEqual(answer, {
+    keywords: ['second phrase'], blacklist: ['second blocked'], ta: ['TA two'], white: ['white two'], channels: ['UC222']
+  });
+  assert.deepEqual(ss.getSheetByName(backupName).rows, firstRows);
+  assert.deepEqual(ss.getSheetByName(`${backupName} (2)`).rows, secondRows);
+  const migrated = lists.rows.map(row => row.slice());
+
+  post(ss, {lists: []});
+  assert.deepEqual(lists.rows, migrated);
+  assert.equal(ss.getSheets().filter(sheet => sheet.getName().startsWith('Списки (до дат,')).length, 2);
+});
+
 test('list dates are added once as local text without rewriting item cells', () => {
   const head = ['Ключи', 'Дата добавления', 'Чёрный список ключей', 'Дата добавления', 'Чёрный список ЦА', 'Дата добавления', 'Белый список ЦА', 'Дата добавления', 'Чёрный список каналов', 'Дата добавления', 'Как пользоваться'];
   const rows = [
