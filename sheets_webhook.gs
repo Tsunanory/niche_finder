@@ -43,7 +43,10 @@ function doPost(e) {
   const d = JSON.parse(e.postData.contents);
   if (d.token !== TOKEN) return ContentService.createTextOutput('forbidden');
   const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
-  if (d.lists) return ContentService.createTextOutput(JSON.stringify(readLists(ss, d.lists)));
+  if (d.lists) {
+    const answer = readLists(ss, d.lists);
+    return ContentService.createTextOutput(answer === 'layout' ? answer : JSON.stringify(answer));
+  }
   let written = 0;
   d.sheets.forEach(s => {
     if (s.mode === 'keep') return;
@@ -108,15 +111,25 @@ function readLists(ss, lists) {
       if (lines.length) fresh.getRange(2, c + 1, lines.length, 1).setValues(lines.map(v => [v]));
     });
   });
+  const layout = listsLayout(sh);
+  if (!layout) return 'layout';
+  const itemColumns = layout === 'new' ? LISTS_KEYS.map((_, i) => 2 * i + 1) : LISTS_KEYS.map((_, i) => i + 1);
   const out = {};
-  LISTS_KEYS.forEach((key, c) => {
+  LISTS_KEYS.forEach((key, i) => {
     const choices = (given[key] || {}).choices || [];
-    const column = sh.getRange(2, c + 1, sh.getMaxRows() - 1, 1);
+    const column = sh.getRange(2, itemColumns[i], sh.getMaxRows() - 1, 1);
     column.setDataValidation(choices.length ? SpreadsheetApp.newDataValidation()
       .requireValueInList(choices, true).setAllowInvalid(true)
       .setHelpText('Выберите тег из списка. Другого тега скрипт не знает: его нужно разобрать в файле тегов (tags_ta.txt или tags_white.txt).').build() : null);
     out[key] = sh.getLastRow() < 2 ? [] :
-      sh.getRange(2, c + 1, sh.getLastRow() - 1, 1).getValues().map(r => String(r[0]).trim()).filter(Boolean);
+      sh.getRange(2, itemColumns[i], sh.getLastRow() - 1, 1).getValues().map(r => String(r[0]).trim()).filter(Boolean);
   });
   return out;
+}
+
+function listsLayout(sh) {
+  const h = sh.getRange(1, 1, 1, 6).getValues()[0];
+  if (h[1] === 'Дата добавления' && h[2] === 'Чёрный список ключей') return 'new';
+  if (LISTS_HEAD.every((title, i) => h[i] === title) && h[5] === LISTS_HINT[0]) return 'old';
+  return null;
 }
