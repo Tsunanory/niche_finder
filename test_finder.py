@@ -602,6 +602,27 @@ class ClassifyTest(unittest.TestCase):
     def buckets(self, items, blacklist=()):
         return {vid: v["bucket"] for vid, v in classify(items, blacklist).items()}
 
+    def test_classification_carries_views_published_text_tags_and_channel_title(self):
+        item = video("v", "C", "PT2H", title="Fingerstyle", channel_title="River", views=1234,
+                     published="2026-10-06T12:00:00Z", tags=["Guitar", 7])
+        item["snippet"]["description"] = "Quiet set"
+        fake = FakeAPI(videos={"v": item})
+        with mock.patch.object(finder, "api", fake):
+            result = finder.classify_videos(["v"], [])
+        found = result["v"]
+        self.assertEqual((found.get("published_at"), found.get("views"), found.get("text"), found.get("tags"),
+                          found.get("channel_title")),
+                         (datetime(2026, 10, 6, 12, tzinfo=timezone.utc), 1234,
+                          "fingerstyle river quiet set guitar 7", ["Guitar", "7"], "River"))
+        self.assertEqual(fake.calls[0][1]["part"], "contentDetails,snippet,statistics")
+
+    def test_hidden_view_count_is_none(self):
+        item = video("v", "C", "PT2H")
+        item["statistics"].pop("viewCount")
+        found = classify([item])["v"]
+        self.assertIn("views", found)
+        self.assertIsNone(found["views"])
+
     def test_twenty_minutes_qualify_with_no_upper_limit(self):
         items = [video("v_20m", "C", "PT20M"), video("v_1199", "C", "PT19M59S"), video("v_3m", "C", "PT3M"),
                  video("v_2h", "C", "PT2H"), video("v_10h", "C", "PT10H")]

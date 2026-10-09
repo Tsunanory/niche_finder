@@ -701,7 +701,7 @@ def classify_videos(video_ids: list[str], blacklist: list[str], ta: dict | None 
     ta = NO_TA if ta is None else ta
     found, skipped = {}, []
     for i in range(0, len(video_ids), 50):
-        response = api("videos", part="contentDetails,snippet", id=",".join(video_ids[i:i + 50]))
+        response = api("videos", part="contentDetails,snippet,statistics", id=",".join(video_ids[i:i + 50]))
         for v in response.get("items", []):
             vid = "?"
             try:  # real items sometimes lack fields (a duration, say): such an item is skipped and logged below
@@ -710,6 +710,12 @@ def classify_videos(video_ids: list[str], blacklist: list[str], ta: dict | None 
                 channel_id, title = snippet["channelId"], snippet["title"]
                 channel_title = snippet.get("channelTitle", "")
                 text = (title + " " + channel_title).casefold()
+                tags = list(map(str, snippet.get("tags") or []))
+                full_text = " ".join([title, channel_title, str(snippet.get("description") or ""), *tags]).casefold()
+                try:
+                    views = int(v["statistics"]["viewCount"])
+                except BAD_ITEM:
+                    views = None  # the count is hidden
                 duration = 0  # only read for items that are neither blacklisted, ta nor live
                 if any(term in text for term in terms):
                     bucket = "blacklisted"
@@ -721,7 +727,9 @@ def classify_videos(video_ids: list[str], blacklist: list[str], ta: dict | None 
                 else:
                     duration = parse_duration(v["contentDetails"]["duration"])
                     bucket = "qualified" if duration >= MIN_DURATION else "too_short"
-                found[vid] = {"channel_id": channel_id, "title": title, "duration": duration, "bucket": bucket}
+                found[vid] = {"channel_id": channel_id, "title": title, "duration": duration, "bucket": bucket,
+                              "published_at": utc(snippet.get("publishedAt")), "views": views, "text": full_text,
+                              "tags": tags, "channel_title": channel_title}
             except BAD_ITEM:
                 skipped.append(vid)
     if skipped:
