@@ -121,3 +121,14 @@ class CheckWindowsTest(TestCase):
         self.assertIn("не закончился сам", out)
         self.assertIn("сравнение неполное", out.casefold())
         self.assertNotIn("Вердикт:", out)
+
+    def test_max_searches_stops_on_the_exact_attempt_and_reports_partial_results(self):
+        api, calls = fake_search(videos_by_day(4, 25))
+        _, out, _ = run_check(
+            ["--phrase", "hurdy gurdy", "--days", "4", "--end-days-ago", "2",
+             "--yes", "--max-searches", "2"], api)
+
+        self.assertEqual(len(calls), 2)
+        self.assertIn("hurdy gurdy", out)
+        self.assertIn("сравнение неполное", out.casefold())
+        self.assertIn("лимит", out.casefold())

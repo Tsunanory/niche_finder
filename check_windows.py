@@ -33,8 +33,13 @@ def load_api_key():
 
 
 def read_query(keyword, start, stop, state):
-    ids, token, total, ended = set(), None, None, False
+    ids, token, total, ended, attempted = set(), None, None, False, False
     for page_number in range(finder.MAX_SEARCH_PAGES):
+        if state["stop"]:
+            break
+        if state["used"] >= state["limit"]:
+            state["stop"] = "limit"
+            break
         params = {
             "part": "id", "type": "video", "videoDuration": "long", "order": "relevance",
             "maxResults": 50, "publishedAfter": start.isoformat(timespec="seconds"),
@@ -44,6 +49,7 @@ def read_query(keyword, start, stop, state):
         if token:
             params["pageToken"] = token
         state["used"] += 1
+        attempted = True
         response = finder.api("search", **params)
         if page_number == 0:
             total = response.get("pageInfo", {}).get("totalResults")
@@ -58,7 +64,7 @@ def read_query(keyword, start, stop, state):
         if not token:
             ended = True
             break
-    return {"ids": ids, "total": total, "ended": ended, "attempted": True}
+    return {"ids": ids, "total": total, "ended": ended, "attempted": attempted}
 
 
 def query_note(name, result):
@@ -108,13 +114,22 @@ def main(argv=None, now=None):
         print("В .env не найден ключ YT_API_KEY; запросы не запущены.")
         return 1
 
-    state = {"used": 0}
+    state = {"used": 0, "limit": args.max_searches, "stop": None}
     comparisons = []
     for phrase in args.phrase:
         window = read_query(phrase, start, end, state)
-        daily = [read_query(phrase, start + timedelta(days=day),
-                            start + timedelta(days=day + 1), state) for day in range(args.days)]
+        daily = []
+        for day in range(args.days):
+            if state["stop"]:
+                break
+            daily.append(read_query(phrase, start + timedelta(days=day),
+                                    start + timedelta(days=day + 1), state))
         comparisons.append(report(phrase, start, end, window, daily))
+        if state["stop"]:
+            break
+
+    if state["stop"] == "limit":
+        print("Достигнут лимит поиска (%d попыток); отчёт частичный." % state["used"])
 
     complete = [item for item in comparisons if item[4]]
     total = sum(len(item[0]) for item in complete)
