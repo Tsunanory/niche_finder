@@ -64,7 +64,8 @@ def read_query(keyword, start, stop, state):
             return {"ids": ids, "total": total, "ended": False, "attempted": attempted,
                     "error": state["stop"]}
         if page_number == 0:
-            total = response.get("pageInfo", {}).get("totalResults")
+            value = response.get("pageInfo", {}).get("totalResults")
+            total = value if type(value) is int and value >= 0 else None
         for item in response.get("items", []):
             try:
                 video_id = item["id"]["videoId"]

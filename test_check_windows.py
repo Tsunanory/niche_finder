@@ -155,3 +155,16 @@ class CheckWindowsTest(TestCase):
         self.assertIn("частичный", out.casefold())
         self.assertIn("hurdy gurdy", out)
         self.assertNotIn("Traceback", out + err)
+
+    def test_api_key_from_env_never_appears_in_output(self):
+        secret = "test-key-do-not-print"
+        calls = []
+
+        def api(endpoint, **params):
+            calls.append((endpoint, params))
+            return {"items": [], "pageInfo": {"totalResults": secret}}
+
+        _, out, err = run_check(["--phrase", "hurdy gurdy", "--days", "1", "--yes"], api)
+
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn(secret, out + err)
