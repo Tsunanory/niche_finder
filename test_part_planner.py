@@ -458,7 +458,7 @@ class WalkSimulationTests(unittest.TestCase):
         second = M.plan_visits(["split"], {"split": split}, {}, now)
         self.assertEqual(second[0][1:3], (START, START + timedelta(days=1)))
         advanced = M.cursor_after({
-            "from": second[0][1], "to": second[0][2], "found": 101,
+            "from": second[0][1], "to": second[0][2], "found": 100,
             "exhausted": False, "probe": False, "cut": False,
         })
         self.assertEqual(advanced["cursor"], second[0][2])
