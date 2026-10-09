@@ -104,7 +104,7 @@ TAIL_N, TAIL_HITS = 20, 1      # a visit's relevant results have run out when at
 def phrase_words(keyword):
     """The words a video about the phrase should hold: letters and digits, 3 or more of them, not in STOP_WORDS."""
     words = re.findall(r"[^\W_]+", keyword.casefold())
-    return [w for w in words if len(w) > 2 and w not in STOP_WORDS] or words
+    return [w for w in words if len(w) > 2 and w not in STOP_WORDS]
 
 def holds_words(text, words):
     """True when the text has every one of the words (as parts of words: "guitar" is in "guitars")."""

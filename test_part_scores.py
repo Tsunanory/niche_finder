@@ -1,6 +1,6 @@
 import part_scores as M
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import math
 import unittest
 
@@ -21,6 +21,16 @@ class NormTests(unittest.TestCase):
         table = M.norms(rows)
         self.assertEqual(table, {})
         self.assertIsNone(M.ratio(1, 100, table))
+
+    def test_norms_do_not_mix_age_classes(self):
+        rows = [(1, 50)] * 30 + [(4, 500)] * 30 + [(6, 200)] * 29
+        table = M.norms(rows)
+        self.assertIn(0, table)
+        self.assertIn(1, table)
+        self.assertNotIn(2, table)
+        self.assertAlmostEqual(M.ratio(1, 50, table), 1.0)
+        self.assertAlmostEqual(M.ratio(4, 500, table), 1.0)
+        self.assertIsNone(M.ratio(6, 200, table))
 
     def test_giant_is_capped_at_ten_times_the_class_median(self):
         rows = [(1, 100)] * 29 + [(1, 1_000_000)]
@@ -57,6 +67,7 @@ class KeyScoreTests(unittest.TestCase):
         self.assertEqual(M.weight_of(0.01), 0.5)
         self.assertEqual(M.weight_of(100), 2.0)
         self.assertEqual(M.weight_of(4), 2.0)
+        self.assertEqual(M.weight_of(2.25), 1.5)
 
     def test_more_views_raise_score_and_more_videos_per_day_lower_it(self):
         base = {"ratio_n": 10, "ratio_sum": 30, "ex_found": 100, "ex_days": 10, "best": 0}
@@ -79,12 +90,13 @@ class ArchAnomalyTests(unittest.TestCase):
         self.assertAlmostEqual(M.chance(35, 6, 0.08), 0.06, delta=0.005)
 
     def test_chance_stays_finite_and_between_zero_and_one_for_small_p(self):
-        for n in range(1, 51):
-            for k in range(n + 1):
-                result = M.chance(n, k, 0.01)
-                self.assertTrue(math.isfinite(result))
-                self.assertGreaterEqual(result, 0.0)
-                self.assertLessEqual(result, 1.0)
+        for p in (0.01, 0.08, 0.5, 0.9, 0.99, 1.0):
+            for n in range(1, 51):
+                for k in range(n + 1):
+                    result = M.chance(n, k, p)
+                    self.assertTrue(math.isfinite(result))
+                    self.assertGreaterEqual(result, 0.0)
+                    self.assertLessEqual(result, 1.0)
 
     def test_arch_base_includes_prior_and_respects_its_floor(self):
         self.assertEqual(M.arch_base(0, 0), 0.05)
@@ -147,17 +159,24 @@ class PhraseWordTests(unittest.TestCase):
         words = M.phrase_words("twelve string guitar")
         self.assertFalse(M.holds_words("12 string guitar", words))
 
+    def test_all_stop_words_and_short_tokens_are_removed_safely(self):
+        words = M.phrase_words("music mix")
+        self.assertEqual(words, [])
+        self.assertEqual(M.phrase_words("a 12"), [])
+        self.assertTrue(M.holds_words("any title", words))
+        self.assertIsNone(M.topic_end([M.holds_words("any title", words)] * 40))
+
 
 class GrowthTests(unittest.TestCase):
     def test_double_growth_and_growth_from_zero(self):
-        to = datetime(2026, 1, 29)
+        to = datetime(2026, 1, 29, tzinfo=timezone.utc)
         history = [(to - timedelta(days=20), 20, 10), (to - timedelta(days=5), 40, 10)]
         from_zero = [(to - timedelta(days=20), 0, 10), (to - timedelta(days=5), 30, 10)]
         self.assertEqual(M.growth(history, to), 2.0)
         self.assertEqual(M.growth(from_zero, to), 99.0)
 
     def test_growth_needs_ten_days_in_each_period_and_thirty_videos(self):
-        to = datetime(2026, 1, 29)
+        to = datetime(2026, 1, 29, tzinfo=timezone.utc)
         short_period = [(to - timedelta(days=20), 20, 9), (to - timedelta(days=5), 40, 10)]
         few_videos = [(to - timedelta(days=20), 10, 10), (to - timedelta(days=5), 10, 10)]
         self.assertEqual(M.growth(short_period, to), "")
