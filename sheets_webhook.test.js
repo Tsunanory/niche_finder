@@ -253,4 +253,22 @@ test('a missing lists tab starts in the dated layout and receives lines', () => 
   assert.deepEqual(answer.keywords, ['ambient', '# keyword comment']);
 });
 
+test('sheet pushes replace one tab and keep the lists tab unchanged', () => {
+  const lists = makeSheet('Списки', 11, [['Ключи', 'Дата добавления'], ['typed', '2026-10-09']]);
+  const anomaly = makeSheet('Аномалии 1', 10, [['old'], ['old row']]);
+  const ss = makeSpreadsheet([lists, anomaly]);
+  const keepBefore = lists.rows.map(row => row.slice());
+
+  const answer = post(ss, {sheets: [
+    {key: 'anomalies_1', name: 'Аномалии 1', mode: 'replace', widths: [10, 20], rows: [['Date', 'Channel'], ['today', 'new']]},
+    {key: 'lists', name: 'Списки', mode: 'keep', widths: [], rows: []}
+  ]});
+
+  assert.equal(answer, 'ok 1');
+  assert.deepEqual(anomaly.rows, [['Date', 'Channel'], ['today', 'new']]);
+  assert.deepEqual(lists.rows, keepBefore);
+  assert.deepEqual(ss.getSheets().map(sheet => sheet.getName()), ['Аномалии 1', 'Списки']);
+  assert.deepEqual([anomaly.widths[1], anomaly.widths[2]], [70, 140]);
+});
+
 console.log(`ok ${count}`);
