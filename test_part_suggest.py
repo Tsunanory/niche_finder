@@ -1,15 +1,14 @@
-import importlib
 import sqlite3
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
+
+from part_suggest import SUGGEST_SQL, candidate_terms, suggest_rows, suggest_sheet_of, suggestions
 
 
 def database():
     con = sqlite3.connect(":memory:")
-    con.execute("""CREATE TABLE suggest_hits (
-        run_at TEXT NOT NULL, term TEXT NOT NULL, channel_id TEXT NOT NULL, anomaly INTEGER NOT NULL,
-        PRIMARY KEY (run_at, term, channel_id))""")
+    con.execute(SUGGEST_SQL)
     con.execute("""CREATE TABLE snapshots (
         run_at TEXT NOT NULL, channel_id TEXT NOT NULL, url TEXT NOT NULL,
         PRIMARY KEY (run_at, channel_id))""")
@@ -20,20 +19,8 @@ def hit(con, run_at, term, channel_id, anomaly):
     con.execute("INSERT INTO suggest_hits VALUES (?, ?, ?, ?)", (run_at, term, channel_id, anomaly))
 
 
-def function(name):
-    try:
-        return getattr(importlib.import_module("part_suggest"), name, None)
-    except ImportError:
-        return None
-
-
 class CandidateTermsTests(unittest.TestCase):
     def test_normalizes_valid_tags_and_drops_noise(self):
-        candidate_terms = function("candidate_terms")
-        self.assertIsNotNone(candidate_terms, "candidate_terms must exist")
-        if candidate_terms is None:
-            return
-
         got = candidate_terms({
             "channel_title": "My Channel",
             "tags": [
@@ -51,11 +38,6 @@ class CandidateTermsTests(unittest.TestCase):
 
 class SuggestRowsTests(unittest.TestCase):
     def test_keeps_only_qualified_channels_for_terms_seeded_by_anomalies(self):
-        suggest_rows = function("suggest_rows")
-        self.assertIsNotNone(suggest_rows, "suggest_rows must exist")
-        if suggest_rows is None:
-            return
-
         videos = {
             **{f"a{i}": {"channel_id": "anomaly", "bucket": "qualified", "tags": ["#Western Gothic"]}
                for i in range(5)},
@@ -75,10 +57,6 @@ class SuggestRowsTests(unittest.TestCase):
 
 class SuggestionsTests(unittest.TestCase):
     def test_counts_distinct_channels_in_the_inclusive_14_day_window(self):
-        suggestions = function("suggestions")
-        self.assertIsNotNone(suggestions, "suggestions must exist")
-        if suggestions is None:
-            return
         con = database()
         self.addCleanup(con.close)
         for row in (
@@ -102,10 +80,6 @@ class SuggestionsTests(unittest.TestCase):
         ])
 
     def test_filters_existing_phrase_substrings_and_blocked_terms_directionally(self):
-        suggestions = function("suggestions")
-        self.assertIsNotNone(suggestions, "suggestions must exist")
-        if suggestions is None:
-            return
         con = database()
         self.addCleanup(con.close)
         for term in ("country", "outlaw country", "dark outlaw country", "blocked style"):
@@ -118,10 +92,6 @@ class SuggestionsTests(unittest.TestCase):
         self.assertEqual({r["term"] for r in got}, {"dark outlaw country"})
 
     def test_ranks_counts_then_share_then_term_and_limits_to_twenty(self):
-        suggestions = function("suggestions")
-        self.assertIsNotNone(suggestions, "suggestions must exist")
-        if suggestions is None:
-            return
         con = database()
         self.addCleanup(con.close)
         run_at = "2026-10-09T12:00:00+00:00"
@@ -143,10 +113,6 @@ class SuggestionsTests(unittest.TestCase):
         self.assertEqual(got[-1]["term"], "term 15")
 
     def test_sorts_same_anomaly_count_by_share_then_term(self):
-        suggestions = function("suggestions")
-        self.assertIsNotNone(suggestions, "suggestions must exist")
-        if suggestions is None:
-            return
         con = database()
         self.addCleanup(con.close)
         run_at = "2026-10-09T12:00:00+00:00"
@@ -162,10 +128,6 @@ class SuggestionsTests(unittest.TestCase):
         self.assertEqual([r["term"] for r in got], ["z more share", "alpha", "beta", "z less share"])
 
     def test_added_uses_oldest_hit_on_the_retained_30_day_boundary(self):
-        suggestions = function("suggestions")
-        self.assertIsNotNone(suggestions, "suggestions must exist")
-        if suggestions is None:
-            return
         con = database()
         self.addCleanup(con.close)
         for row in (
@@ -177,16 +139,13 @@ class SuggestionsTests(unittest.TestCase):
         ):
             hit(con, *row)
 
-        with patch("finder.label", side_effect=lambda run_at: run_at.replace("T", " ")):
+        with patch("finder.label", side_effect=lambda run_at: datetime.fromisoformat(run_at)
+                   .astimezone(timezone(timedelta(hours=14))).strftime("%Y-%m-%d %H.%M")):
             got = suggestions(con, datetime.fromisoformat("2026-10-09T12:00:00+00:00"), [], lambda term: False)
 
-        self.assertEqual(got[0]["added"], "2026-09-09")
+        self.assertEqual(got[0]["added"], "2026-09-10")
 
     def test_added_stays_the_same_on_a_later_day_while_the_hit_is_retained(self):
-        suggestions = function("suggestions")
-        self.assertIsNotNone(suggestions, "suggestions must exist")
-        if suggestions is None:
-            return
         con = database()
         self.addCleanup(con.close)
         for row in (
@@ -196,18 +155,15 @@ class SuggestionsTests(unittest.TestCase):
         ):
             hit(con, *row)
 
-        with patch("finder.label", side_effect=lambda run_at: run_at.replace("T", " ")):
+        with patch("finder.label", side_effect=lambda run_at: datetime.fromisoformat(run_at)
+                   .astimezone(timezone(timedelta(hours=14))).strftime("%Y-%m-%d %H.%M")):
             first = suggestions(con, datetime.fromisoformat("2026-10-09T12:00:00+00:00"), [], lambda term: False)
             later = suggestions(con, datetime.fromisoformat("2026-10-10T12:00:00+00:00"), [], lambda term: False)
 
-        self.assertEqual(first[0]["added"], "2026-09-19")
-        self.assertEqual(later[0]["added"], "2026-09-19")
+        self.assertEqual(first[0]["added"], "2026-09-20")
+        self.assertEqual(later[0]["added"], "2026-09-20")
 
     def test_example_uses_latest_snapshot_for_a_recent_anomaly_channel(self):
-        suggestions = function("suggestions")
-        self.assertIsNotNone(suggestions, "suggestions must exist")
-        if suggestions is None:
-            return
         con = database()
         self.addCleanup(con.close)
         hit(con, "2026-10-08T12:00:00+00:00", "western gothic", "a1", 1)
@@ -227,17 +183,15 @@ class SuggestionsTests(unittest.TestCase):
 
 class SuggestSheetTests(unittest.TestCase):
     def test_writes_date_after_term_and_formats_share_as_percent(self):
-        suggest_sheet_of = function("suggest_sheet_of")
-        self.assertIsNotNone(suggest_sheet_of, "suggest_sheet_of must exist")
-        if suggest_sheet_of is None:
-            return
         con = database()
         self.addCleanup(con.close)
         run_at = "2026-10-09T12:00:00+00:00"
         hit(con, run_at, "western gothic", "a1", 1)
         hit(con, run_at, "western gothic", "a2", 1)
+        hit(con, run_at, "western gothic", "ordinary", 0)
 
-        with patch("finder.label", side_effect=lambda value: value.replace("T", " ")):
+        with patch("finder.label", side_effect=lambda value: datetime.fromisoformat(value)
+                   .astimezone(timezone(timedelta(hours=14))).strftime("%Y-%m-%d %H.%M")):
             got = suggest_sheet_of(con, datetime.fromisoformat(run_at), [], lambda term: False)
 
         self.assertEqual(got, (
@@ -246,16 +200,12 @@ class SuggestSheetTests(unittest.TestCase):
             [
                 ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных",
                  "Пример канала"],
-                ["western gothic", "2026-10-09", 2, 2, "100%", ""],
+                ["western gothic", "2026-10-10", 2, 3, "67%", ""],
             ],
         ))
         self.assertLessEqual(len(got[2]) - 1, 20)
 
     def test_empty_hits_return_only_the_header(self):
-        suggest_sheet_of = function("suggest_sheet_of")
-        self.assertIsNotNone(suggest_sheet_of, "suggest_sheet_of must exist")
-        if suggest_sheet_of is None:
-            return
         con = database()
         self.addCleanup(con.close)
 
@@ -271,12 +221,6 @@ class SuggestSheetTests(unittest.TestCase):
 
 class RealisticSuggestionsTests(unittest.TestCase):
     def test_suggests_only_shared_anomaly_tags_in_a_realistic_run(self):
-        suggest_rows = function("suggest_rows")
-        suggestions = function("suggestions")
-        self.assertIsNotNone(suggest_rows, "suggest_rows must exist")
-        self.assertIsNotNone(suggestions, "suggestions must exist")
-        if suggest_rows is None or suggestions is None:
-            return
         run_at = "2026-10-09T12:00:00+00:00"
         videos = {
             **{f"anomaly_video_{i}": {
@@ -296,7 +240,8 @@ class RealisticSuggestionsTests(unittest.TestCase):
         con.executemany("INSERT INTO suggest_hits VALUES (?, ?, ?, ?)",
                         suggest_rows(videos, {f"anomaly_{i}" for i in range(3)}, run_at))
 
-        with patch("finder.label", side_effect=lambda value: value.replace("T", " ")):
+        with patch("finder.label", side_effect=lambda value: datetime.fromisoformat(value)
+                   .astimezone(timezone(timedelta(hours=14))).strftime("%Y-%m-%d %H.%M")):
             got = suggestions(con, datetime.fromisoformat(run_at), [], lambda term: False)
 
         self.assertEqual([row["term"] for row in got], ["dark americana", "western gothic"])
@@ -304,10 +249,6 @@ class RealisticSuggestionsTests(unittest.TestCase):
                          [(3, 3, 1.0), (3, 3, 1.0)])
 
     def test_qualified_videos_with_missing_or_empty_tags_add_no_rows(self):
-        suggest_rows = function("suggest_rows")
-        self.assertIsNotNone(suggest_rows, "suggest_rows must exist")
-        if suggest_rows is None:
-            return
         videos = {
             "missing": {"channel_id": "a1", "bucket": "qualified"},
             "empty": {"channel_id": "a2", "bucket": "qualified", "tags": []},
