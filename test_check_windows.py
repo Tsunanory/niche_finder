@@ -9,8 +9,12 @@ from unittest import TestCase
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-import check_windows
 import finder
+
+with TemporaryDirectory() as folder, patch.object(finder, "BASE", Path(folder)), \
+        patch.object(finder, "read_lines", side_effect=AssertionError("unexpected file read")), \
+        patch.object(finder, "api", side_effect=AssertionError("unexpected API call")):
+    import check_windows
 
 
 NOW = datetime(2026, 10, 9, 12, tzinfo=timezone.utc)
