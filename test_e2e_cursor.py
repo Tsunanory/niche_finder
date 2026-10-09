@@ -1,12 +1,13 @@
 import math
 import random
+import sqlite3
 import statistics
 import tempfile
 import unittest
 import urllib.error
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -90,10 +91,12 @@ class FakeYouTube:
             self.search_attempts[self.now.date()] += 1
             phrase = params["q"]
             after, before = params["publishedAfter"], params["publishedBefore"]
-            call = {"q": phrase, "after": after, "before": before, "token": params.get("pageToken"), "ids": ()}
+            call = {"q": phrase, "after": after, "before": before, "at": self.now,
+                    "token": params.get("pageToken"), "ids": (), "returned_ids": (), "accepted": False}
             self.search_requests.append(call)
             if self.search_attempts[self.now.date()] > self.budget:
                 raise http_error(429, "rateLimitExceeded", "defaultSearchListPerDayPerProject")
+            call["accepted"] = True
             start = datetime.fromisoformat(after.replace("Z", "+00:00"))
             end = datetime.fromisoformat(before.replace("Z", "+00:00"))
             signature = (phrase, start, end)
@@ -121,6 +124,7 @@ class FakeYouTube:
             response["pageInfo"] = {"totalResults": max(1000, len(matches)) if self.padding else len(matches),
                                      "resultsPerPage": len(ids)}
             call["ids"] = tuple(real_ids)
+            call["returned_ids"] = tuple(ids)
             self.served_ids.update(real_ids)
             return response
         if endpoint == "videos":
@@ -283,3 +287,210 @@ class FakeYouTubeTest(unittest.TestCase):
         with mock.patch.object(finder, "api", future):
             views_after_a_day = int(future("videos", id=future_id)["items"][0]["statistics"]["viewCount"])
         self.assertGreater(views_after_a_day, 100)
+
+
+NEEDS_CURSOR = unittest.skipUnless(
+    hasattr(finder, "search_page") and hasattr(finder, "plan_visits"),
+    "needs the search cursor build (T0 + T7)",
+)
+
+
+@contextmanager
+def simulated_runs(rates, days, *, anomalies=None, budget=100, padding=False,
+                   world_seed=7, planner_seed=7):
+    world = FakeYouTube(rates, seed=world_seed, now=T0, history_days=120,
+                        future_days=days + 1, anomalies=anomalies, budget=budget, padding=padding)
+    with tempfile.TemporaryDirectory() as temporary:
+        folder = Path(temporary)
+        planner_rng = random.Random(planner_seed)
+        with (
+            mock.patch.multiple(finder, api=world, PAUSE=0, SHEETS_URL=None, SHEETS_TOKEN=None,
+                                CALLS=Counter(), REFUSALS=[], LONG_PLAYLISTS=Counter()),
+            mock.patch.object(finder.random, "shuffle", planner_rng.shuffle),
+            mock.patch.object(finder.urllib.request, "urlopen",
+                             side_effect=AssertionError("unexpected network access")),
+        ):
+            results = []
+            for day in range(days):
+                now = T0 + timedelta(days=day)
+                world.now = now
+                results.append(finder.run(list(rates), [], folder, now))
+            if not (folder / "finder.db").is_file() or not (folder / finder.TABLE).is_file():
+                raise AssertionError("finder.run did not write its local database and workbook")
+            yield world, folder, results
+
+
+def db_rows(folder, sql, params=()):
+    with closing(sqlite3.connect(folder / "finder.db")) as con:
+        return con.execute(sql, params).fetchall()
+
+
+@NEEDS_CURSOR
+class CursorEndToEndTest(unittest.TestCase):
+    def test_daily_search_budget_holds_and_settles_below_ninety(self):
+        rates = {f"wide{i}": 250 for i in range(4)}
+        rates.update({f"big{i}": 60 for i in range(14)})
+        rates.update({f"mid{i}": 13 for i in range(20)})
+        rates.update({f"quiet{i}": 0.5 for i in range(30)})
+        self.assertEqual(len(rates), 68)
+
+        with simulated_runs(rates, 30) as (world, _, _):
+            self.assertLessEqual(max(world.search_attempts.values()), 100)
+            self.assertGreaterEqual(world.search_attempts[T0.date()], 90)
+            late_mean = statistics.mean(
+                world.search_attempts[(T0 + timedelta(days=day)).date()] for day in range(15, 30)
+            )
+            print("mean searches from day 16: %.1f" % late_mean)
+            self.assertLess(late_mean, 90)
+
+    def test_search_windows_do_not_overlap_across_runs_or_requests(self):
+        rates = {"wide": 250, "big": 60, "mid": 13, "quiet": 0.5}
+        with simulated_runs(rates, 18) as (world, folder, _):
+            rows = db_rows(
+                folder,
+                "SELECT run_at, keyword, window_from, window_to, probe, cut, exhausted, head_found "
+                "FROM funnel ORDER BY keyword, run_at",
+            )
+            saved = [{"run_at": datetime.fromisoformat(r[0]), "phrase": r[1],
+                      "start": datetime.fromisoformat(r[2]), "end": datetime.fromisoformat(r[3]),
+                      "probe": bool(r[4]), "cut": bool(r[5]), "exhausted": bool(r[6]),
+                      "head": r[7] or 0} for r in rows]
+            request_windows = {}
+            for call in world.search_requests:
+                key = (call["q"], call["at"], call["after"], call["before"])
+                window = request_windows.setdefault(
+                    key, {"run_at": call["at"], "phrase": call["q"],
+                          "start": datetime.fromisoformat(call["after"].replace("Z", "+00:00")),
+                          "end": datetime.fromisoformat(call["before"].replace("Z", "+00:00")),
+                          "probe": False, "cut": False, "exhausted": False, "head": 0},
+                )
+                if call["token"] is None:
+                    window["head"] = len(call["ids"])
+                    window["probe"] = (window["end"] - window["start"]).days >= 29
+
+            self.assertEqual(
+                {(r["phrase"], r["run_at"], r["start"], r["end"]) for r in saved},
+                {(r["phrase"], r["run_at"], r["start"], r["end"]) for r in request_windows.values()},
+            )
+            self._assert_no_overlaps(saved)
+            self._assert_no_overlaps(list(request_windows.values()))
+
+    def _assert_no_overlaps(self, windows):
+        by_phrase = defaultdict(list)
+        for window in windows:
+            by_phrase[window["phrase"]].append(window)
+        for phrase, visits in by_phrase.items():
+            visits.sort(key=lambda visit: visit["run_at"])
+            for i, previous in enumerate(visits):
+                for current in visits[i + 1:]:
+                    overlap = current["start"] < previous["end"] and previous["start"] < current["end"]
+                    if not overlap:
+                        continue
+                    probe_restart = (
+                        previous["probe"] and not previous["exhausted"]
+                        and previous["start"] <= current["start"]
+                        and current["end"] <= previous["end"]
+                    )
+                    retry = (previous["cut"] and previous["start"] == current["start"]
+                             and previous["end"] == current["end"])
+                    span = (current["end"] - current["start"]).total_seconds() / 86400
+                    wide_latest = (
+                        current["head"] >= 45 and span <= 1.000001
+                        and current["end"] == current["run_at"] - timedelta(hours=48)
+                    )
+                    self.assertTrue(
+                        probe_restart or retry or wide_latest,
+                        "%s reread overlapping windows %s..%s and %s..%s" % (
+                            phrase, previous["start"], previous["end"], current["start"], current["end"]),
+                    )
+
+    def test_quiet_and_mid_videos_from_days_two_to_twenty_are_found_by_day_thirty(self):
+        rates = {"quiet": 0.5, "mid": 13}
+        with simulated_runs(rates, 30) as (world, _, _):
+            start, end = T0 + timedelta(days=2), T0 + timedelta(days=20, seconds=1)
+            expected = {row[0] for phrase in rates for row in world.by_phrase[phrase]
+                        if start <= row[2] < end}
+            self.assertTrue(expected)
+            self.assertGreaterEqual(len(expected & world.served_ids) / len(expected), 0.95)
+
+    def test_quiet_phrase_visits_space_out_after_probe(self):
+        with simulated_runs({"quiet": 0.5}, 45) as (_, folder, _):
+            rows = db_rows(
+                folder,
+                "SELECT run_at, probe, searches FROM funnel WHERE keyword = 'quiet' ORDER BY run_at",
+            )
+            self.assertTrue(rows[0][1])
+            visits = [datetime.fromisoformat(row[0]) for row in rows if not row[1] and row[2] > 0]
+            self.assertGreaterEqual(len(visits), 4)
+            gaps = [(later - earlier).total_seconds() / 86400 for earlier, later in zip(visits, visits[1:])]
+            self.assertTrue(all(4 <= gap <= 8 for gap in gaps), gaps)
+
+    def test_quiet_and_mid_anomalies_are_snapshotted_within_ten_days(self):
+        rates = {"quiet": 0.5, "mid": 13}
+        anomalies = {"quiet": [-8, -5], "mid": [-8, -5]}
+        with simulated_runs(rates, 3, anomalies=anomalies, world_seed=5) as (world, folder, _):
+            first_seen = dict(db_rows(
+                folder, "SELECT channel_id, MIN(run_at) FROM snapshots GROUP BY channel_id",
+            ))
+            expected = {}
+            for video_id in world.anomaly_video_ids:
+                row = world.record_by_id[video_id]
+                expected[row[4]] = min(row[2], expected.get(row[4], row[2]))
+            self.assertEqual(set(expected), set(first_seen))
+            for channel_id, published in expected.items():
+                observed = datetime.fromisoformat(first_seen[channel_id])
+                self.assertGreaterEqual(observed, published)
+                self.assertLessEqual(observed - published, timedelta(days=10))
+
+    def test_two_fresh_anomalies_flag_a_quiet_phrase_as_arch_anomaly(self):
+        anomalies = {"quiet": [-8, -5]}
+        with simulated_runs({"quiet": 1}, 2, anomalies=anomalies) as (_, folder, _):
+            flagged = db_rows(
+                folder, "SELECT arch FROM funnel WHERE keyword = 'quiet' AND arch = 1",
+            )
+            self.assertTrue(flagged)
+
+    def test_quota_cut_probe_retries_without_losing_the_historical_cohort(self):
+        rates = {f"mid{i:02}": 13 for i in range(14)}
+        rates.update({"quiet": 0.5, "target": 13})
+        # This cohort is already indexable at T0; the live day-2-to-20 cohort is checked separately through day 30.
+        # The extra time there covers the 48-hour index lag and quiet phrase cadence.
+        with simulated_runs(rates, 21, budget=30, planner_seed=93) as (world, folder, _):
+            first_day = [call for call in world.search_requests if call["at"] == T0]
+            self.assertEqual(len(first_day), 31)
+            self.assertEqual(sum(call["accepted"] for call in first_day), 30)
+            self.assertEqual(first_day[29]["q"], "target")
+            self.assertIsNone(first_day[29]["token"])
+            self.assertEqual(first_day[30]["q"], "target")
+            self.assertIsNotNone(first_day[30]["token"])
+            self.assertEqual(world.search_attempts[T0.date()], 31)
+            quota_row = db_rows(
+                folder,
+                "SELECT probe, cut FROM funnel WHERE run_at = ? AND keyword = 'target'",
+                (finder.stamp(T0),),
+            )
+            self.assertEqual(quota_row, [(1, 1)])
+            self.assertEqual(db_rows(folder, "SELECT complete FROM runs WHERE run_at = ?", (finder.stamp(T0),)),
+                             [(0,)])
+
+            start, end = T0 - timedelta(days=20), T0 - timedelta(days=2)
+            expected = {row[0] for phrase in rates for row in world.by_phrase[phrase]
+                        if start <= row[2] < end}
+            self.assertTrue(expected)
+            self.assertGreaterEqual(len(expected & world.served_ids) / len(expected), 0.95)
+
+    def test_padding_is_bounded_and_quiet_topic_estimates_remain_known(self):
+        rates = {f"quiet{i}": 0.5 for i in range(5)}
+        with simulated_runs(rates, 1, padding=True) as (world, folder, _):
+            requests = [call for call in world.search_requests if call["at"] == T0]
+            self.assertLessEqual(len(requests), 100)
+            for phrase in rates:
+                pages = [call for call in requests if call["q"] == phrase]
+                returned = [video_id for call in pages for video_id in call["returned_ids"]]
+                on_topic = [video_id for video_id in returned if video_id in world.record_by_id]
+                self.assertGreaterEqual(len(returned), 40)
+                self.assertTrue(on_topic)
+                self.assertLessEqual(sum(video_id in world.record_by_id for video_id in returned[-20:]), 1)
+                self.assertLessEqual(len(pages), finder.MAX_SEARCH_PAGES)
+            cores = db_rows(folder, "SELECT core FROM funnel WHERE run_at = ?", (finder.stamp(T0),))
+            self.assertGreater(sum(core is not None for (core,) in cores), len(rates) / 2)
