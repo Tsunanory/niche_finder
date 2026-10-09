@@ -58,3 +58,25 @@ def suggest_rows(videos: dict, anomaly_ids: set, run_at: str) -> list[tuple]:
             for term in sorted(seeded)
             for channel_id in sorted(by_channel)
             if term in by_channel[channel_id]]
+
+
+def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
+    """Summarize terms by distinct channels in the recent run window."""
+    from datetime import timedelta
+
+    from finder import stamp
+
+    start = stamp(now - timedelta(days=SUGGEST_DAYS))
+    end = stamp(now)
+    rows = con.execute(
+        "SELECT term, COUNT(DISTINCT CASE WHEN anomaly = 1 THEN channel_id END), "
+        "COUNT(DISTINCT channel_id) FROM suggest_hits WHERE run_at >= ? AND run_at <= ? GROUP BY term",
+        (start, end),
+    )
+    out = []
+    for term, anomaly_channels, channels in rows:
+        if anomaly_channels < SUGGEST_MIN_CHANNELS:
+            continue
+        out.append({"term": term, "added": "", "anomaly_channels": anomaly_channels, "channels": channels,
+                    "share": anomaly_channels / channels, "example_url": ""})
+    return out

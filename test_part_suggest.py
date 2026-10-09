@@ -1,5 +1,22 @@
 import importlib
+import sqlite3
 import unittest
+from datetime import datetime
+
+
+def database():
+    con = sqlite3.connect(":memory:")
+    con.execute("""CREATE TABLE suggest_hits (
+        run_at TEXT NOT NULL, term TEXT NOT NULL, channel_id TEXT NOT NULL, anomaly INTEGER NOT NULL,
+        PRIMARY KEY (run_at, term, channel_id))""")
+    con.execute("""CREATE TABLE snapshots (
+        run_at TEXT NOT NULL, channel_id TEXT NOT NULL, url TEXT NOT NULL,
+        PRIMARY KEY (run_at, channel_id))""")
+    return con
+
+
+def hit(con, run_at, term, channel_id, anomaly):
+    con.execute("INSERT INTO suggest_hits VALUES (?, ?, ?, ?)", (run_at, term, channel_id, anomaly))
 
 
 def function(name):
@@ -52,6 +69,35 @@ class SuggestRowsTests(unittest.TestCase):
         self.assertEqual(got, [
             (run_at, "western gothic", "anomaly", 1),
             (run_at, "western gothic", "ordinary", 0),
+        ])
+
+
+class SuggestionsTests(unittest.TestCase):
+    def test_counts_distinct_channels_in_the_inclusive_14_day_window(self):
+        suggestions = function("suggestions")
+        self.assertIsNotNone(suggestions, "suggestions must exist")
+        if suggestions is None:
+            return
+        con = database()
+        self.addCleanup(con.close)
+        for row in (
+            ("2026-09-25T12:00:00+00:00", "western gothic", "a1", 1),
+            ("2026-10-01T12:00:00+00:00", "western gothic", "a1", 0),
+            ("2026-10-02T12:00:00+00:00", "western gothic", "a2", 1),
+            ("2026-10-02T12:00:00+00:00", "western gothic", "o1", 0),
+            ("2026-10-03T12:00:00+00:00", "western gothic", "o1", 0),
+            ("2026-10-02T12:00:00+00:00", "single anomaly", "a3", 1),
+            ("2026-10-10T12:00:00+00:00", "future term", "a4", 1),
+            ("2026-10-10T12:00:00+00:00", "future term", "a5", 1),
+            ("2026-09-24T12:00:00+00:00", "old term", "a6", 1),
+            ("2026-09-24T12:00:00+00:00", "old term", "a7", 1),
+        ):
+            hit(con, *row)
+
+        got = suggestions(con, datetime.fromisoformat("2026-10-09T12:00:00+00:00"), [], lambda term: False)
+
+        self.assertEqual([(r["term"], r["anomaly_channels"], r["channels"], r["share"]) for r in got], [
+            ("western gothic", 2, 3, 2 / 3),
         ])
 
 
