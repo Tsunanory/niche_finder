@@ -1,5 +1,6 @@
 """Database-side search-cursor draft extracted from the arena spec."""
 from spec_reference import *  # TEMPORARY: names this part does not own (cursor_after, key_score, weight_of, growth, constants); the integrator deletes this line
+import finder
 
 FUNNEL_V5 = (("searches", "INTEGER"), ("window_from", "TEXT"), ("window_to", "TEXT"), ("probe", "INTEGER"),
              ("exhausted", "INTEGER"), ("let_go", "REAL"), ("on_topic", "INTEGER"),
@@ -22,6 +23,15 @@ NARROW_PER_DAY = 10        # the scorecard calls a phrase narrow at this many vi
 
 VIDEO_VIEWS_SQL = """CREATE TABLE IF NOT EXISTS video_views (run_at TEXT NOT NULL, video_id TEXT NOT NULL, age REAL NOT NULL, views INTEGER NOT NULL,
   full INTEGER NOT NULL, PRIMARY KEY (run_at, video_id));"""
+
+def prepare_v5(con):
+    """Add the cursor schema to a base database, keeping existing rows."""
+    finder.prepare(con)
+    have = {r[1] for r in con.execute("PRAGMA table_info(funnel)")}
+    for column, kind in FUNNEL_V5:
+        if column not in have:
+            con.execute("ALTER TABLE funnel ADD COLUMN %s %s" % (column, kind))
+    con.execute(VIDEO_VIEWS_SQL)
 
 def fresh_totals():
     return {"run_at": "", "searches": 0, "found": 0, "views_n": 0, "views_sum": 0, "ratio_n": 0, "ratio_sum": 0.0,
