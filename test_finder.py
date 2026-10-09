@@ -1525,6 +1525,396 @@ class RunCase(unittest.TestCase):
         return [p["q"] for ep, p in self.fake.calls if ep == "search"]
 
 
+def iso(at):
+    return at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+def dated(ids, at):
+    published = iso(at)
+    return [(video_id, published) for video_id in ids]
+
+class PageErrorFake(FakeAPI):
+    """Keep FakeAPI's date filtering, but refuse one selected page until toggled off."""
+
+    def __init__(self, *args, failed_query, failed_token, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.failed_query = failed_query
+        self.failed_token = failed_token
+        self.fail = True
+
+    def __call__(self, endpoint, **params):
+        if (self.fail and endpoint == "search" and params.get("q") == self.failed_query
+                and params.get("pageToken") == self.failed_token):
+            self.calls.append((endpoint, params))
+            raise http_error(429, "rateLimitExceeded")
+        return super().__call__(endpoint, **params)
+
+class CursorRunMatrixTests(RunCase):
+    def setUp(self):
+        super().setUp()
+        self.push_patch = mock.patch.object(finder, "push_sheets")
+        self.push_patch.start()
+        self.addCleanup(self.push_patch.stop)
+        finder.CALLS.clear()
+
+    def seed_visit(self, keyword, run_at, start, stop, *, found=0, searches=1, probe=0,
+                   exhausted=1, cut=0, complete=1):
+        with closing(sqlite3.connect(self.db)) as con, con:
+            finder.prepare(con)
+            run_at_s = finder.stamp(run_at)
+            con.execute("INSERT OR IGNORE INTO runs (run_at, complete) VALUES (?, ?)",
+                        (run_at_s, complete))
+            row = {column: 0 for column in finder.FUNNEL_COLUMNS}
+            row.update({
+                "run_at": run_at_s,
+                "keyword": keyword,
+                "found": found,
+                "searches": searches,
+                "window_from": finder.stamp(start),
+                "window_to": finder.stamp(stop),
+                "probe": probe,
+                "exhausted": exhausted,
+                "cut": cut,
+                "core": found if exhausted and not cut else None,
+                "core_anomalies": 0 if exhausted and not cut else None,
+                "core_fresh": 0 if exhausted and not cut else None,
+                "arch_luck": None,
+            })
+            con.execute(
+                "INSERT INTO funnel (%s) VALUES (%s)" % (
+                    ", ".join(finder.FUNNEL_COLUMNS),
+                    ", ".join("?" for _ in finder.FUNNEL_COLUMNS)),
+                tuple(row[column] for column in finder.FUNNEL_COLUMNS))
+
+    def seed_snapshot(self, channel_id, run_at, created, oldest):
+        with closing(sqlite3.connect(self.db)) as con, con:
+            finder.prepare(con)
+            run_at_s = finder.stamp(run_at)
+            con.execute("INSERT OR IGNORE INTO runs (run_at, complete) VALUES (?, 1)", (run_at_s,))
+            con.execute(
+                "INSERT OR REPLACE INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views, "
+                "top_title, top_published_at, source, white, videos, oldest_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (run_at_s, channel_id, url(channel_id), 2500, finder.stamp(created), 100,
+                 "stored", finder.stamp(oldest), finder.FROM_SEARCH, None, 1, finder.stamp(oldest)))
+
+    def search_calls(self):
+        return [params for endpoint, params in self.fake.calls if endpoint == "search"]
+
+    def latest_visit(self, keyword):
+        return self.query("SELECT * FROM funnel WHERE keyword = ? ORDER BY run_at DESC LIMIT 1", keyword)[0]
+
+    def graph_fake(self, search):
+        seed_video_at = NOW - timedelta(days=4)
+        child_video_at = NOW - timedelta(days=2)
+        seed_channel = channel(
+            "C_seed", 2500, "UU_seed", created=iso(NOW - timedelta(days=10)))
+        child_channel = channel(
+            "C_child", 2100, "UU_child", created=iso(NOW - timedelta(days=10)))
+        videos = {
+            "v_seed": video("v_seed", "C_seed", "PT1H", title="calm rain",
+                                    published=iso(seed_video_at), views=100),
+            "u_seed": video("u_seed", "C_seed", "PT1H", title="seed long mix",
+                                    published=iso(seed_video_at), views=100),
+            "u_child": video("u_child", "C_child", "PT1H", title="child long mix",
+                                     published=iso(child_video_at), views=80),
+        }
+        return FakeAPI(
+            search=search,
+            videos=videos,
+            channels={"C_seed": seed_channel, "C_child": child_channel},
+            playlists={
+                ("UULF_seed", None): page([iso(seed_video_at)], ids=["u_seed"]),
+                ("UULF_child", None): page([iso(child_video_at)], ids=["u_child"]),
+            },
+            sections={"C_seed": ["C_child"]})
+
+    def test_new_probe_uses_thirty_days_and_two_pages_then_retries_daywise(self):
+        initial_start = NOW - timedelta(days=32)
+        ids = ["probe_%03d" % n for n in range(125)]
+        self.fake = FakeAPI(search={("fresh", None): dated(
+            ids, NOW - timedelta(days=31) + timedelta(hours=12))})
+
+        self.run_finder(["fresh"], NOW)
+
+        first_calls = self.search_calls()
+        first = self.latest_visit("fresh")
+        self.assertEqual(len(first_calls), 2)
+        self.assertEqual([call.get("pageToken") for call in first_calls], [None, "50"])
+        self.assertEqual(first_calls[0]["publishedAfter"], iso(initial_start))
+        self.assertEqual(first_calls[0]["publishedBefore"], iso(NOW - timedelta(days=2)))
+        self.assertEqual((first["probe"], first["searches"], first["found"], first["exhausted"]),
+                         (1, 2, 100, 0))
+        self.assertEqual(first["window_from"], finder.stamp(initial_start))
+        self.assertEqual(first["window_to"], finder.stamp(NOW - timedelta(days=2)))
+
+        retry_at = NOW + timedelta(days=1)
+        retry_end = retry_at - timedelta(days=2)
+        retry_start = max(initial_start, retry_end - timedelta(days=30))
+        self.fake.calls.clear()
+        self.run_finder(["fresh"], retry_at)
+
+        retry_calls = self.search_calls()
+        retry = self.latest_visit("fresh")
+        self.assertEqual(len(retry_calls), 2)
+        self.assertEqual([call.get("pageToken") for call in retry_calls], [None, "50"])
+        self.assertEqual(retry_calls[0]["publishedAfter"], iso(retry_start))
+        self.assertEqual(retry_calls[0]["publishedBefore"], iso(retry_start + timedelta(days=1)))
+        self.assertEqual((retry["probe"], retry["searches"], retry["window_from"], retry["window_to"]),
+                         (0, 2, finder.stamp(retry_start), finder.stamp(retry_start + timedelta(days=1))))
+
+    def test_catch_up_windows_are_at_most_eight_days_and_adjacent(self):
+        self.seed_visit("mid", NOW - timedelta(days=1),
+                        NOW - timedelta(days=20), NOW - timedelta(days=10))
+        self.fake = FakeAPI(search={("mid", None): []})
+
+        self.run_finder(["mid"], NOW)
+        first = self.latest_visit("mid")
+        first_start = finder.datetime.fromisoformat(first["window_from"])
+        first_stop = finder.datetime.fromisoformat(first["window_to"])
+        self.assertEqual((first_stop - first_start).total_seconds() / 86400, 8)
+
+        self.run_finder(["mid"], NOW + timedelta(days=7))
+        second = self.latest_visit("mid")
+        second_start = finder.datetime.fromisoformat(second["window_from"])
+        second_stop = finder.datetime.fromisoformat(second["window_to"])
+        self.assertEqual(second_start, first_stop)
+        self.assertLessEqual((second_stop - second_start).total_seconds() / 86400, 8)
+
+    def test_quiet_phrase_waits_for_its_seven_day_window(self):
+        self.seed_visit("quiet", NOW - timedelta(days=1),
+                        NOW - timedelta(days=9), NOW - timedelta(days=8))
+        self.fake = FakeAPI(search={("quiet", None): []})
+
+        early = self.run_finder(["quiet"], NOW)
+        self.assertTrue(early["idle"])
+        self.assertEqual(self.search_calls(), [])
+
+        due_at = NOW + timedelta(days=1)
+        due = self.run_finder(["quiet"], due_at)
+        visit = self.latest_visit("quiet")
+        self.assertFalse(due["idle"])
+        self.assertEqual(len(self.search_calls()), 1)
+        self.assertEqual(visit["window_from"], finder.stamp(NOW - timedelta(days=8)))
+        self.assertEqual(visit["window_to"], finder.stamp(due_at - timedelta(days=2)))
+
+    def test_wide_phrase_gets_newest_day_then_a_second_page_only_below_eighty(self):
+        ids = ["wide_%03d" % n for n in range(125)]
+        published = NOW - timedelta(days=2) - timedelta(hours=12)
+        self.seed_visit("wide", NOW - timedelta(days=1),
+                        NOW - timedelta(days=4), NOW - timedelta(days=3),
+                        found=50, exhausted=1)
+        self.fake = FakeAPI(search={("wide", None): dated(ids, published)})
+        self.run_finder(["wide"], NOW)
+
+        calls = self.search_calls()
+        row = self.latest_visit("wide")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([call.get("pageToken") for call in calls], [None, "50"])
+        self.assertEqual(calls[0]["publishedAfter"], iso(NOW - timedelta(days=3)))
+        self.assertEqual(calls[0]["publishedBefore"], iso(NOW - timedelta(days=2)))
+        self.assertEqual((row["searches"], row["head_found"], row["found"], row["exhausted"]),
+                         (2, 50, 100, 0))
+
+
+    def test_wide_second_page_stops_when_this_run_reaches_eighty_in_rolling_day(self):
+        ids = ["wide_%03d" % n for n in range(125)]
+        published = NOW - timedelta(days=2) - timedelta(hours=12)
+        self.seed_visit("wide", NOW - timedelta(days=3),
+                        NOW - timedelta(days=4), NOW - timedelta(days=3),
+                        found=50, exhausted=1)
+        spent_at = NOW - timedelta(hours=23)
+        self.seed_visit("spent", spent_at, NOW - timedelta(days=10),
+                        NOW - timedelta(days=9), searches=79)
+        self.fake = FakeAPI(search={("wide", None): dated(ids, published)})
+
+        self.run_finder(["wide"], NOW)
+
+        calls = self.search_calls()
+        row = self.latest_visit("wide")
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("pageToken", calls[0])
+        self.assertEqual(row["searches"], 1)
+
+    def test_search_budget_is_one_hundred_and_budget_use_is_not_a_quota_error(self):
+        keywords = ["budget_%03d" % n for n in range(finder.SEARCH_BUDGET + 1)]
+        self.fake = FakeAPI(search={(keyword, None): [] for keyword in keywords})
+
+        stats = self.run_finder(keywords, NOW)
+
+        self.assertEqual(len(self.search_calls()), finder.SEARCH_BUDGET)
+        self.assertEqual(stats["keywords"], finder.SEARCH_BUDGET)
+        self.assertFalse(stats["quota_hit"])
+        self.assertTrue(stats["table"])
+        run = self.query("SELECT complete FROM runs WHERE run_at = ?", finder.stamp(NOW))[0]
+        self.assertEqual(run["complete"], 1)
+        saved = {row["keyword"] for row in self.query("SELECT keyword FROM funnel WHERE run_at = ?",
+                                                       finder.stamp(NOW))}
+        self.assertEqual(len(saved), finder.SEARCH_BUDGET)
+        self.assertNotIn(keywords[-1], saved)
+
+    def test_twenty_hour_pause_holds_but_a_new_phrase_overrides_it(self):
+        recent = NOW - timedelta(hours=1)
+        self.seed_visit("quiet", recent, NOW - timedelta(days=9),
+                        NOW - timedelta(days=8))
+        self.fake = FakeAPI(search={("new", None): []})
+
+        paused = self.run_finder(["quiet"], NOW)
+        self.assertTrue(paused["recent"])
+        self.assertEqual(self.search_calls(), [])
+
+        self.fake.calls.clear()
+        bypassed = self.run_finder(["quiet", "new"], NOW)
+        self.assertFalse(bypassed["recent"])
+        self.assertEqual([call["q"] for call in self.search_calls()], ["new"])
+        self.assertEqual(self.latest_visit("new")["probe"], 1)
+
+    def test_idle_run_rechecks_known_channels_crawls_writes_table_and_completes(self):
+        self.seed_visit("quiet", NOW - timedelta(days=1),
+                        NOW - timedelta(days=9), NOW - timedelta(days=8))
+        self.seed_snapshot("C_seed", NOW - timedelta(days=3),
+                           NOW - timedelta(days=10), NOW - timedelta(days=4))
+        self.fake = self.graph_fake(search={})
+        now = NOW
+
+        with mock.patch.object(finder, "CRAWL_DEPTH", 1):
+            stats = self.run_finder(["quiet"], now)
+
+        self.assertTrue(stats["idle"])
+        self.assertTrue(stats["table"])
+        self.assertEqual(self.search_calls(), [])
+        self.assertIn("C_seed", self.fake.ids_requested("channels"))
+        self.assertIn("C_seed", self.fake.sections_requested())
+        self.assertEqual(stats["crawled"], 1)
+        run = self.query("SELECT complete FROM runs WHERE run_at = ?", finder.stamp(now))[0]
+        self.assertEqual(run["complete"], 1)
+
+    def test_429_on_third_search_preserves_prior_rows_and_retries_the_new_probe(self):
+        self.fake = FakeAPI(search={
+            ("a", None): [],
+            ("b", None): [],
+            ("c", None): ("error", 429, "rateLimitExceeded"),
+        })
+
+        first_stats = self.run_finder(["a", "b", "c"], NOW)
+        first_calls = self.search_calls()
+        self.assertEqual([call["q"] for call in first_calls], ["a", "b", "c"])
+        self.assertTrue(first_stats["quota_hit"])
+        self.assertEqual(first_stats["keywords"], 2)
+        first_rows = {row["keyword"]: row for row in self.query(
+            "SELECT * FROM funnel WHERE run_at = ?", finder.stamp(NOW))}
+        self.assertEqual(set(first_rows), {"a", "b"})
+        self.assertEqual([first_rows[k]["cut"] for k in ("a", "b")], [0, 0])
+        self.assertEqual(self.query("SELECT complete FROM runs WHERE run_at = ?",
+                                    finder.stamp(NOW))[0]["complete"], 0)
+
+        retry_at = NOW + timedelta(days=1)
+        self.fake.search[("c", None)] = []
+        self.fake.calls.clear()
+        self.run_finder(["a", "b", "c"], retry_at)
+        retry = self.latest_visit("c")
+        retry_start = retry_at - timedelta(days=32)
+        self.assertEqual([call["q"] for call in self.search_calls()], ["c"])
+        self.assertEqual(retry["probe"], 1)
+        self.assertEqual(retry["window_from"], finder.stamp(retry_start))
+
+    def test_429_on_probe_page_two_marks_cut_and_retries_from_probe_start(self):
+        ids = ["cut_%03d" % n for n in range(101)]
+        published = NOW - timedelta(days=31) + timedelta(hours=12)
+        self.fake = PageErrorFake(
+            search={("probe", None): dated(ids, published)},
+            failed_query="probe", failed_token="50")
+
+        first_stats = self.run_finder(["probe"], NOW)
+        first = self.latest_visit("probe")
+        original_start = NOW - timedelta(days=32)
+        self.assertTrue(first_stats["quota_hit"])
+        self.assertEqual(len(self.search_calls()), 2)
+        self.assertEqual((first["probe"], first["cut"], first["searches"], first["found"]), (1, 1, 1, 50))
+        self.assertEqual(first["window_from"], finder.stamp(original_start))
+        self.assertIsNone(first["core"])
+
+        retry_at = NOW + timedelta(days=1)
+        expected_start = max(original_start, retry_at - timedelta(days=32))
+        self.fake.fail = False
+        self.fake.calls.clear()
+        retry_stats = self.run_finder(["probe"], retry_at)
+        retry_calls = self.search_calls()
+        retry = self.latest_visit("probe")
+        self.assertFalse(retry_stats["quota_hit"])
+        self.assertEqual([call.get("pageToken") for call in retry_calls], [None, "50"])
+        self.assertEqual(retry_calls[0]["publishedAfter"], iso(expected_start))
+        self.assertEqual(retry_calls[0]["publishedBefore"], iso(expected_start + timedelta(days=1)))
+        self.assertEqual((retry["probe"], retry["cut"], retry["searches"], retry["window_from"]),
+                         (0, 0, 2, finder.stamp(expected_start)))
+
+    def test_arch_anomaly_is_flagged_sorted_first_and_logged(self):
+        arch_at = NOW - timedelta(days=7)
+        other_at = NOW - timedelta(days=6)
+        self.fake = FakeAPI(
+            search={
+                ("lofi", None): dated(["v_arch"], arch_at),
+                ("jazz", None): dated(["v_other"], other_at),
+            },
+            videos={
+                "v_arch": video("v_arch", "C_arch", "PT1H", title="lofi ambient",
+                                        published=iso(arch_at), views=120),
+                "u_arch": video("u_arch", "C_arch", "PT1H", title="archive long mix",
+                                        published=iso(arch_at), views=100),
+                "v_other": video("v_other", "C_small", "PT1H", title="jazz piano",
+                                         published=iso(other_at), views=90),
+            },
+            channels={
+                "C_arch": channel("C_arch", 2500, "UU_arch", created=iso(NOW - timedelta(days=10))),
+                "C_small": channel("C_small", 500, "UU_small", created=iso(NOW - timedelta(days=10))),
+            },
+            playlists={("UULF_arch", None): page([iso(arch_at)], ids=["u_arch"])})
+
+        with self.assertLogs("finder", level="INFO") as logs:
+            self.run_finder(["lofi", "jazz"], NOW)
+
+        phrase_sheet = dict(self.book())["Фразы"]
+        run_label = finder.label(finder.stamp(NOW))
+        active = [row + [None] * (len(finder.PHRASE_HEAD) - len(row))
+                  for row in phrase_sheet[1:] if row[0] == run_label]
+        arch_col = finder.PHRASE_HEAD.index("Архианомалия")
+        self.assertEqual([row[1] for row in active], ["lofi", "jazz"])
+        self.assertEqual([len(row) for row in active], [27, 27])
+        self.assertTrue(active[0][arch_col])
+        self.assertFalse(active[1][arch_col])
+        stored = {row["keyword"]: row for row in self.query(
+            "SELECT * FROM funnel WHERE run_at = ?", finder.stamp(NOW))}
+        self.assertEqual(stored["lofi"]["arch"], 1)
+        self.assertIsNotNone(stored["lofi"]["arch_luck"])
+        self.assertEqual(stored["jazz"]["arch"], 0)
+        message = "\n".join(record.getMessage() for record in logs.records)
+        self.assertIn("Архианомалии этого запуска", message)
+        self.assertIn("lofi", message)
+
+    def test_shared_search_root_gives_each_phrase_half_of_one_crawl_discovery(self):
+        self.fake = self.graph_fake(search={
+            ("phrase one", None): dated(["v_seed"], NOW - timedelta(days=4)),
+            ("phrase two", None): dated(["v_seed"], NOW - timedelta(days=4)),
+        })
+        captured = []
+        crawl = finder.crawl
+
+        def record_seeds(con, seeds, *args):
+            seeds = list(seeds)
+            captured.extend(seeds)
+            return crawl(con, seeds, *args)
+
+        with mock.patch.object(finder, "CRAWL_DEPTH", 1), mock.patch.object(
+                finder, "crawl", side_effect=record_seeds):
+            stats = self.run_finder(["phrase one", "phrase two"], NOW)
+
+        self.assertEqual(stats["crawled"], 1)
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(set(captured[0][4]), {"phrase one", "phrase two"})
+        credit = {row["keyword"]: row["crawl_anomalies"] for row in self.query(
+            "SELECT keyword, crawl_anomalies FROM funnel WHERE run_at = ?", finder.stamp(NOW))}
+        self.assertEqual(credit, {"phrase one": 0.5, "phrase two": 0.5})
+
+
 class RunTest(RunCase):
     def test_two_successful_empty_searches_are_saved_when_the_third_hits_quota(self):
         self.fake.search = {("a", None): search_page([]), ("b", None): search_page([]),
