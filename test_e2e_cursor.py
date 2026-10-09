@@ -4,6 +4,7 @@ import statistics
 import tempfile
 import unittest
 import urllib.error
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -25,70 +26,139 @@ def api_time(value):
 
 
 class FakeYouTube:
-    def __init__(self, rates, seed=7, now=T0, history_days=120, future_days=30):
-        self.rng = random.Random(seed)
-        self.seed, self.now = seed, now
-        self.records, self.by_phrase_day = [], defaultdict(list)
+    def __init__(self, rates, seed=7, now=T0, history_days=120, future_days=30,
+                 anomalies=None, budget=100, padding=False):
+        self.rng, self.seed, self.now = random.Random(seed), seed, now
+        self.records, self.record_by_id = [], {}
+        self.by_phrase, self.by_phrase_dates = defaultdict(list), defaultdict(list)
+        self.by_phrase_day = defaultdict(list)
+        self.by_channel, self.by_channel_dates, self.channel_meta = defaultdict(list), defaultdict(list), {}
+        self.anomaly_channels, self.anomaly_video_ids = {}, set()
         self.real_ids, self.padding_videos, self.query_ids = set(), {}, {}
         self.tokens, self.token_number = {}, 0
-        self.served_ids = set()
-        self.budget, self.padding, self.search_attempts = 100, False, Counter()
-        for phrase, rate in rates.items():
+        self.served_ids, self.search_attempts, self.search_requests = set(), Counter(), []
+        self.budget, self.padding = budget, padding
+        next_anomaly = 0
+        for phrase_index, (phrase, rate) in enumerate(rates.items()):
+            ordinary = "C%04d" % phrase_index
+            self.channel_meta[ordinary] = (500, now - timedelta(days=180), "Ordinary " + phrase)
+            anomaly_days = set((anomalies or {}).get(phrase, ()))
             for day in range(-history_days, future_days):
                 count = int(rate) + (self.rng.random() < rate % 1)
-                for _ in range(count):
+                if day in anomaly_days:
+                    count = max(count, 1)
+                for item_index in range(count):
                     published = now + timedelta(days=day)
-                    video_id = "v%07d" % len(self.records)
+                    video_id = "v%08d" % len(self.records)
+                    if day in anomaly_days and item_index == 0:
+                        channel_id = "A%06d" % next_anomaly
+                        next_anomaly += 1
+                        title = "Anomaly " + phrase
+                        self.channel_meta[channel_id] = (2500, published, title)
+                        self.anomaly_channels[channel_id] = published
+                        self.anomaly_video_ids.add(video_id)
+                    else:
+                        channel_id = ordinary
                     chance = self.rng.random()
                     hours = (self.rng.uniform(0, 3) if chance < .92 else
                              self.rng.uniform(3, 24) if chance < .99 else self.rng.uniform(24, 48))
-                    row = (video_id, phrase, published, published + timedelta(hours=hours))
+                    row = (video_id, phrase, published, published + timedelta(hours=hours), channel_id)
                     self.records.append(row)
-                    self.real_ids.add(video_id)
+                    self.record_by_id[video_id] = row
+                    self.by_phrase[phrase].append(row)
+                    self.by_phrase_dates[phrase].append(published)
                     self.by_phrase_day[(phrase, day)].append(video_id)
+                    self.by_channel[channel_id].append(row)
+                    self.by_channel_dates[channel_id].append(published)
+
+    def _offset(self, kind, signature, token):
+        if token is None:
+            return 0
+        token_kind, token_signature, offset = self.tokens[token]
+        if token_kind != kind or token_signature != signature:
+            raise AssertionError("page token belongs to another query")
+        return offset
+
+    def _next_token(self, kind, signature, offset):
+        self.token_number += 1
+        token = "p%07d" % self.token_number
+        self.tokens[token] = (kind, signature, offset)
+        return token
 
     def __call__(self, endpoint, **params):
-        if endpoint != "search":
-            raise AssertionError("unexpected endpoint " + endpoint)
-        self.search_attempts[self.now.date()] += 1
-        if self.search_attempts[self.now.date()] > self.budget:
-            raise http_error(429, "rateLimitExceeded", "defaultSearchListPerDayPerProject")
-        phrase = params["q"]
-        start = datetime.fromisoformat(params["publishedAfter"].replace("Z", "+00:00"))
-        end = datetime.fromisoformat(params["publishedBefore"].replace("Z", "+00:00"))
-        signature = (phrase, start, end)
-        token = params.get("pageToken")
-        if token is None:
-            offset = 0
-        else:
-            token_signature, offset = self.tokens[token]
-            if token_signature != signature:
-                raise AssertionError("page token belongs to another query")
-        matches = [row[0] for row in self.records
-                   if row[1] == phrase and start <= row[2] < end and row[3] <= self.now]
-        shuffle_seed = self.seed + sum((i + 1) * ord(c) for i, c in enumerate(repr(signature)))
-        random.Random(shuffle_seed).shuffle(matches)
-        ids = matches[offset:offset + 50]
-        real_ids = ids[:]
-        if self.padding:
-            query_id = self.query_ids.setdefault(signature, len(self.query_ids))
-            first_padding = max(0, offset + len(ids) - len(matches))
-            for index in range(first_padding, first_padding + 50 - len(ids)):
-                video_id = "pad%04d%08d" % (query_id, index)
-                ids.append(video_id)
-                self.padding_videos[video_id] = video_item(
-                    video_id, "C_padding", "PT25M", title=str(query_id * 100000 + index),
-                    channel_title=str(query_id * 100000 + index), published=api_time(start), tags=[])
-        next_token = None
-        if self.padding or offset + 50 < len(matches):
-            self.token_number += 1
-            next_token = "p%07d" % self.token_number
-            self.tokens[next_token] = (signature, offset + 50)
-        response = search_page_item(ids, next_token)
-        response["pageInfo"] = {"totalResults": max(1000, len(matches)) if self.padding else len(matches),
-                                 "resultsPerPage": len(ids)}
-        self.served_ids.update(real_ids)
-        return response
+        if endpoint == "search":
+            self.search_attempts[self.now.date()] += 1
+            phrase = params["q"]
+            after, before = params["publishedAfter"], params["publishedBefore"]
+            call = {"q": phrase, "after": after, "before": before, "token": params.get("pageToken"), "ids": ()}
+            self.search_requests.append(call)
+            if self.search_attempts[self.now.date()] > self.budget:
+                raise http_error(429, "rateLimitExceeded", "defaultSearchListPerDayPerProject")
+            start = datetime.fromisoformat(after.replace("Z", "+00:00"))
+            end = datetime.fromisoformat(before.replace("Z", "+00:00"))
+            signature = (phrase, start, end)
+            offset = self._offset("search", signature, params.get("pageToken"))
+            dates = self.by_phrase_dates.get(phrase, [])
+            rows = self.by_phrase.get(phrase, [])
+            lo, hi = bisect_left(dates, start), bisect_left(dates, end)
+            matches = [row[0] for row in rows[lo:hi] if row[3] <= self.now]
+            shuffle_seed = self.seed + sum((i + 1) * ord(c) for i, c in enumerate(repr(signature)))
+            random.Random(shuffle_seed).shuffle(matches)
+            ids = matches[offset:offset + 50]
+            real_ids = ids[:]
+            if self.padding:
+                query_id = self.query_ids.setdefault(signature, len(self.query_ids))
+                first_padding = max(0, offset + len(ids) - len(matches))
+                for index in range(first_padding, first_padding + 50 - len(ids)):
+                    video_id = "pad%04d%08d" % (query_id, index)
+                    ids.append(video_id)
+                    self.padding_videos[video_id] = video_item(
+                        video_id, "C_padding", "PT25M", title=str(query_id * 100000 + index),
+                        channel_title=str(query_id * 100000 + index), published=api_time(start), tags=[])
+            next_token = (self._next_token("search", signature, offset + 50)
+                          if self.padding or offset + 50 < len(matches) else None)
+            response = search_page_item(ids, next_token)
+            response["pageInfo"] = {"totalResults": max(1000, len(matches)) if self.padding else len(matches),
+                                     "resultsPerPage": len(ids)}
+            call["ids"] = tuple(real_ids)
+            self.served_ids.update(real_ids)
+            return response
+        if endpoint == "videos":
+            items = []
+            for video_id in params["id"].split(","):
+                row = self.record_by_id.get(video_id)
+                if row and row[2] <= self.now:
+                    views = max(1, int((self.now - row[2]).total_seconds() / 86400 + 1) * 100)
+                    title = "Anomaly " + row[1] if video_id in self.anomaly_video_ids else row[1]
+                    items.append(video_item(video_id, row[4], "PT30M", title=title,
+                                            channel_title=self.channel_meta[row[4]][2], views=views,
+                                            published=api_time(row[2]), tags=[]))
+                elif video_id in self.padding_videos:
+                    items.append(self.padding_videos[video_id])
+            return {"items": items}
+        if endpoint == "channels":
+            ids = params.get("id", "").split(",")
+            items = []
+            for channel_id in ids:
+                if channel_id in self.channel_meta:
+                    subs, created, title = self.channel_meta[channel_id]
+                    count = bisect_right(self.by_channel_dates[channel_id], self.now)
+                    items.append(channel_item(channel_id, subs, "UU" + channel_id, video_count=count,
+                                              title=title, created=api_time(created)))
+            return {"items": items}
+        if endpoint == "playlistItems":
+            playlist_id = params["playlistId"]
+            channel_id = playlist_id[4:]
+            dates = self.by_channel_dates.get(channel_id, [])
+            rows = self.by_channel.get(channel_id, [])[:bisect_right(dates, self.now)][::-1]
+            offset = self._offset("playlist", playlist_id, params.get("pageToken"))
+            selected = rows[offset:offset + 50]
+            next_token = self._next_token("playlist", playlist_id, offset + 50) if offset + 50 < len(rows) else None
+            return playlist_page([api_time(row[2]) for row in selected], next_token,
+                                 ids=[row[0] for row in selected], total=len(rows))
+        if endpoint == "channelSections":
+            return {"items": []}
+        raise AssertionError("unexpected endpoint " + endpoint)
 
 
 class FakeYouTubeTest(unittest.TestCase):
@@ -105,6 +175,7 @@ class FakeYouTubeTest(unittest.TestCase):
         got = [item["id"]["videoId"] for response in (first, second) for item in response["items"]]
 
         self.assertEqual(set(got), set(world.by_phrase_day[("ambient", -4)]))
+        self.assertEqual(len(got), len(set(got)))
         self.assertEqual(len(first["items"]), 50)
         self.assertEqual(len(second["items"]), 3)
         self.assertNotIn("nextPageToken", second)
@@ -113,18 +184,28 @@ class FakeYouTubeTest(unittest.TestCase):
 
     def test_index_delay_hides_a_fresh_video_until_it_is_indexed(self):
         world = FakeYouTube({"ambient": 1}, seed=7, now=T0, history_days=0, future_days=1)
-        video_id, _, published, indexed = world.records[0]
+        video_id, _, published, indexed, _ = world.records[0]
         params = {"q": "ambient", "publishedAfter": api_time(published),
                   "publishedBefore": api_time(published + timedelta(days=1))}
 
         world.now = published
         hidden = world("search", **params)
-        world.now = published + timedelta(hours=48)
+        world.now = indexed - timedelta(microseconds=1)
+        almost = world("search", **params)
+        world.now = indexed
         visible = world("search", **params)
 
         self.assertGreater(indexed, published)
         self.assertEqual(hidden["items"], [])
+        self.assertEqual(almost["items"], [])
         self.assertEqual([item["id"]["videoId"] for item in visible["items"]], [video_id])
+
+        tiers = FakeYouTube({"ambient": 1000}, seed=7, now=T0, history_days=0, future_days=1)
+        delays = [(row[3] - row[2]).total_seconds() / 3600 for row in tiers.records]
+        self.assertTrue(all(0 <= hours <= 48 for hours in delays))
+        self.assertGreater(sum(hours < 3 for hours in delays) / len(delays), .90)
+        self.assertGreater(sum(3 <= hours < 24 for hours in delays) / len(delays), .05)
+        self.assertGreater(sum(24 <= hours <= 48 for hours in delays) / len(delays), .005)
 
     def test_search_budget_refuses_the_first_attempt_past_the_limit(self):
         world = FakeYouTube({"ambient": 1}, now=T0, history_days=3, future_days=0)
@@ -139,6 +220,9 @@ class FakeYouTubeTest(unittest.TestCase):
 
         self.assertEqual(refused.exception.code, 429)
         self.assertEqual(world.search_attempts[T0.date()], 3)
+        world.now = T0 + timedelta(days=1)
+        world("search", **params)
+        self.assertEqual(world.search_attempts[world.now.date()], 1)
 
     def test_padding_keeps_returning_unrelated_results(self):
         world = FakeYouTube({"ambient": 1}, now=T0, history_days=4, future_days=0)
@@ -162,3 +246,37 @@ class FakeYouTubeTest(unittest.TestCase):
         self.assertEqual(len(set(padding_ids)), 149)
         self.assertTrue(all(video_id in world.padding_videos for video_id in padding_ids))
         self.assertGreater(responses[0]["pageInfo"]["totalResults"], 50)
+
+    def test_finder_parses_fake_videos_channels_and_long_uploads(self):
+        world = FakeYouTube({"ambient": 1}, seed=7, now=T0, history_days=10, future_days=0,
+                            anomalies={"ambient": [-7]})
+        video_id = world.by_phrase_day[("ambient", -7)][0]
+        channel_id = world.record_by_id[video_id][4]
+
+        with mock.patch.object(finder, "api", world):
+            classified = finder.classify_videos([video_id], [])
+            big, flagged = finder.big_channels([channel_id])
+            uploads = finder.long_uploads(big[0]["uploads"])
+
+        self.assertEqual(classified[video_id]["bucket"], "qualified")
+        self.assertEqual(flagged, set())
+        self.assertEqual(big[0]["subs"], 2500)
+        self.assertEqual(uploads, [(video_id, api_time(T0 - timedelta(days=7)))])
+
+        future = FakeYouTube({"ambient": 1}, seed=7, now=T0, history_days=0, future_days=2,
+                             anomalies={"ambient": [1]})
+        future_id = future.by_phrase_day[("ambient", 1)][0]
+        future_channel = future.record_by_id[future_id][4]
+        with mock.patch.object(finder, "api", future):
+            self.assertEqual(finder.classify_videos([future_id], []), {})
+            channel_before = future("channels", id=future_channel)["items"][0]
+            playlist_before = finder.long_uploads("UU" + future_channel)
+        self.assertEqual(channel_before["statistics"]["videoCount"], "0")
+        self.assertIsNone(playlist_before)
+        future.now = future.record_by_id[future_id][2]
+        with mock.patch.object(finder, "api", future):
+            self.assertEqual(finder.classify_videos([future_id], {})[future_id]["bucket"], "qualified")
+            channel_after = future("channels", id=future_channel)["items"][0]
+            playlist_after = finder.long_uploads("UU" + future_channel)
+        self.assertEqual(channel_after["statistics"]["videoCount"], "1")
+        self.assertEqual(playlist_after, [(future_id, api_time(future.record_by_id[future_id][2]))])
