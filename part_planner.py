@@ -15,7 +15,7 @@ MAX_CATCH_UP_DAYS = 8      # ... and of at most this many days
 MAX_LAG_DAYS = 30          # no phrase is read from further back than this (the depth of the probe): older days are let go
 DUE_SLACK_HOURS = 4        # runs are at least RUN_EVERY_HOURS (20) apart, not 24: a window is due 4 hours early
 SPLIT_DAYS = 1.25          # a longer window that was not read to the end is searched again from its start, short
-WIDE_FOUND = 45            # a one-day window with this many videos, or not read to the end, marks a wide phrase
+WIDE_FOUND = 45            # videos per day in a complete window, or an incomplete short window, marks a wide phrase
 DEEP_PAGES = 2             # a wide phrase gets a page 2 when the budget allows (it also measures what page 1 misses) ...
 DEEP_MAX, DEEP_UNTIL = 15, 80   # ... at most this many such searches a run, and only while the last 24 hours (this run included) hold fewer than DEEP_UNTIL
 NEW_PRIORITY = 3.0         # a never-searched phrase ranks like one that has waited 3 days
@@ -45,7 +45,7 @@ def cursor_after(visit):
     - A probe that was a sample (not read to the end, or cut): the phrase starts again from the probe's start, one day at a time.
     - A visit that an error cut: the same stretch again.
     - A window of several days that was not read to the end: again from its start, but one day.
-    wide: its last one-day window was full or not read to the end, so a second page of a one-day window is not worth a search."""
+    wide: a complete window reached WIDE_FOUND videos per day, or an incomplete short window is sampled; probes are not wide."""
     days = (visit["to"] - visit["from"]).total_seconds() / 86400
     if visit["probe"] and (visit["cut"] or not visit["exhausted"]):
         return {"cursor": visit["from"], "length": MIN_WINDOW_DAYS, "wide": False, "cap": MIN_WINDOW_DAYS}
@@ -54,8 +54,10 @@ def cursor_after(visit):
     if not visit["exhausted"] and not visit["probe"] and days > SPLIT_DAYS:
         return {"cursor": visit["from"], "length": MIN_WINDOW_DAYS, "wide": False, "cap": MIN_WINDOW_DAYS}
     length = next_window(visit["found"], days, visit["exhausted"])
+    wide = not visit["probe"] and days > 0 and (
+        (not visit["exhausted"] and days <= SPLIT_DAYS) or visit["found"] >= WIDE_FOUND * days)
     return {"cursor": visit["to"], "length": length, "cap": catch_up_days(length, visit["found"], days, visit["exhausted"]),
-            "wide": not visit["probe"] and 0 < days <= SPLIT_DAYS and (not visit["exhausted"] or visit["found"] >= WIDE_FOUND)}
+            "wide": wide}
 
 
 def pages_wanted(days, probe, wide):

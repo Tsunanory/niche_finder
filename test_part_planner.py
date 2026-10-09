@@ -102,6 +102,29 @@ class CursorAfterTests(unittest.TestCase):
         self.assertFalse(wide_for(44))
         self.assertTrue(wide_for(45))
 
+    def test_wide_threshold_is_daily_rate_for_fractional_windows(self):
+        for days, found, expected in (
+            (1.25, 50, False),
+            (1.25, 57, True),
+            (20 / 24, 37, False),
+            (20 / 24, 38, True),
+        ):
+            with self.subTest(days=days, found=found):
+                result = M.cursor_after({
+                    "from": START, "to": START + timedelta(days=days), "found": found,
+                    "exhausted": True, "probe": False, "cut": False,
+                })
+                self.assertEqual(result["wide"], expected)
+
+    def test_complete_multiday_window_uses_daily_wide_threshold(self):
+        for found, expected in ((135, True), (132, False)):
+            with self.subTest(found=found):
+                result = M.cursor_after({
+                    "from": START, "to": START + timedelta(days=3), "found": found,
+                    "exhausted": True, "probe": False, "cut": False,
+                })
+                self.assertEqual(result["wide"], expected)
+
 
 class PlanVisitsTests(unittest.TestCase):
     def test_new_phrase_gets_one_thirty_day_probe(self):
