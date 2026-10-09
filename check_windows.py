@@ -11,7 +11,7 @@ import finder
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="Compare one search window with its daily searches.")
+    parser = argparse.ArgumentParser(description="Сравнить окно поиска с отдельными сутками.")
     parser.add_argument("--phrase", action="append", required=True)
     parser.add_argument("--days", type=int, default=7)
     parser.add_argument("--end-days-ago", type=int, default=2)
@@ -54,8 +54,8 @@ def read_query(keyword, start, stop, state):
             break
         params = {
             "part": "id", "type": "video", "videoDuration": "long", "order": "relevance",
-            "maxResults": 50, "publishedAfter": start.isoformat(timespec="seconds"),
-            "publishedBefore": stop.isoformat(timespec="seconds"), "q": keyword,
+            "maxResults": 50, "publishedAfter": finder.stamp(start),
+            "publishedBefore": finder.stamp(stop), "q": keyword,
             "videoCategoryId": finder.MUSIC_CATEGORY, "regionCode": "US", "relevanceLanguage": "en",
         }
         if token:
@@ -114,7 +114,7 @@ def report(phrase, start, end, window, daily):
     else:
         missed = extra = None
         comparison = "сравнение неполное; потерю и лишние надёжно не оцениваю"
-    print("%s: %s .. %s; по суткам %d видео, целым окном %d; %s; %s" % (
+    print("%s: %s .. %s UTC; по суткам %d видео, целым окном %d; %s; %s" % (
         phrase, start.date(), end.date(), len(daily_ids), len(window["ids"]), comparison, "; ".join(detail)))
     return daily_ids, missed, extra, [window, *daily], complete
 
@@ -131,7 +131,7 @@ def main(argv=None, now=None):
 
     print("План проверки окон:")
     for phrase in args.phrase:
-        print("- %s: %s .. %s; дней %d; ожидается %d поисков, максимум %d вызовов." % (
+        print("- %s: %s .. %s UTC; дней %d; ожидается %d поисков, максимум %d вызовов." % (
             phrase, start.date(), end.date(), args.days, 1 + args.days, 5 * (1 + args.days)))
     print("Всего: %d ожидаемых поисков; максимум %d вызовов; лимит запуска %d." % (
         expected, worst, args.max_searches))
@@ -155,6 +155,10 @@ def main(argv=None, now=None):
         comparisons.append(report(phrase, start, end, window, daily))
         if state["stop"]:
             break
+
+    for phrase in args.phrase[len(comparisons):]:
+        print("%s: %s .. %s UTC; запросы не запускались из-за остановки; сравнение неполное." % (
+            phrase, start.date(), end.date()))
 
     if state["stop"] == "limit":
         print("Достигнут лимит поиска (%d попыток); отчёт частичный." % state["used"])

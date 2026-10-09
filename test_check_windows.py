@@ -85,6 +85,7 @@ class CheckWindowsTest(TestCase):
 
         self.assertEqual(status, 0)
         self.assertIn("План", out.getvalue())
+        self.assertIn("UTC", out.getvalue())
         self.assertEqual(calls, [])
         self.assertEqual(reads, [])
 
@@ -223,3 +224,15 @@ class CheckWindowsTest(TestCase):
         self.assertEqual(len(calls), 2)
         self.assertIn("фактически 1 ID", out)
         self.assertIn("totalResults неизвестно", out)
+
+    def test_complete_pair_summary_survives_cap_and_unstarted_phrase_is_reported(self):
+        api, calls = fake_search(videos_by_day(1, 100, datetime(2026, 10, 6, 12, tzinfo=timezone.utc)))
+        _, out, _ = run_check(
+            ["--phrase", "alpha", "--phrase", "beta", "--phrase", "gamma",
+             "--days", "1", "--yes", "--max-searches", "5"], api)
+
+        self.assertEqual(len(calls), 5)
+        self.assertIn("Сводка по завершённым сравнениям: окно потеряло 0 из 100 видео", out)
+        self.assertIn("\ngamma: 2026-10-06 .. 2026-10-07", out)
+        self.assertIn("Вердикт не делаю", out)
+        self.assertNotIn("MAX_WINDOW_DAYS =", out)
