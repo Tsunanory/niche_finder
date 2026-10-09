@@ -99,3 +99,11 @@ def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
         ).fetchone()
         row["example_url"] = snapshot[0] if snapshot else ""
     return out
+
+
+def suggest_sheet_of(con, now, phrases, blocked) -> tuple:
+    """Build the suggestions tab rows and display widths."""
+    rows = [[row["term"], row["added"], row["anomaly_channels"], row["channels"], f"{row['share']:.0%}",
+             row["example_url"]]
+            for row in suggestions(con, now, phrases, blocked)]
+    return "Подсказки", SUGGEST_WIDTHS, [SUGGEST_HEAD, *rows]

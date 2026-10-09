@@ -224,5 +224,50 @@ class SuggestionsTests(unittest.TestCase):
 
         self.assertEqual(got[0]["example_url"], "https://example.test/a1-new")
 
+
+class SuggestSheetTests(unittest.TestCase):
+    def test_writes_date_after_term_and_formats_share_as_percent(self):
+        suggest_sheet_of = function("suggest_sheet_of")
+        self.assertIsNotNone(suggest_sheet_of, "suggest_sheet_of must exist")
+        if suggest_sheet_of is None:
+            return
+        con = database()
+        self.addCleanup(con.close)
+        run_at = "2026-10-09T12:00:00+00:00"
+        hit(con, run_at, "western gothic", "a1", 1)
+        hit(con, run_at, "western gothic", "a2", 1)
+
+        with patch("finder.label", side_effect=lambda value: value.replace("T", " ")):
+            got = suggest_sheet_of(con, datetime.fromisoformat(run_at), [], lambda term: False)
+
+        self.assertEqual(got, (
+            "Подсказки",
+            [32, 14, 18, 13, 15, 45],
+            [
+                ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных",
+                 "Пример канала"],
+                ["western gothic", "2026-10-09", 2, 2, "100%", ""],
+            ],
+        ))
+        self.assertLessEqual(len(got[2]) - 1, 20)
+
+    def test_empty_hits_return_only_the_header(self):
+        suggest_sheet_of = function("suggest_sheet_of")
+        self.assertIsNotNone(suggest_sheet_of, "suggest_sheet_of must exist")
+        if suggest_sheet_of is None:
+            return
+        con = database()
+        self.addCleanup(con.close)
+
+        got = suggest_sheet_of(con, datetime.fromisoformat("2026-10-09T12:00:00+00:00"), [], lambda term: False)
+
+        self.assertEqual(got, (
+            "Подсказки",
+            [32, 14, 18, 13, 15, 45],
+            [["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных",
+              "Пример канала"]],
+        ))
+
+
 if __name__ == "__main__":
     unittest.main()
