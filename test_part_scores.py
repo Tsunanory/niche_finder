@@ -1,5 +1,7 @@
 import part_scores as M
 
+from datetime import datetime, timedelta
+import math
 import unittest
 
 
@@ -67,6 +69,99 @@ class KeyScoreTests(unittest.TestCase):
         slow = {"ratio_n": 10, "ratio_sum": 30, "ex_found": 0, "ex_days": 100_000, "best": 0}
         self.assertLess(M.phrase_rate(slow, 6), 1.5)
         self.assertEqual(M.key_score(slow, 6), 4.0)
+
+
+class ArchAnomalyTests(unittest.TestCase):
+    def test_binomial_chances_match_the_spec_examples(self):
+        self.assertAlmostEqual(M.chance(12, 2, 0.08), 0.25, delta=0.005)
+        self.assertAlmostEqual(M.chance(12, 3, 0.08), 0.065, delta=0.001)
+        self.assertAlmostEqual(M.chance(35, 3, 0.08), 0.54, delta=0.005)
+        self.assertAlmostEqual(M.chance(35, 6, 0.08), 0.06, delta=0.005)
+
+    def test_chance_stays_finite_and_between_zero_and_one_for_small_p(self):
+        for n in range(1, 51):
+            for k in range(n + 1):
+                result = M.chance(n, k, 0.01)
+                self.assertTrue(math.isfinite(result))
+                self.assertGreaterEqual(result, 0.0)
+                self.assertLessEqual(result, 1.0)
+
+    def test_arch_base_includes_prior_and_respects_its_floor(self):
+        self.assertEqual(M.arch_base(0, 0), 0.05)
+        self.assertEqual(M.arch_base(0, 100), 0.025)
+        self.assertEqual(M.arch_base(0, 1_000_000), 0.01)
+
+    def test_default_flags_a_small_set_with_a_fresh_anomaly(self):
+        self.assertEqual(M.ARCH_CHANCE, 1.0)
+        flagged, luck = M.is_archanomaly(12, 3, 2, 1, 0.08)
+        self.assertTrue(flagged)
+        self.assertAlmostEqual(luck, 0.25, delta=0.005)
+
+    def test_chance_filter_keeps_only_the_unlikely_set(self):
+        old = M.ARCH_CHANCE
+        try:
+            M.ARCH_CHANCE = 0.2
+            self.assertFalse(M.is_archanomaly(12, 3, 2, 1, 0.08)[0])
+            self.assertTrue(M.is_archanomaly(12, 3, 3, 1, 0.08)[0])
+        finally:
+            M.ARCH_CHANCE = old
+
+    def test_known_unknown_and_size_boundaries_control_the_flag(self):
+        self.assertFalse(M.is_archanomaly(12, 3, 3, 0, 0.08)[0])
+        self.assertFalse(M.is_archanomaly(None, 3, 1, 1, 0.08)[0])
+        self.assertTrue(M.is_archanomaly(50, 10, 1, 1, 0.08)[0])
+        self.assertFalse(M.is_archanomaly(51, 10, 1, 1, 0.08)[0])
+        self.assertFalse(M.is_archanomaly(50, 9.99, 1, 1, 0.08)[0])
+        self.assertFalse(M.is_archanomaly(1, 0, 1, 1, 0.08)[0])
+
+
+class TopicEstimateTests(unittest.TestCase):
+    def test_real_hits_before_padding_give_on_topic_size(self):
+        hits = [True] * 6 + [False] * 34
+        self.assertEqual(M.topic_end(hits), 6)
+
+    def test_no_hit_or_hits_in_the_tail_leave_size_unknown(self):
+        self.assertIsNone(M.topic_end([False] * 40))
+        self.assertIsNone(M.topic_end([True] * 6 + [False] * 14 + [True] * 20))
+
+    def test_one_stray_tail_hit_is_allowed_but_two_are_not(self):
+        one_tail_hit = [True] * 6 + [False] * 19 + [True] + [False] * 14
+        two_tail_hits = [True] * 6 + [False] * 18 + [True, True] + [False] * 14
+        self.assertEqual(M.topic_end(one_tail_hit), 7)
+        self.assertIsNone(M.topic_end(two_tail_hits))
+
+    def test_fewer_than_forty_results_leave_size_unknown(self):
+        self.assertIsNone(M.topic_end([True] * 6 + [False] * 33))
+
+
+class PhraseWordTests(unittest.TestCase):
+    def test_all_content_words_are_required_and_substrings_match(self):
+        self.assertFalse(M.holds_words("acoustic guitar lesson", ["fingerstyle", "guitar"]))
+        self.assertTrue(M.holds_words("fingerstyle guitars", ["fingerstyle", "guitar"]))
+
+    def test_stop_words_and_short_tokens_are_removed_from_meaningful_phrases(self):
+        self.assertEqual(M.phrase_words("fingerstyle music and guitar playlist"), ["fingerstyle", "guitar"])
+        self.assertEqual(M.phrase_words("12 string guitar"), ["string", "guitar"])
+
+    def test_twelve_string_and_numeric_string_are_a_known_miss(self):
+        words = M.phrase_words("twelve string guitar")
+        self.assertFalse(M.holds_words("12 string guitar", words))
+
+
+class GrowthTests(unittest.TestCase):
+    def test_double_growth_and_growth_from_zero(self):
+        to = datetime(2026, 1, 29)
+        history = [(to - timedelta(days=20), 20, 10), (to - timedelta(days=5), 40, 10)]
+        from_zero = [(to - timedelta(days=20), 0, 10), (to - timedelta(days=5), 30, 10)]
+        self.assertEqual(M.growth(history, to), 2.0)
+        self.assertEqual(M.growth(from_zero, to), 99.0)
+
+    def test_growth_needs_ten_days_in_each_period_and_thirty_videos(self):
+        to = datetime(2026, 1, 29)
+        short_period = [(to - timedelta(days=20), 20, 9), (to - timedelta(days=5), 40, 10)]
+        few_videos = [(to - timedelta(days=20), 10, 10), (to - timedelta(days=5), 10, 10)]
+        self.assertEqual(M.growth(short_period, to), "")
+        self.assertEqual(M.growth(few_videos, to), "")
 
 
 if __name__ == "__main__":
