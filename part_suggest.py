@@ -39,3 +39,22 @@ def candidate_terms(video: dict) -> set[str]:
             continue
         terms.add(term)
     return terms
+
+
+def suggest_rows(videos: dict, anomaly_ids: set, run_at: str) -> list[tuple]:
+    """Return one hit row per qualified channel and anomaly-seeded term."""
+    by_channel = {}
+    seeded = set()
+    for video in videos.values():
+        if video.get("bucket") != "qualified":
+            continue
+        channel_id = video["channel_id"]
+        terms = candidate_terms(video)
+        by_channel.setdefault(channel_id, set()).update(terms)
+        if channel_id in anomaly_ids:
+            seeded.update(terms)
+
+    return [(run_at, term, channel_id, int(channel_id in anomaly_ids))
+            for term in sorted(seeded)
+            for channel_id in sorted(by_channel)
+            if term in by_channel[channel_id]]
