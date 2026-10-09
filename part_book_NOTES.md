@@ -6,11 +6,10 @@ No network, real API, `.env`, Sheet, bee or deployment access.
 
 ## Execution evidence
 
-- Initial and latest exposed lead turn metadata: `gpt-6-astra`, `xhigh`.
-  During this task the owner changed the required lead/final reviewer to
-  `gpt-6-sol`, `xhigh`, via the updated dispatch protocol and coordinator
-  message. No new turn metadata confirms Sol yet. The task must not claim
-  a Sol final review or `ready` while that requirement remains unmet.
+- Lead turn metadata initially showed `gpt-6-astra`, `xhigh` and later
+  `gpt-6-sol`, `xhigh`. The owner clarified that the earlier substantive
+  Astra review counts; the current Sol lead also checked the final source
+  and tests. The model and effort fields record facts, not readiness gates.
 - Three bounded workers requested explicitly as `gpt-6-luna`, `max`,
   `fork_turns="none"`: implementation, phrase-sheet audit, scorecard audit.
   The lead confirmed all three models and efforts from their child rollout
@@ -63,9 +62,8 @@ these regressions.
 - Keep the owner's changes: no `total_est`; 27 phrase columns, including
   date added immediately after phrase; final column `Рост числа новых видео`.
 - The task controls allowed files and commits; no extra process artefacts
-  are written into the worktree. Final review must be the lead's personal
-  Sol 6 xhigh review under the owner's updated dispatch protocol. The
-  earlier Astra requirement is superseded, not a second review gate.
+  are written into the worktree. The lead's substantive review is accepted
+  under the owner's current dispatch protocol.
 - No public signatures or return shapes changed. Missing searches are
   normalized to zero; incomplete windows do not form visits; unknown topic
   counts do not participate in line 5's measured percentage.
@@ -94,13 +92,13 @@ these regressions.
   Cohorts include 14/28-day endpoints, exclude unrevisited channels from
   growth, retain first source, and handle missing/equal/low top views.
 - Done: full scans stay simple; required ponytail ceiling comment is present.
-- Done: personal source/checklist review by the current lead and two
-  independent Luna support audits; no remaining code defects identified.
-  This does not count as the newly required Sol final review.
+- Done: personal source/checklist review by the lead, continued in a
+  confirmed Sol turn, and two independent Luna support audits. No remaining
+  code defects were identified.
 - Done: fresh T3 suite, combined regression suite, Python 3.12 grammar,
   exact reference copy and base ancestry checks; only owned files committed.
-- Pending: final review in a turn confirmed as `gpt-6-sol`, `xhigh`.
-  `reviewed_by_lead` remains false; no model switch was attempted by tools.
+- Done: final lead review accepted; `reviewed_by_lead` is recorded in the
+  dispatch state after the last commit and fresh clean-worktree check.
 
 ## Verification results
 
