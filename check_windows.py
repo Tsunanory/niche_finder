@@ -17,7 +17,18 @@ def parse_args(argv=None):
     parser.add_argument("--end-days-ago", type=int, default=2)
     parser.add_argument("--yes", action="store_true")
     parser.add_argument("--max-searches", type=int, default=40)
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if len(args.phrase) > 4:
+        parser.error("укажите не больше четырёх --phrase")
+    if any(not phrase.strip() for phrase in args.phrase):
+        parser.error("--phrase не может быть пустой")
+    if args.days < 1:
+        parser.error("--days должно быть положительным")
+    if args.end_days_ago < 0:
+        parser.error("--end-days-ago не может быть отрицательным")
+    if not 1 <= args.max_searches <= 100:
+        parser.error("--max-searches должно быть от 1 до 100")
+    return args
 
 
 def load_api_key():
@@ -64,9 +75,11 @@ def read_query(keyword, start, stop, state):
             return {"ids": ids, "total": total, "ended": False, "attempted": attempted,
                     "error": state["stop"]}
         if page_number == 0:
-            value = response.get("pageInfo", {}).get("totalResults")
+            page_info = response.get("pageInfo")
+            value = page_info.get("totalResults") if isinstance(page_info, dict) else None
             total = value if type(value) is int and value >= 0 else None
-        for item in response.get("items", []):
+        items = response.get("items")
+        for item in items if isinstance(items, list) else []:
             try:
                 video_id = item["id"]["videoId"]
             except finder.BAD_ITEM:

@@ -56,7 +56,7 @@ def run_check(args, fake_api):
     out, err = StringIO(), StringIO()
     with TemporaryDirectory() as folder:
         base = Path(folder)
-        (base / ".env").write_text("YT_API_KEY=test-key-do-not-print\n", encoding="utf-8")
+        (base / ".env").write_text("YT_API_KEY='test-key-do-not-print'\n", encoding="utf-8-sig")
         with patch.object(finder, "BASE", base), patch.object(finder, "API_KEY", ""), \
                 patch.object(finder, "PAUSE", 0), patch.object(finder, "api", fake_api), \
                 redirect_stdout(out), redirect_stderr(err):
@@ -81,8 +81,7 @@ class CheckWindowsTest(TestCase):
             with patch.object(finder, "BASE", folder), patch.object(finder, "PAUSE", 0), \
                     patch.object(finder, "api", fake_api), patch.object(finder, "read_lines", fake_read_lines), \
                     redirect_stdout(out):
-                status = check_windows.main(["--phrase", "hurdy gurdy"], now=NOW) \
-                    if hasattr(check_windows, "main") else 0
+                status = check_windows.main(["--phrase", "hurdy gurdy"], now=NOW)
 
         self.assertEqual(status, 0)
         self.assertIn("План", out.getvalue())
@@ -117,13 +116,14 @@ class CheckWindowsTest(TestCase):
         self.assertIn("MAX_WINDOW_DAYS = 1", out)
 
     def test_padded_queries_that_do_not_end_cannot_give_a_verdict(self):
-        api, _ = fake_search(videos_by_day(4, 25), always_next=True, reported_total=25)
+        api, calls = fake_search(videos_by_day(4, 25), always_next=True, reported_total=25)
         _, out, _ = run_check(
             ["--phrase", "hurdy gurdy", "--days", "4", "--end-days-ago", "2", "--yes"], api)
 
         self.assertIn("не закончился сам", out)
         self.assertIn("сравнение неполное", out.casefold())
         self.assertNotIn("Вердикт:", out)
+        self.assertEqual(len(calls), 25)
 
     def test_max_searches_stops_on_the_exact_attempt_and_reports_partial_results(self):
         api, calls = fake_search(videos_by_day(4, 25))
@@ -159,15 +159,17 @@ class CheckWindowsTest(TestCase):
 
     def test_api_key_from_env_never_appears_in_output(self):
         secret = "test-key-do-not-print"
-        calls = []
+        calls, seen_keys = [], []
 
         def api(endpoint, **params):
             calls.append((endpoint, params))
+            seen_keys.append(finder.API_KEY)
             return {"items": [], "pageInfo": {"totalResults": secret}}
 
         _, out, err = run_check(["--phrase", "hurdy gurdy", "--days", "1", "--yes"], api)
 
         self.assertEqual(len(calls), 2)
+        self.assertEqual(seen_keys, [secret, secret])
         self.assertNotIn(secret, out + err)
 
     def test_under_one_hundred_reports_loss_but_withholds_verdict(self):
@@ -179,3 +181,45 @@ class CheckWindowsTest(TestCase):
         self.assertIn("окно потеряло 5 из 50 видео (10.0%)", out)
         self.assertIn("Мало данных", out)
         self.assertNotIn("Вердикт:", out)
+
+    def test_cli_rejects_out_of_range_counts_and_windows(self):
+        api, calls = fake_search([])
+        invalid = [
+            ["--phrase", "x", "--days", "0"],
+            ["--phrase", "x", "--end-days-ago", "-1"],
+            ["--phrase", "x", "--max-searches", "0"],
+            ["--phrase", "x", "--max-searches", "101"],
+            ["--phrase", "x"] * 5,
+            ["--phrase", ""],
+        ]
+
+        for args in invalid:
+            with self.subTest(args=args):
+                with self.assertRaises(SystemExit) as raised:
+                    run_check(args, api)
+                self.assertEqual(raised.exception.code, 2)
+        self.assertEqual(calls, [])
+
+    def test_malformed_items_and_page_info_are_skipped_safely(self):
+        calls = []
+
+        def api(endpoint, **params):
+            calls.append((endpoint, params))
+            return {
+                "items": [
+                    {"id": {"videoId": "same"}},
+                    {"id": {"videoId": "same"}},
+                    {"id": {}},
+                    None,
+                ],
+                "pageInfo": None,
+            }
+
+        try:
+            _, out, _ = run_check(["--phrase", "hurdy gurdy", "--days", "1", "--yes"], api)
+        except AttributeError:
+            self.fail("a missing pageInfo object should not abort the comparison")
+
+        self.assertEqual(len(calls), 2)
+        self.assertIn("фактически 1 ID", out)
+        self.assertIn("totalResults неизвестно", out)
