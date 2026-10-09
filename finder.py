@@ -7,8 +7,16 @@ their long videos, in four tabs by age and by how many long videos they have.
   is not searched, a video whose title or channel name contains one is dropped and only counted.
 - Pace: PAUSE (3 seconds) before every API call, searches included (the owner's pace). The one place every call goes
   through is `api()`.
-- Search: every phrase in 24-hour windows going back day by day (up to 90 days), newest first, until the 100 daily
-  searches of the project are spent.
+- Search: each phrase keeps a cursor. A new phrase probes the 30 days ending 48 hours before the run (at most 2 pages);
+  an unfinished probe restarts at its start with one-day windows. Later windows are sized for about 30 results, from
+  1 to 7 days; overdue phrases catch up in windows of up to 8 days, and work older than 30 days is let go. The queue
+  favors phrases that have waited longest, adjusted by key_score, and each run uses at most 100 search requests.
+  A non-probe one-day window is marked wide when it returns at least 45 results or is not exhausted; the flag applies
+  to its next visit. That visit reads one page first, then a second page may use spare quota, at most 15 times and
+  only while the last 24 hours (including this run) have fewer than 80 searches. Phrase matching estimates the on-topic
+  result count after classification; it does not stop search reads. One new phrase bypasses the 20-hour pause. A small
+  exhausted or estimated on-topic set with a fresh anomaly can be flagged as an arch-anomaly; its chance is displayed
+  beside the flag.
 - Long videos: what YouTube's "Videos" tab shows. Shorts never count, live streams neither. They are read from the
   channel's long-form playlist ("UULF" + the rest of its uploads playlist's id, undocumented), whose size is the
   channel's count of long videos: a channel with 270 or more does not fit. An old channel is rejected by one call, at
@@ -57,13 +65,14 @@ their long videos, in four tabs by age and by how many long videos they have.
   finds each tab by a permanent key sent with it, so the tabs may be renamed. A tag such as "Индия" is a human word;
   what it stands for (countries, languages, words; format in the file) is in `tags_ta.txt` and `tags_white.txt` and is
   unrolled behind the scenes into rules. The order of the white column is the priority.
-- Outputs: `аномалии.xlsx` (sheet "Фразы" with the per-phrase funnel, the four tabs of the newest run, then one sheet
-  per run, newest first, with all its channels, each with its subscribers, age, long videos, score, most viewed 20+
-  minute music video as of that run, white-list tag, source and the tabs it is on), `finder.db` (every run's
-  snapshots), `finder.log` (with the API calls each run spent), `last_ok.txt` (the last successful run, for the
-  30-hour alarm).
-- A complete run (no search or channel-check error) is done at most once per 20 hours; an incomplete one does not
-  count, so the next scheduled try carries on. The crawl comes after the run is saved and does not change that.
+- Outputs: `аномалии.xlsx` (27-column sheet "Фразы" with each phrase's first-seen date, cumulative searches and
+  videos, average and normalized views, key_score, its window and per-run search/new-anomaly/crawl figures, and
+  growth; the four tabs of the newest run, then one sheet per run, newest first, with every channel's subscribers,
+  age, long videos, score, most viewed 20+ minute music video as of that run, white-list tag, source, first-added
+  date, and tabs), `finder.db` (every run's snapshots), `finder.log` (with the API calls each run spent),
+  `last_ok.txt` (the last successful run, for the 30-hour alarm).
+- A complete run (no search or channel-check error) is done at most once per 20 hours unless a phrase is new; an
+  incomplete one does not count, so the next run carries on. The crawl comes after the run is saved and does not change that.
 - The last lines of a run are its summary (with the channels per tab), the API calls it spent and the long-video
   playlists it read, and, if there were any, the refusals again.
 - It calls no LLM, only the YouTube Data API.
@@ -78,14 +87,14 @@ import os
 import random
 import re
 import sqlite3
+import statistics
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from collections import Counter
-from collections.abc import Iterator
+from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -97,11 +106,50 @@ MAX_VIDEOS = 270  # long videos (those of the "Videos" tab): a channel with this
 FEW_VIDEOS = 30  # the tabs 1 and 3 hold the channels with at most this many
 MAX_AGE_DAYS = 90
 MIN_DURATION = 1200  # 20 minutes; there is no upper limit
-SEARCH_WINDOW_HOURS = 24
-SEARCH_DAYS = MAX_AGE_DAYS  # 24-hour windows, newest first, every phrase in each, until the 100 daily searches end
-# ponytail: each day re-searches the days swept the day before; remember swept days if the overlap wastes the bucket
 MUSIC_CATEGORY = "10"
-MAX_SEARCH_PAGES = 5
+SEARCH_BUDGET = 100        # search.list calls per run: the project's daily limit
+INDEX_LAG_HOURS = 48       # a window ends this long before the run: YouTube indexes late (not measured; the safe side)
+FIRST_WINDOW_DAYS = 30     # the window of a phrase never searched: the probe
+PROBE_PAGES = 2            # the probe reads at most this many pages: a sample when the phrase is wider
+MIN_WINDOW_DAYS = 1        # a later window holds about PAGE_FILL videos and is this many whole days ...
+MAX_WINDOW_DAYS = 7        # ... from 1 to 7
+MAX_SEARCH_PAGES = 5       # pages a window longer than a day may take to be read to the end
+PAGE_FILL = 30             # videos a window should hold: 60 % of a page, the rest is room for bursts
+CATCH_UP_VIDEOS = 150      # a phrase that is behind reads windows of about this many videos (3 pages) ...
+MAX_CATCH_UP_DAYS = 8      # ... and of at most this many days
+MAX_LAG_DAYS = 30          # no phrase is read from further back than this (the depth of the probe): older days are let go
+DUE_SLACK_HOURS = 4        # runs are at least RUN_EVERY_HOURS (20) apart, not 24: a window is due 4 hours early
+SPLIT_DAYS = 1.25          # a longer window that was not read to the end is searched again from its start, short
+WIDE_FOUND = 45            # a one-day window with this many videos, or not read to the end, marks a wide phrase
+DEEP_PAGES = 2             # a wide phrase gets a page 2 when the budget allows (it also measures what page 1 misses) ...
+DEEP_MAX, DEEP_UNTIL = 15, 80   # ... at most this many such searches a run, and only while the last 24 hours (this run included) hold fewer than DEEP_UNTIL
+NEW_PRIORITY = 3.0         # a never-searched phrase ranks like one that has waited 3 days
+WEIGHT_MIN, WEIGHT_MAX = 0.5, 2.0   # the order of the queue moves at most so much by key_score
+SMALL_PER_DAY, SMALL_VIDEOS = 5, 50   # a small result set (archanomaly): at most this many videos a day, and this many in all
+ARCH_CHANCE = 1.0          # archanomaly needs "by luck, at the usual rate, so many anomalies in a set this small" to happen in at most this share of cases: 1.0 = no such test
+ARCH_PRIOR_RATE, ARCH_PRIOR_VIDEOS = 0.05, 100   # the usual rate (anomaly channels a video) starts as 0.05 worth 100 videos, then follows the data
+ARCH_BASE_MIN = 0.01       # ... and is never taken lower than this
+AGE_EDGES = (3, 5, 9, 16)  # days: the age classes of the views norm
+MIN_REF = 30               # videos an age class needs before it has a norm
+VIEW_CAP = 10              # one video counts at most 10 times the median of its age class
+K_VIEWS, K_DAYS = 10, 3    # key_score: pseudo-videos at the norm, pseudo-days at the typical rate
+MIN_SCORED = 3             # videos with a norm a phrase needs before its key_score leaves 1.00
+SCORE_MAX = 10.0
+FUNNEL_V5 = (("searches", "INTEGER"), ("window_from", "TEXT"), ("window_to", "TEXT"), ("probe", "INTEGER"),
+             ("exhausted", "INTEGER"), ("let_go", "REAL"), ("on_topic", "INTEGER"),
+             ("views_n", "INTEGER"), ("views_sum", "INTEGER"), ("ratio_n", "INTEGER"), ("ratio_sum", "REAL"),
+             ("new_anomalies", "REAL"), ("crawl_anomalies", "REAL"), ("core", "INTEGER"), ("core_anomalies", "INTEGER"),
+             ("core_fresh", "INTEGER"), ("arch", "INTEGER"), ("arch_luck", "REAL"), ("head_found", "INTEGER"),
+             ("head_new", "INTEGER"), ("deep_new", "INTEGER"))
+PHRASE_HEAD = ["Дата поиска", "Фраза", "Дата добавления", "Поисков всего", "Видео всего", "Видео с просмотрами", "Просмотров в среднем",
+               "Просмотры к норме", "key_score", "Найдено видео", "Чёрный список ключевиков", "Чёрный список ЦА",
+               "Стрим или без данных", "Короче 20 минут", "Подошло", "Каналов", "Аномалий", "Прервано",
+               "Поисков в запуске", "Окно с", "Окно по", "Выдача целиком", "Видео в сутки", "Новых аномалий",
+               "Через обход", "Архианомалия", "Рост числа новых видео"]
+PHRASE_WIDTHS = [17, 25, 14, 11, 11, 13, 14, 12, 10, 15, 25, 19, 21, 17, 10, 10, 10, 10, 12, 16, 16, 12, 11, 11, 10, 14, 15]
+ACTIVE_DAYS = 30           # the typical figures count the phrases visited in the last 30 days
+NARROW_PER_DAY = 10        # the scorecard calls a phrase narrow at this many videos a day or fewer
+API_TIME = "%Y-%m-%dT%H:%M:%SZ"
 PAUSE = 3  # seconds before every API call, searches included (the owner's pace)
 CRAWL_DEPTH = 4  # steps of "featured channels" away from the found channels; 0 turns the crawl off
 UNITS_PER_RUN = 8000  # of the 10,000 daily non-search units: the crawl stops once the run has spent this many
@@ -167,6 +215,8 @@ CREATE TABLE IF NOT EXISTS funnel (
   cut INTEGER NOT NULL,
   PRIMARY KEY (run_at, keyword)
 );
+CREATE TABLE IF NOT EXISTS video_views (run_at TEXT NOT NULL, video_id TEXT NOT NULL, age REAL NOT NULL, views INTEGER NOT NULL,
+  full INTEGER NOT NULL, PRIMARY KEY (run_at, video_id));
 """
 
 
@@ -177,6 +227,10 @@ def prepare(con: sqlite3.Connection) -> None:
     for column, kind in (("source", "TEXT"), ("white", "TEXT"), ("videos", "INTEGER"), ("oldest_at", "TEXT")):
         if column not in have:
             con.execute("ALTER TABLE snapshots ADD COLUMN %s %s" % (column, kind))
+    have = {r[1] for r in con.execute("PRAGMA table_info(funnel)")}
+    for column, kind in FUNNEL_V5:
+        if column not in have:
+            con.execute("ALTER TABLE funnel ADD COLUMN %s %s" % (column, kind))
 
 
 def read_lines(path: Path) -> list[str]:
@@ -258,6 +312,15 @@ def xlsx_cell(ref: str, value) -> str:
     return '<c r="%s" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>' % (ref, text)
 
 
+def xlsx_column(number: int) -> str:
+    """Excel column name for a one-based index."""
+    letters = ""
+    while number:
+        number, remainder = divmod(number - 1, 26)
+        letters = chr(65 + remainder) + letters
+    return letters
+
+
 def write_xlsx(path: Path, sheets: list[tuple[str, list[float], list[list]]], active: int = 0) -> None:
     """A minimal Excel workbook: per sheet (name, column widths, rows), the first row frozen as the header.
 
@@ -291,9 +354,10 @@ def write_xlsx(path: Path, sheets: list[tuple[str, list[float], list[list]]], ac
             for i, (_, widths, rows) in zip(numbers, sheets):
                 cols = "".join('<col min="%d" max="%d" width="%s" customWidth="1"/>' % (c, c, w)
                                for c, w in enumerate(widths, 1))
-                data = "".join('<row r="%d">%s</row>' % (r, "".join(xlsx_cell("%s%d" % (chr(65 + c), r), v)
+                # T0-FIX: Excel columns 27+ require base-26 names; 27 phrase columns exposed the old '[' reference.
+                data = "".join('<row r="%d">%s</row>' % (r, "".join(xlsx_cell("%s%d" % (xlsx_column(c + 1), r), v)
                                                                     for c, v in enumerate(row)))
-                               for r, row in enumerate(rows, 1))  # ponytail: columns A-Z only, the tables use 12
+                               for r, row in enumerate(rows, 1))
                 selected = ' tabSelected="1"' if i - 1 == active else ""
                 z.writestr("xl/worksheets/sheet%d.xml" % i,
                            XML_HEAD + '<worksheet xmlns="%s"><sheetViews><sheetView workbookViewId="0"%s>'
@@ -576,21 +640,24 @@ def error_reason(err: Exception) -> str:
     return err.reason_code
 
 
-def search_video_ids(keyword: str, published_after: str, published_before: str) -> Iterator[str]:
+def search_page(keyword, published_after, published_before, page_token=None):
     params = {"part": "id", "type": "video", "videoDuration": "long", "order": "relevance",
               "maxResults": 50, "publishedAfter": published_after, "publishedBefore": published_before, "q": keyword,
               "videoCategoryId": MUSIC_CATEGORY, "regionCode": "US", "relevanceLanguage": "en"}
-    for _ in range(MAX_SEARCH_PAGES):
-        response = api("search", **params)
-        for item in response.get("items", []):
-            try:
-                video_id = item["id"]["videoId"]
-            except BAD_ITEM:
-                continue  # not a video, or malformed: nothing to collect
-            yield video_id
-        if not response.get("nextPageToken"):
-            return
-        params["pageToken"] = response["nextPageToken"]
+    if page_token:
+        params["pageToken"] = page_token
+    response = api("search", **params)
+    ids = []
+    for item in response.get("items", []):
+        try:
+            video_id = item["id"]["videoId"]
+        except BAD_ITEM:
+            continue  # not a video, or malformed: nothing to collect
+        if not isinstance(video_id, str) or not video_id:
+            continue  # T0-FIX: malformed ids cannot be used in later API requests
+        ids.append(video_id)
+    total = (response.get("pageInfo") or {}).get("totalResults")
+    return ids, response.get("nextPageToken"), total if isinstance(total, int) else None
 
 
 # Devanagari, then Gurmukhi to Malayalam. Left out on purpose: Bengali (0980-09FF), and the signs all scripts share,
@@ -599,6 +666,469 @@ INDIC = re.compile("[\u0900-\u094f\u0951-\u0963\u0966-\u097f\u0a00-\u0d7f]")
 # The letters Urdu has and Arabic and Persian do not. Not 06BE: in Kurdish and Uyghur that is a plain h.
 URDU = re.compile("[\u0679\u0688\u0691\u06ba\u06c1\u06d2]")
 SCRIPTS = {"in": INDIC, "pk": URDU}  # a script counts only while its country is on the list
+
+
+# === cursor: planner (spec 11.4, part T1) ===
+
+def next_window(found, days, exhausted):
+    """Whole days the next window of a phrase should cover, from its last window (`found` videos in `days` days)."""
+    if not exhausted or days <= 0:
+        return MIN_WINDOW_DAYS
+    if found == 0:
+        return MAX_WINDOW_DAYS
+    return max(MIN_WINDOW_DAYS, min(MAX_WINDOW_DAYS, int(PAGE_FILL * days / found + 1e-9)))
+
+def catch_up_days(length, found, days, exhausted):
+    """Most days one window of a phrase may cover when the phrase is behind: about CATCH_UP_VIDEOS videos at its last rate."""
+    if not exhausted or days <= 0:
+        return length + 1
+    if found == 0:
+        return MAX_CATCH_UP_DAYS
+    return min(MAX_CATCH_UP_DAYS, max(length + 1, int(CATCH_UP_VIDEOS * days / found + 1e-9)))
+
+def cursor_after(visit):
+    """{"cursor", "length", "wide", "cap"}: where a phrase goes on, given its last visit {from, to, found, exhausted, probe, cut}.
+    length: whole days to wait for the next window; cap: the most days that window may cover (more, when the phrase is behind).
+    - A probe that was a sample (not read to the end, or cut): the phrase starts again from the probe's start, one day at a time.
+    - A visit that an error cut: the same stretch again.
+    - A window of several days that was not read to the end: again from its start, but one day.
+    wide: its last one-day window was full or not read to the end, so a second page of a one-day window is not worth a search."""
+    days = (visit["to"] - visit["from"]).total_seconds() / 86400
+    if visit["probe"] and (visit["cut"] or not visit["exhausted"]):
+        return {"cursor": visit["from"], "length": MIN_WINDOW_DAYS, "wide": False, "cap": MIN_WINDOW_DAYS}
+    if visit["cut"]:
+        return {"cursor": visit["from"], "length": max(MIN_WINDOW_DAYS, math.ceil(days - 1e-9)), "wide": False, "cap": days}
+    if not visit["exhausted"] and not visit["probe"] and days > SPLIT_DAYS:
+        return {"cursor": visit["from"], "length": MIN_WINDOW_DAYS, "wide": False, "cap": MIN_WINDOW_DAYS}
+    length = next_window(visit["found"], days, visit["exhausted"])
+    return {"cursor": visit["to"], "length": length, "cap": catch_up_days(length, visit["found"], days, visit["exhausted"]),
+            "wide": not visit["probe"] and 0 < days <= SPLIT_DAYS and (not visit["exhausted"] or visit["found"] >= WIDE_FOUND)}
+
+def pages_wanted(days, probe, wide):
+    """Pages a window may take to be read to the end."""
+    if probe:
+        return PROBE_PAGES
+    if days > SPLIT_DAYS:
+        return MAX_SEARCH_PAGES
+    return 1 if wide else 2
+
+def plan_visits(keywords, memory, weights, now, rng=random):
+    """[(keyword, from, to, probe)], the phrase that has waited longest (times its weight) first.
+    memory[k] = {"cursor": datetime, "length": days, "wide": bool, "cap": days} of a phrase with a past visit."""
+    end = now - timedelta(hours=INDEX_LAG_HOURS)
+    plan = []
+    for keyword in dict.fromkeys(keywords):                        # a phrase written twice is searched once
+        seen = memory.get(keyword)
+        if seen is None:
+            plan.append((NEW_PRIORITY, keyword, end - timedelta(days=FIRST_WINDOW_DAYS), end, True))
+            continue
+        cursor = max(seen["cursor"], end - timedelta(days=MAX_LAG_DAYS))            # older than this is let go
+        if seen["wide"]:
+            cursor = max(cursor, end - timedelta(days=SPLIT_DAYS))                  # a sampled phrase: only its newest day is worth a page
+        gap = (end - cursor).total_seconds() / 86400
+        if gap < seen["length"] - DUE_SLACK_HOURS / 24 - 1e-9:
+            continue                                                # not due yet
+        stop = min(end, cursor + timedelta(days=seen["cap"]))
+        plan.append((gap * weights.get(keyword, 1.0), keyword, cursor, stop, False))
+    rng.shuffle(plan)                                              # equal ranks in random order: the sort is stable
+    plan.sort(key=lambda item: item[0], reverse=True)
+    return [(k, a, b, probe) for _, k, a, b, probe in plan]
+
+# === end cursor: planner ===
+
+# === cursor: scores and funnel rows (spec 11.4 + 11.5 growth + 11.6, part T2) ===
+
+def age_bucket(age):
+    return sum(age >= edge for edge in AGE_EDGES)
+
+def norms(rows):
+    """{age class: (cap, mean)} from rows (age, views): cap = VIEW_CAP x the median views of the class; mean = the mean
+    of the views cut at the cap. A class with fewer than MIN_REF videos has none."""
+    by_bucket = defaultdict(list)
+    for age, views in rows:
+        by_bucket[age_bucket(age)].append(views)
+    out = {}
+    for bucket, views in by_bucket.items():
+        if len(views) >= MIN_REF and (median := statistics.median(views)) > 0:
+            cap = VIEW_CAP * median
+            out[bucket] = (cap, sum(min(v, cap) for v in views) / len(views))
+    return out
+
+def ratio(age, views, table):
+    """The video's views over the normal views of videos of its age (1.0 = normal); None when its age class has no norm."""
+    entry = table.get(age_bucket(age))
+    return None if entry is None else min(views, entry[0]) / entry[1]
+
+def phrase_rate(t, typical):
+    """Videos a day of a phrase, for key_score. From its windows read to the end, pulled to the typical rate as if it
+    had K_DAYS more days of it; with no such window: the typical rate, or the biggest rate a window showed if that is more."""
+    if t["ex_days"]:
+        return (t["ex_found"] + K_DAYS * typical) / (t["ex_days"] + K_DAYS)
+    return max(typical, t["best"])
+
+def key_score(t, typical):
+    """1.00 is a typical phrase. t: the running totals of the phrase (see phrase_rows)."""
+    if t["ratio_n"] < MIN_SCORED or not typical:
+        return 1.0
+    views = (t["ratio_sum"] + K_VIEWS) / (t["ratio_n"] + K_VIEWS)
+    score = views * math.sqrt(typical / max(phrase_rate(t, typical), typical / 4))
+    return min(SCORE_MAX, max(1 / SCORE_MAX, score))
+
+def weight_of(score):
+    """How much key_score moves a phrase in the queue: from half to double."""
+    return min(WEIGHT_MAX, max(WEIGHT_MIN, math.sqrt(score)))
+
+def chance(n, k, p):
+    """How often n videos, each an anomaly channel's with probability p, would hold k or more anomaly channels: P(X >= k), X ~ Binomial(n, p)."""
+    return 1.0 if k <= 0 else sum(math.comb(n, i) * p ** i * (1 - p) ** (n - i) for i in range(k, n + 1))
+
+def arch_base(anomalies, videos):
+    """The usual anomaly channels a video: the figures of the last 30 days, with ARCH_PRIOR_VIDEOS videos at ARCH_PRIOR_RATE added."""
+    return max(ARCH_BASE_MIN, (anomalies + ARCH_PRIOR_RATE * ARCH_PRIOR_VIDEOS) / (videos + ARCH_PRIOR_VIDEOS))
+
+def is_archanomaly(core, days, anomalies, fresh, base):
+    """(flag, chance). core: videos of the result set (None when it is not known to be complete); anomalies: anomaly channels among
+    them; fresh: of those, channels no earlier run had stored. Small, a new anomaly in it, and more anomalies than luck explains."""
+    if core is None or days <= 0 or core > SMALL_VIDEOS or core / days > SMALL_PER_DAY:
+        return False, 1.0
+    luck = chance(core, anomalies, base)
+    return fresh >= 1 and luck <= ARCH_CHANCE, luck
+
+def growth(history, to):
+    """Videos a day in the last 14 days over the 14 before, for the windows of a known size that ended by `to`
+    (history: [(window_to, core, days)] of the phrase, probe left out); "" when a period has under 10 days or the two
+    have under 30 videos."""
+    recent = [(n, d) for t, n, d in history if to - timedelta(days=14) < t <= to]
+    before = [(n, d) for t, n, d in history if to - timedelta(days=28) < t <= to - timedelta(days=14)]
+    d1, d2 = sum(d for _, d in before), sum(d for _, d in recent)
+    n1, n2 = sum(n for n, _ in before), sum(n for n, _ in recent)
+    if d1 < 10 or d2 < 10 or n1 + n2 < 30:
+        return ""
+    return 99.0 if n1 == 0 else round(min(99.0, (n2 / d2) / (n1 / d1)), 1)
+
+FUNNEL_COLUMNS = ("run_at", "keyword", "found", "blacklisted", "ta", "live_or_bad", "too_short", "qualified", "channels", "anomalies",
+                  "cut", "searches", "window_from", "window_to", "probe", "exhausted", "let_go", "on_topic",
+                  "views_n", "views_sum", "ratio_n", "ratio_sum", "new_anomalies", "crawl_anomalies",
+                  "core", "core_anomalies", "core_fresh", "arch", "arch_luck", "head_found", "head_new", "deep_new")
+
+STOP_WORDS = {"and", "the", "you", "your", "for", "with", "playlist", "music", "song", "songs", "mix"}   # a video need not hold these
+
+TAIL_N, TAIL_HITS = 20, 1      # a visit's relevant results have run out when at most 1 of its last 20 holds the phrase's words
+
+def phrase_words(keyword):
+    """The words a video about the phrase should hold: letters and digits, 3 or more of them, not in STOP_WORDS."""
+    words = re.findall(r"[^\W_]+", keyword.casefold())
+    return [w for w in words if len(w) > 2 and w not in STOP_WORDS] or words
+
+def holds_words(text, words):
+    """True when the text has every one of the words (as parts of words: "guitar" is in "guitars")."""
+    return all(w in text for w in words)
+
+def topic_end(hits):
+    """hits: for the results of one visit, in the order Google gave them, True where the video holds the phrase's words.
+    When Google did not say the result set ended, this estimates it: the number of such videos if the relevant ones seem to
+    have run out (at least 2 x TAIL_N results, at least one hit, at most TAIL_HITS hits among the last TAIL_N); else None."""
+    if len(hits) < 2 * TAIL_N or not any(hits) or sum(hits[-TAIL_N:]) > TAIL_HITS:
+        return None
+    return sum(hits)
+
+def funnel_rows(now, found_by, windows, stage, videos, big_ids, anomaly_ids, known, stopped, let_go, tables, prior):
+    """(rows, views, flagged) for the INSERTs. rows: one tuple per phrase (the FUNNEL_COLUMNS), views: (run_at, video_id, age, views,
+    full) tuples, flagged: {phrase: chance} of the archanomalies. `videos`: classify_videos' dicts after the black-list and TA
+    passes ("bucket", "channel_id", "published_at", "views", "text"); `tables`: {1: the norms of videos read in windows that
+    ended, 0: of sampled ones}; `prior`: (anomaly channels, videos) of the visits of the last 30 days in earlier runs.
+    stage["head"][phrase]: how many of its videos the first page gave (the rest came from later pages)."""
+    run_at = now.isoformat(timespec="seconds")
+    facts, finders = {}, {}
+    for keyword, ids in found_by.items():
+        got = [videos.get(i, {"bucket": "live_or_bad"}) for i in ids]
+        channels = {v["channel_id"] for v in got if v["bucket"] == "qualified"} & big_ids
+        taken_back = bool(channels & stopped)                         # the channel check stopped before one of its channels
+        ended = keyword in stage["exhausted"]
+        words = phrase_words(keyword)
+        hits = ["text" in v and holds_words(v["text"], words) for v in got]               # in the order Google gave them
+        core = None if taken_back or keyword in stage["cut"] else (len(got) if ended else topic_end(hits))
+        inside = {v["channel_id"] for v, h in zip(got, hits) if v["bucket"] == "qualified" and (ended or h)} & big_ids
+        head = stage["head"].get(keyword, len(got))
+        new = lambda part: {v["channel_id"] for v in part if v["bucket"] == "qualified"} & big_ids & (anomaly_ids - set(known))
+        facts[keyword] = {"got": got, "channels": channels, "taken_back": taken_back, "hits": hits, "core": core,
+                          "inside": inside & anomaly_ids if core is not None else set(),
+                          "head": head, "head_new": new(got[:head]), "deep_new": new(got[head:]) - new(got[:head])}
+        for channel in channels & (anomaly_ids - set(known)):
+            finders.setdefault(channel, []).append(keyword)           # a new anomaly: every phrase that led to it
+    credit = Counter()
+    for channel, keywords in finders.items():
+        for keyword in keywords:
+            credit[keyword] += 1 / len(keywords)                      # shared equally: the order of the plan gives no one more
+    base = arch_base(prior[0] + sum(len(f["inside"]) for f in facts.values()),
+                       prior[1] + sum(f["core"] or 0 for f in facts.values()))
+    rows, views, flagged = [], {}, {}
+    for keyword, ids in found_by.items():
+        f = facts[keyword]
+        got, channels, taken_back, core = f["got"], f["channels"], f["taken_back"], f["core"]
+        buckets = [v["bucket"] for v in got]
+        start, stop, probe = windows[keyword]
+        if taken_back and probe:
+            continue                                                  # a probe that is not done leaves no row: it is made again
+        if taken_back:
+            stop = start                                              # the window is not done: it is searched again
+        full = int(keyword in stage["exhausted"])
+        days = (stop - start).total_seconds() / 86400
+        fresh = len(f["inside"] - set(known))
+        arch, luck = is_archanomaly(core, days, len(f["inside"]), fresh, base)
+        if arch:
+            flagged[keyword] = luck
+        figures = [0, 0, 0, 0.0]                                      # videos with views, their views, videos with a norm, their ratios
+        for v in got:
+            if v["bucket"] != "qualified" or v.get("views") is None or v.get("published_at") is None or taken_back:
+                continue
+            age = max(0.0, (now - v["published_at"]).total_seconds() / 86400)
+            figures[0] += 1
+            figures[1] += v["views"]
+            if (r := ratio(age, v["views"], tables[full])) is not None:
+                figures[2] += 1
+                figures[3] += r
+        rows.append((run_at, keyword, len(ids), buckets.count("blacklisted"), buckets.count("ta"), buckets.count("live_or_bad"),
+                     buckets.count("too_short"), buckets.count("qualified"), len(channels), len(channels & anomaly_ids),
+                     int(keyword in stage["cut"]), stage["pages"][keyword], start.isoformat(timespec="seconds"),
+                     stop.isoformat(timespec="seconds"), int(probe), int(full and not taken_back),
+                     let_go.get(keyword, 0.0), sum(f["hits"]), *figures,
+                     round(credit[keyword], 4), 0.0, core, len(f["inside"]) if core is not None else None,
+                     fresh if core is not None else None, int(arch), round(luck, 4) if arch else None,
+                     *((f["head"], len(f["head_new"]), len(f["deep_new"])) if not taken_back else (None, None, None))))
+        if not taken_back:
+            for i, v in zip(ids, got):
+                if v["bucket"] == "qualified" and v.get("views") is not None and v.get("published_at") is not None:
+                    old = views.get(i)
+                    views[i] = (run_at, i, max(0.0, (now - v["published_at"]).total_seconds() / 86400), v["views"],
+                                max(full, old[4] if old else 0))
+    return rows, list(views.values()), flagged
+
+# === end cursor: scores and funnel rows ===
+
+# === cursor: phrase book and scorecard (spec 11.5, part T3) ===
+
+def fresh_totals():
+    return {"run_at": "", "searches": 0, "found": 0, "views_n": 0, "views_sum": 0, "ratio_n": 0, "ratio_sum": 0.0,
+            "ex_found": 0, "ex_days": 0.0, "best": 0.0}
+
+def phrase_rows(con, until=None):
+    """(rows, last). rows: one dict per visit of the funnel (rows of before this version have no window and are left out),
+    oldest first, each with "days" and "t", the running totals of its phrase up to and including the visit.
+    last: {keyword: totals after its last visit}. `until`: only visits at or before this run_at.
+    A visit whose result set is known to be complete (row["core"] is not None) feeds ex_found / ex_days, the phrase's rate."""
+    con.row_factory = sqlite3.Row
+    sql = "SELECT * FROM funnel WHERE window_from IS NOT NULL" + ("" if until is None else " AND run_at <= ?")
+    total, rows = defaultdict(fresh_totals), []
+    for r in con.execute(sql + " ORDER BY run_at, keyword", () if until is None else (until,)):
+        row = dict(r)
+        row["days"] = (datetime.fromisoformat(row["window_to"]) - datetime.fromisoformat(row["window_from"])).total_seconds() / 86400
+        t = total[row["keyword"]]
+        t["run_at"] = row["run_at"]
+        t["searches"] += row["searches"]
+        t["found"] += row["found"]
+        for key in ("views_n", "views_sum", "ratio_n", "ratio_sum"):
+            t[key] += row[key] or 0
+        if row["days"] > 0:
+            t["best"] = max(t["best"], row["found"] / row["days"])
+            if row["core"] is not None:
+                t["ex_found"] += row["core"]
+                t["ex_days"] += row["days"]
+        row["t"] = dict(t)
+        rows.append(row)
+    return rows, dict(total)
+
+def typical_rate(last):
+    """The typical videos a day: the median over the phrases visited in the last ACTIVE_DAYS days that have a window with a known size."""
+    if not last:
+        return 0.0
+    newest = max(t["run_at"] for t in last.values())
+    since = (datetime.fromisoformat(newest) - timedelta(days=ACTIVE_DAYS)).isoformat(timespec="seconds")
+    rates = [t["ex_found"] / t["ex_days"] for t in last.values() if t["run_at"] >= since and t["ex_days"]]
+    return statistics.median(rates) if rates else 0.0
+
+def visit_of(r):
+    """The last visit of a phrase, as cursor_after takes it, from a row of phrase_rows."""
+    return {"from": datetime.fromisoformat(r["window_from"]), "to": datetime.fromisoformat(r["window_to"]), "found": r["found"],
+            "exhausted": bool(r["exhausted"]), "probe": bool(r["probe"]), "cut": bool(r["cut"])}
+
+def search_memory(con):
+    """(memory, weights) for the planner: where each phrase goes on, and how key_score moves it in the queue."""
+    rows, last = phrase_rows(con)
+    typical = typical_rate(last)
+    newest = {}
+    for row in rows:
+        newest[row["keyword"]] = row
+    memory = {k: cursor_after(visit_of(r)) for k, r in newest.items()}
+    return memory, {k: weight_of(key_score(t, typical)) for k, t in last.items()}
+
+def phrase_sheet_of(con):
+    """The tab «Фразы» as write_xlsx and push_sheets take a sheet: (name, widths, [head, *rows]). The block of the newest run
+    lists every phrase visited in the last ACTIVE_DAYS days: the ones not searched in that run with "Поисков в запуске" 0."""
+    rows, last = phrase_rows(con)
+    typical = typical_rate(last)
+    history, cells, last_to = defaultdict(list), {}, {}
+    for row in rows:
+        t, to = row["t"], datetime.fromisoformat(row["window_to"])
+        if row["core"] is not None and not row["probe"] and row["days"] > 0:
+            history[row["keyword"]].append((to, row["core"], row["days"]))
+        last_to[row["keyword"]] = to
+        score = key_score(t, typical)
+        arch = bool(row["arch"])
+        end = "да" if row["exhausted"] else ("по теме" if row["core"] is not None else "нет")
+        luck = row["arch_luck"] if arch and row["arch_luck"] is not None else 1.0       # chance by luck, 1.0 when no flag
+        cells[(row["run_at"], row["keyword"])] = {"arch": arch, "luck": luck, "score": score, "left": [
+            t["searches"], t["found"], t["views_n"], round(t["views_sum"] / t["views_n"]) if t["views_n"] else None,
+            round(t["ratio_sum"] / t["ratio_n"], 2) if t["ratio_n"] else None, round(score, 2)], "right": [
+            row["searches"], label(row["window_from"]), label(row["window_to"]), end,
+            round(row["core"] / row["days"], 1) if row["core"] is not None and row["days"] > 0 else None,
+            round(row["new_anomalies"] or 0, 2), round(row["crawl_anomalies"] or 0, 2),
+            "да (случайно в %.0f%%)" % (100 * luck) if arch else "",
+            growth(history[row["keyword"]], to)]}
+    con.row_factory = sqlite3.Row
+    newest = (con.execute("SELECT MAX(run_at) FROM funnel").fetchone() or [None])[0]
+    added = {k: label(first)[:10] for k, first in con.execute("SELECT keyword, MIN(run_at) FROM funnel GROUP BY keyword")}
+    out = []
+    if newest:
+        for r in con.execute("SELECT * FROM funnel ORDER BY run_at DESC, keyword"):
+            c = cells.get((r["run_at"], r["keyword"]))
+            out.append((r["run_at"], bool(c and c["arch"]), c["score"] if c else 0.0, r["keyword"], c["luck"] if c else 1.0,
+                        [label(r["run_at"]), r["keyword"], added[r["keyword"]], *(c["left"] if c else [None] * 6), r["found"], r["blacklisted"],
+                         r["ta"], r["live_or_bad"], r["too_short"], r["qualified"], r["channels"], r["anomalies"],
+                         "да" if r["cut"] else "", *(c["right"] if c else [None] * 9)]))
+        visited = {x[3] for x in out if x[0] == newest}
+        active_since = (datetime.fromisoformat(newest) - timedelta(days=ACTIVE_DAYS)).isoformat(timespec="seconds")
+        for keyword, t in last.items():
+            if keyword not in visited and t["run_at"] >= active_since:
+                score = key_score(t, typical)
+                out.append((newest, False, score, keyword, 1.0,
+                            [label(newest), keyword, added.get(keyword), t["searches"], t["found"], t["views_n"],
+                             round(t["views_sum"] / t["views_n"]) if t["views_n"] else None,
+                             round(t["ratio_sum"] / t["ratio_n"], 2) if t["ratio_n"] else None, round(score, 2),
+                             *[None] * 9, 0, None, None, "", None, None, None, "", growth(history[keyword], last_to[keyword])]))
+    out.sort(key=lambda x: x[3])                                       # phrase, then the keys below (each sort is stable)
+    out.sort(key=lambda x: -x[2])                                      # key_score, the big first
+    out.sort(key=lambda x: x[4])                                       # the least likely by luck first (1.0 for the rest)
+    out.sort(key=lambda x: not x[1])                                   # archanomalies first
+    out.sort(key=lambda x: x[0], reverse=True)                         # newest run first
+    return ("Фразы", PHRASE_WIDTHS, [PHRASE_HEAD, *(x[5] for x in out)])
+
+def scorecard(con):
+    """Lines for finder.log after every run: what the owner reads after a week and after a month."""
+    rows, last = phrase_rows(con)
+    if not rows:
+        return []
+    now = datetime.fromisoformat(rows[-1]["run_at"])
+    age = lambda r: (now - datetime.fromisoformat(r["run_at"])).total_seconds() / 86400
+    finds = lambda part: sum((r["new_anomalies"] or 0) + (r["crawl_anomalies"] or 0) for r in part)
+    per100 = lambda part: 100 * finds(part) / max(1, sum(r["searches"] for r in part))      # per 100 searches
+    per1000 = lambda part: 1000 * finds(part) / max(1, sum(r["found"] for r in part))        # per 1000 videos read
+    regular = [r for r in rows if not r["probe"]]                      # the probe is a one-off stock of 30 days
+    week, before = [r for r in regular if age(r) < 7], [r for r in regular if 7 <= age(r) < 14]
+    lines = ["Итоги 1. Новых аномалий (поиск и обход, без проб): последние 7 суток %.0f, на 100 поисков %.1f (поисков %d); "
+             "7 суток до них %.0f, на 100 поисков %.1f (поисков %d)" % (
+                 finds(week), per100(week), sum(r["searches"] for r in week),
+                 finds(before), per100(before), sum(r["searches"] for r in before))]
+    rate = lambda r: last[r["keyword"]]["ex_found"] / last[r["keyword"]]["ex_days"] if last[r["keyword"]]["ex_days"] else None
+    month = [r for r in regular if age(r) < 28]
+    narrow = [r for r in month if rate(r) is not None and rate(r) <= NARROW_PER_DAY]
+    wide = [r for r in month if r not in narrow]
+    lines.append("Итоги 2. За 28 суток, узкие фразы (до %d видео в сутки) против остальных: новых аномалий на 1000 прочитанных видео "
+                 "%.1f против %.1f; на 100 поисков %.1f против %.1f; находок всего %.0f против %.0f" % (
+                     NARROW_PER_DAY, per1000(narrow), per1000(wide), per100(narrow), per100(wide), finds(narrow), finds(wide)))
+    recent = [r for r in rows if age(r) < 7]
+    by_topic = [r for r in recent if r["core"] is not None and not r["exhausted"]]
+    newest_row = {}
+    for r in rows:
+        newest_row[r["keyword"]] = r
+    end_now = now - timedelta(hours=INDEX_LAG_HOURS)
+    behind = []                                                         # phrases more than a day overdue (a sampled one is never behind)
+    for k, r in newest_row.items():
+        m = cursor_after(visit_of(r))
+        late = (end_now - m["cursor"]).total_seconds() / 86400 - m["length"]
+        if age(r) < ACTIVE_DAYS and not m["wide"] and late > 1.0:
+            behind.append((late, k))
+    behind.sort()
+    lines.append("Итоги 3. Окна за 7 суток (%d): кончились по словам Google %d; по теме, оценка %d; выборка (окно в сутки не дочитано) %d; "
+                 "недочитано и взято заново %d; пропущено суток (пауза дольше %d суток) %.1f; отстают больше чем на сутки: %d фраз%s" % (
+                     len(recent), sum(1 for r in recent if r["exhausted"]), len(by_topic),
+                     sum(1 for r in recent if r["core"] is None and not r["probe"] and 0 < r["days"] <= SPLIT_DAYS),
+                     sum(1 for r in recent if not r["exhausted"] and not r["probe"] and r["days"] > SPLIT_DAYS and r["core"] is None),
+                     MAX_LAG_DAYS, sum(r["let_go"] or 0 for r in recent), len(behind),
+                     "; больше всех %s, на %.0f" % (behind[-1][1], behind[-1][0]) if behind else ""))
+    small = [r for r in rows if age(r) < 28 and r["core"] is not None and r["days"] > 0 and r["core"] <= SMALL_VIDEOS
+             and r["core"] / r["days"] <= SMALL_PER_DAY]
+    flags = sum(1 for r in small if r["arch"])
+    lines.append("Итоги 4. Малых выдач за 28 суток %d, из них со свежей аномалией %d, архианомалий %d (%.0f%% малых)" % (
+        len(small), sum(1 for r in small if (r["core_fresh"] or 0) >= 1), flags, 100 * flags / max(1, len(small))))
+    latest = [r for r in rows if r["run_at"] == rows[-1]["run_at"] and r["found"]]
+    share = [r["on_topic"] / r["found"] for r in latest if r["on_topic"] is not None]
+    if share:
+        low = sorted(latest, key=lambda r: r["on_topic"] / r["found"])[:3]
+        lines.append("Итоги 5. В этом запуске все слова фразы есть у %.0f%% найденных видео; меньше всего у: %s" % (
+            100 * sum(r["on_topic"] for r in latest) / sum(r["found"] for r in latest),
+            ", ".join("%s (%.0f%%)" % (r["keyword"], 100 * r["on_topic"] / r["found"]) for r in low)))
+    cut_run = (now - timedelta(days=14)).isoformat(timespec="seconds")
+    _, old_last = phrase_rows(con, until=cut_run)
+    old_typical = typical_rate(old_last)
+    scores = sorted(((key_score(t, old_typical), k) for k, t in old_last.items()), reverse=True)
+    third = len(scores) // 3
+    if third >= 3:
+        top, bottom = {k for _, k in scores[:third]}, {k for _, k in scores[-third:]}
+        after = [r for r in regular if r["run_at"] > cut_run]
+        a, b = [r for r in after if r["keyword"] in top], [r for r in after if r["keyword"] in bottom]
+        lines.append("Итоги 6. key_score на %s: за следующие 14 суток верхняя треть фраз (%d) дала %.1f, нижняя (%d) %.1f новых аномалий "
+                     "на 1000 прочитанных видео; находок в обеих третях %.0f (меньше 30 - вывода нет)" % (
+                         cut_run[:10], third, per1000(a), third, per1000(b), finds(a) + finds(b)))
+    grown, crawl = channel_lines(con, now)
+    if grown:
+        lines.append("Итоги 7. Каналы-находки, впервые увиденные 14-28 суток назад: %d; у %d подписчиков стало больше на 30%% и более; "
+                     "без «*» при первой встрече %d" % grown)
+    if crawl:
+        lines.append("Итоги 8. Каналы-находки за 28 суток, впервые увиденные: поиском %d, обходом %d (доля обхода %.0f%%)" % crawl)
+    deep = [r for r in rows if age(r) < 28 and not r["exhausted"] and not r["cut"] and r["searches"] >= 2 and r["head_found"] is not None]
+    if deep:
+        head, tail = sum(r["head_found"] for r in deep), sum(r["found"] - r["head_found"] for r in deep)
+        head_new, tail_new = sum(r["head_new"] or 0 for r in deep), sum(r["deep_new"] or 0 for r in deep)
+        lines.append("Итоги 9. Выдачи, не прочитанные до конца, за 28 суток (%d окон): первая страница: видео %d, новых аномалий %d (%.1f на 1000); "
+                     "вторая и дальше: видео %d, новых аномалий %d (%.1f на 1000)" % (
+                         len(deep), head, head_new, 1000 * head_new / max(1, head), tail, tail_new, 1000 * tail_new / max(1, tail)))
+    return lines
+
+def channel_lines(con, now):
+    """(grown, crawl) for Итоги 7 and 8, each None when there is nothing to say.
+    grown: (channels first seen 14 to 28 days ago and seen again, how many have 30 % more subscribers in their newest snapshot,
+    how many had no «*» in the first: subscribers not above the top video's views). crawl: (found by search, found by the walk,
+    the walk's share in %) among the channels first seen in the last 28 days."""
+    first = {}
+    for run_at, channel_id, subs, top_views, source in con.execute(
+            "SELECT run_at, channel_id, subs, top_views, source FROM snapshots ORDER BY run_at"):
+        if channel_id in first:
+            first[channel_id][3:5] = [run_at, subs]
+        else:
+            first[channel_id] = [run_at, subs, top_views is None or top_views >= subs, run_at, subs, source or FROM_SEARCH]
+    day = lambda n: (now - timedelta(days=n)).isoformat(timespec="seconds")
+    mine = [v for v in first.values() if day(28) <= v[0] <= day(14) and v[3] > v[0]]
+    grown = (len(mine), sum(1 for v in mine if v[4] >= 1.3 * v[1]), sum(1 for v in mine if v[2])) if mine else None
+    recent = [v for v in first.values() if v[0] >= day(28)]
+    walked = sum(1 for v in recent if v[5] != FROM_SEARCH)
+    crawl = (len(recent) - walked, walked, 100 * walked / len(recent)) if recent else None
+    return grown, crawl
+
+# === end cursor: phrase book and scorecard ===
+
+
+def log_scorecard() -> None:
+    """Log the scorecard; a reporting failure is a warning and never fails the run."""
+    if not (BASE / "finder.db").exists():
+        return
+    try:
+        with closing(sqlite3.connect(BASE / "finder.db")) as con:
+            prepare(con)
+            for line in scorecard(con):
+                log.info(line)
+    except Exception as err:
+        log.warning("Итоги не посчитаны: %s", err)
 
 
 def parse_ta(lines: list[str]) -> dict:
@@ -653,7 +1183,7 @@ def classify_videos(video_ids: list[str], blacklist: list[str], ta: dict | None 
     ta = NO_TA if ta is None else ta
     found, skipped = {}, []
     for i in range(0, len(video_ids), 50):
-        response = api("videos", part="contentDetails,snippet", id=",".join(video_ids[i:i + 50]))
+        response = api("videos", part="contentDetails,snippet,statistics", id=",".join(video_ids[i:i + 50]))
         for v in response.get("items", []):
             vid = "?"
             try:  # real items sometimes lack fields (a duration, say): such an item is skipped and logged below
@@ -662,6 +1192,12 @@ def classify_videos(video_ids: list[str], blacklist: list[str], ta: dict | None 
                 channel_id, title = snippet["channelId"], snippet["title"]
                 channel_title = snippet.get("channelTitle", "")
                 text = (title + " " + channel_title).casefold()
+                tags = list(map(str, snippet.get("tags") or []))
+                full_text = " ".join([title, channel_title, str(snippet.get("description") or ""), *tags]).casefold()
+                try:
+                    views = int(v["statistics"]["viewCount"])
+                except BAD_ITEM:
+                    views = None  # the count is hidden
                 duration = 0  # only read for items that are neither blacklisted, ta nor live
                 if any(term in text for term in terms):
                     bucket = "blacklisted"
@@ -673,7 +1209,9 @@ def classify_videos(video_ids: list[str], blacklist: list[str], ta: dict | None 
                 else:
                     duration = parse_duration(v["contentDetails"]["duration"])
                     bucket = "qualified" if duration >= MIN_DURATION else "too_short"
-                found[vid] = {"channel_id": channel_id, "title": title, "duration": duration, "bucket": bucket}
+                found[vid] = {"channel_id": channel_id, "title": title, "duration": duration, "bucket": bucket,
+                              "published_at": utc(snippet.get("publishedAt")), "views": views, "text": full_text,
+                              "tags": tags, "channel_title": channel_title}
             except BAD_ITEM:
                 skipped.append(vid)
     if skipped:
@@ -878,13 +1416,14 @@ def resolve_channels(entries) -> set[str]:
 
 
 def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist: list[str], ta: dict, white: list,
-          cutoff: datetime, run_at: str) -> int:
+          cutoff: datetime, run_at: str, credit: Counter | None = None) -> int:
     """Walk outward from the found channels through the channels they feature, and save the new anomalies it meets:
     channels that pass check_channel (young, or old with a first long video under 90 days ago) and have a 20+ minute
     music upload, which the search phrases never turned up. Returns how many it saved.
 
-    `seeds` are (channel id, url, white rank, young) of the channels the search stage ended with; `seen` holds every
-    channel id already looked at and grows with every id the walk meets, so nothing is checked twice. The queue serves
+    `seeds` are (channel id, url, white rank, young, roots) of the channels the search stage ended with; `roots` are
+    the phrases whose videos led to the channel. `seen` holds every channel id already looked at and grows with every id
+    the walk meets, so nothing is checked twice. The queue serves
     the white list first (the best rank), then young channels before old, then the shallow before the deep. A channel
     that passes channels.list is walked on from while CRAWL_DEPTH has steps left and YouTube does not rule out music for
     it; young or old, since an old channel may feature young ones, and an old channel that fails its check (it has no
@@ -902,10 +1441,12 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
     # ponytail: only channels that pass big_channels (1000+ subscribers, visible count) are walked on from; the crawl
     # has no row in the funnel of "Фразы"
     terms = [term.casefold() for term in blacklist]
+    # T0-FIX: an older anomaly can be found through a new seed; it is rechecked but is not a new crawl discovery.
+    previously_stored = {cid for (cid,) in con.execute("SELECT DISTINCT channel_id FROM snapshots")}
     queue: list[tuple] = []
     counter = itertools.count()  # ties go to the earlier one, and the ids are never compared
-    for channel_id, url, rank, young in seeds:
-        heapq.heappush(queue, (rank, not young, 0, next(counter), channel_id, url))
+    for channel_id, url, rank, young, roots in seeds:
+        heapq.heappush(queue, (rank, not young, 0, next(counter), channel_id, url, roots))
     opened = saved = skipped = streak = 0
     why = "в очереди ничего не осталось"
 
@@ -925,7 +1466,7 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
             if spent >= UNITS_PER_RUN:
                 why = "исчерпан бюджет единиц (%d)" % UNITS_PER_RUN
                 break
-            _, _, depth, _, channel_id, url = heapq.heappop(queue)
+            _, _, depth, _, channel_id, url, roots = heapq.heappop(queue)
             try:
                 kids = [kid for kid in featured_channels(channel_id) if kid not in seen]
                 seen.update(kids)  # also when the next call fails: a kid of a skipped node is not asked about again
@@ -959,15 +1500,19 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
                     rank = result["white"]
                     if "views" in top:  # a 20+ minute music upload: an anomaly
                         with con:
-                            saved += con.execute(
+                            added = con.execute(
                                 "INSERT OR IGNORE INTO snapshots (run_at, channel_id, url, subs, first_video_at,"
                                 " top_views, top_title, top_published_at, source, white, videos, oldest_at)"
                                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                                 (run_at, ch["channel_id"], ch["url"], ch["subs"], stamp(ch["created"]), top["views"],
                                  top["title"], top["published_at"], url, white_title(white, rank), result["videos"],
                                  result["oldest"])).rowcount
+                        saved += added
+                        if added and credit is not None and ch["channel_id"] not in previously_stored:
+                            for keyword in roots:
+                                credit[keyword] += 1 / len(roots)
                 if depth + 1 < CRAWL_DEPTH and ch["music"]:
-                    heapq.heappush(queue, (rank, not young, depth + 1, next(counter), ch["channel_id"], ch["url"]))
+                    heapq.heappush(queue, (rank, not young, depth + 1, next(counter), ch["channel_id"], ch["url"], roots))
             if opened % 50 == 0:
                 log.info("Обход: открыто каналов %d, в очереди %d, аномалий %d, потрачено единиц %d",
                          opened, len(queue), saved, sum(CALLS.values()) - CALLS["search"])
@@ -979,15 +1524,16 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
 
 
 ANOMALY_HEAD = ["Score", "*", "Ссылка на канал", "Подписчики", "Возраст (дни)", "Всего видео", "Просмотры топ-видео",
-                "Название топ-видео", "Дата топ-видео", "Белый список ЦА", "Найден через"]
-ANOMALY_WIDTHS = [9, 3, 45, 13, 14, 12, 20, 60, 15, 16, 45]
+                "Название топ-видео", "Дата топ-видео", "Белый список ЦА", "Найден через", "Дата добавления"]
+ANOMALY_WIDTHS = [9, 3, 45, 13, 14, 12, 20, 60, 15, 16, 45, 14]
 
 
 def anomaly_row(s: dict) -> list:
     """A sheet row. The "*" after the score: more subscribers than the top video has views (none known: no star)."""
     star = "*" if s["top_views"] is not None and s["top_views"] < s["subs"] else ""
     return [round(s["score"], 1), star, s["url"], s["subs"], s["age"], s["videos"], s["top_views"], s["top_title"],
-            s["top_published_at"] and s["top_published_at"][:10], s["white"], s["source"] or FROM_SEARCH]
+            s["top_published_at"] and s["top_published_at"][:10], s["white"], s["source"] or FROM_SEARCH,
+            s["added"]]
 
 
 def write_table(folder: Path, push: bool = False, white_order=()) -> bool:
@@ -1004,13 +1550,9 @@ def write_table(folder: Path, push: bool = False, white_order=()) -> bool:
         con.row_factory = sqlite3.Row
         prepare(con)
         priority = {title: index for index, title in enumerate(white_order)}
-        phrases = [[label(r["run_at"]), r["keyword"], r["found"], r["blacklisted"], r["ta"], r["live_or_bad"],
-                    r["too_short"], r["qualified"], r["channels"], r["anomalies"], "да" if r["cut"] else ""]
-                   for r in con.execute("SELECT * FROM funnel ORDER BY run_at DESC, keyword")]
-        phrase_sheet = ("Фразы", [17, 25, 15, 25, 19, 21, 17, 10, 10, 10, 10],
-                        [["Дата поиска", "Фраза", "Найдено видео", "Чёрный список ключевиков", "Чёрный список ЦА",
-                          "Стрим или без данных", "Короче 20 минут", "Подошло", "Каналов", "Аномалий", "Прервано"],
-                         *phrases])
+        phrase_sheet = phrase_sheet_of(con)
+        added = {cid: label(first)[:10] for cid, first in con.execute(
+            "SELECT channel_id, MIN(run_at) FROM snapshots GROUP BY channel_id")}
         tabs, runs = [], []
         names = set()
         for (run_at,) in con.execute("SELECT run_at FROM runs ORDER BY run_at DESC").fetchall():
@@ -1023,6 +1565,7 @@ def write_table(folder: Path, push: bool = False, white_order=()) -> bool:
             run_time = datetime.fromisoformat(run_at)
             snapshots = [dict(r) for r in con.execute("SELECT * FROM snapshots WHERE run_at = ?", (run_at,))]
             for s in snapshots:
+                s["added"] = added[s["channel_id"]]
                 created = datetime.fromisoformat(s["first_video_at"])
                 since = (s["oldest_at"] if is_old(created, run_time) else None) or s["first_video_at"]
                 s["age"] = age_days(datetime.fromisoformat(since), run_time)
@@ -1076,158 +1619,243 @@ def known_channel_stored(folder: Path, cutoff: datetime) -> bool:
 
 def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, ta: dict | None = None,
         white: list = (), banned: list[str] = ()) -> dict:
-    """One run. `banned` are the raw entries of the black list of channels (see resolve_channels)."""
+    """Search due phrase windows, recheck stored candidates, then crawl their featured channels."""
     cutoff = now - timedelta(days=MAX_AGE_DAYS)
-    white_order = [title for title, _ in white]  # the white list as titles, the most important first, for the tables
-
+    white_order = [title for title, _ in white]
     terms = [term.casefold() for term in blacklist]
     ta = NO_TA if ta is None else ta
-    words = ta["words"]  # country and language lines do not apply to a search phrase
+    words = ta["words"]
     searched = [k for k in keywords if not any(term in k.casefold() for term in terms)
-                and not (words is not None and words.search(k))]  # a copy, shuffled below
+                and not (words is not None and words.search(k))]
     skipped_keywords = len(keywords) - len(searched)
     empty = {"keywords": 0, "skipped_keywords": skipped_keywords, "videos": 0, "qualified": 0, "channels": 0,
              "anomalies": 0, "new": 0, "crawled": 0, "quota_hit": False, "stale": False, "table": False,
-             "recent": False, "tabs": [0] * len(ANOMALY_TABS), "banned": 0}
+             "recent": False, "idle": False, "tabs": [0] * len(ANOMALY_TABS), "banned": 0}
     if not searched:
         log.error("Исправьте keywords.txt, blacklist.txt или tags_ta.txt: все фразы (%d) попали в чёрные списки",
                   skipped_keywords)
         return empty
+
+    memory, weights, last, before = {}, {}, None, 0
     if (folder / "finder.db").exists():
         with closing(sqlite3.connect(folder / "finder.db")) as con:
             prepare(con)
+            memory, weights = search_memory(con)
             last = con.execute("SELECT max(run_at) FROM runs WHERE complete = 1").fetchone()[0]
-        if last and now - datetime.fromisoformat(last) < timedelta(hours=RUN_EVERY_HOURS):
+            before = con.execute("SELECT COALESCE(SUM(searches), 0) FROM funnel WHERE run_at > ?",
+                                  (stamp(now - timedelta(hours=24)),)).fetchone()[0]
+        new_phrase = any(keyword not in memory for keyword in searched)
+        if last and not new_phrase and now - datetime.fromisoformat(last) < timedelta(hours=RUN_EVERY_HOURS):
             log.info("Ничего делать не нужно: полный поиск уже был %.1f ч назад, "
                      "следующий не раньше чем через %d ч после него",
                      (now - datetime.fromisoformat(last)).total_seconds() / 3600, RUN_EVERY_HOURS)
             return {**empty, "recent": True, "table": write_table(folder, white_order=white_order)}
-    random.shuffle(searched)
-    found_by = {}  # keyword -> its video ids (a dict is an ordered set)
-    video_ids = {}  # all of them, once each
-    cut = set()  # keywords an error stopped after they had found something
-    complete = True  # no search error and no stopped channel check: only then does it count for the 20-hour pause
-    quota_hit = False
-    stale = False  # only a run whose search found nothing for want of quota can be stale
-    try:
-        for day in range(SEARCH_DAYS):
-            before, after = (now - timedelta(hours=SEARCH_WINDOW_HOURS * d) for d in (day, day + 1))
-            for index, keyword in enumerate(searched, 1):
-                ids = found_by.setdefault(keyword, {})  # registered before its first page is read
-                for video_id in search_video_ids(keyword, after.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                                                 before.strftime("%Y-%m-%dT%H:%M:%SZ")):  # one by one: a failure
-                    ids[video_id] = None                                                  # keeps the rest
-                    video_ids[video_id] = None
-    except NETWORK_ERRORS as err:
-        complete = False
-        reason = error_reason(err)
-        # a spent search bucket answers 429 rateLimitExceeded (limit defaultSearchListPerDayPerProject), not 403
-        quota_hit = "quota" in reason.lower() or (isinstance(err, urllib.error.HTTPError) and err.code == 429)
-        if found_by[keyword]:
-            cut.add(keyword)
-        else:
-            del found_by[keyword]  # it found nothing before it failed: no row for it
-        if not video_ids:
-            if not quota_hit:
-                raise  # nothing collected and not a spent quota: a bad key or config stays loud
-            if not (CRAWL_DEPTH > 0 and known_channel_stored(folder, cutoff)):
-                # the bucket may reset late (scheduled re-runs follow): a quiet no-op, the database stays untouched
-                log.info("Ничего делать не нужно: квота поиска на сегодня уже израсходована (%s), новых данных нет",
-                         reason)
-                return {**empty, "quota_hit": True, "stale": hours_since_ok(folder, now) > STALE_HOURS,
-                        "table": (write_table(folder, white_order=white_order)
-                                  if (folder / "finder.db").exists() else False)}
-            # the crawl needs no search quota: the known young channels are checked again and the walk starts from them
-            log.warning("Поиск ничего не дал: квота поиска израсходована (%s); "
-                        "проверяю известные каналы и обхожу рекомендованные", reason)
-            stale = hours_since_ok(folder, now) > STALE_HOURS  # no search worked: the alarm counts from the last one
-        else:
-            log.warning("Ничего делать не нужно: поиск остановлен на фразе %d из %d (%s), "
-                        "продолжаю с найденным: видео %d", index, len(searched), reason, len(video_ids))
 
-    banned_ids = resolve_channels(banned)  # after the search stage: its quiet no-op paths spend nothing
+    plan = plan_visits(searched, memory, weights, now)
+    idle = not plan
+    found_by: dict[str, dict[str, None]] = {}
+    video_ids: dict[str, None] = {}
+    windows, let_go = {}, {}
+    stage = {"pages": Counter(), "head": {}, "exhausted": set(), "cut": set()}
+    complete, quota_hit, stale = True, False, False
+    search_error, failed_index = None, 0
+    search_requests = 0
+    tokens = {}
+    order = [keyword for keyword, _, _, _ in plan]
+
+    def read_page(keyword, index):
+        nonlocal search_error, failed_index, complete, quota_hit, search_requests
+        found_by.setdefault(keyword, {})  # T0-FIX: retain a successful empty visit before a later request hits quota.
+        search_requests += 1
+        try:
+            ids, token, _ = search_page(keyword, windows[keyword][0].astimezone(timezone.utc).strftime(API_TIME),
+                                        windows[keyword][1].astimezone(timezone.utc).strftime(API_TIME),
+                                        tokens.get(keyword))
+        except NETWORK_ERRORS as err:
+            complete = False
+            search_error, failed_index = err, index
+            quota_hit = is_refusal(err)
+            if stage["pages"][keyword] == 0:
+                found_by.pop(keyword, None)
+            else:
+                stage["cut"].add(keyword)
+            return False
+        stage["pages"][keyword] += 1
+        tokens[keyword] = token
+        if stage["pages"][keyword] == 1:
+            stage["head"][keyword] = len(ids)
+        for video_id in ids:
+            found_by[keyword][video_id] = None
+            video_ids[video_id] = None
+        return True
+
+    for index, (keyword, start, stop, probe) in enumerate(plan, 1):
+        windows[keyword] = (start, stop, probe)
+        stage["pages"][keyword] = 0
+        old = memory.get(keyword)
+        if old and not old["wide"]:
+            let_go[keyword] = max(0.0, (start - old["cursor"]).total_seconds() / 86400)
+        days = (stop - start).total_seconds() / 86400
+        page_limit = pages_wanted(days, probe, bool(old and old["wide"]))
+        while stage["pages"][keyword] < page_limit:
+            if search_requests >= SEARCH_BUDGET:
+                break
+            if not read_page(keyword, index):
+                break
+            if not tokens[keyword]:
+                stage["exhausted"].add(keyword)
+                break
+        if search_error:
+            break
+
+    if not search_error:
+        deep = [keyword for keyword, _, _, _ in plan if memory.get(keyword, {}).get("wide")]
+        random.shuffle(deep)
+        extra = 0
+        for keyword in deep:
+            index = order.index(keyword) + 1
+            while (tokens.get(keyword) and stage["pages"][keyword] < DEEP_PAGES and extra < DEEP_MAX
+                   and before + search_requests < min(DEEP_UNTIL, SEARCH_BUDGET)):
+                if not read_page(keyword, index):
+                    break
+                extra += 1
+                if not tokens[keyword]:
+                    stage["exhausted"].add(keyword)
+            if search_error:
+                break
+
+    if search_error and not found_by:
+        reason = error_reason(search_error)
+        if not quota_hit:
+            raise search_error
+        if not (CRAWL_DEPTH > 0 and known_channel_stored(folder, cutoff)):
+            log.info("Ничего делать не нужно: квота поиска на сегодня уже израсходована (%s), новых данных нет", reason)
+            return {**empty, "quota_hit": True, "stale": hours_since_ok(folder, now) > STALE_HOURS,
+                    "table": write_table(folder, white_order=white_order) if (folder / "finder.db").exists() else False}
+        log.warning("Поиск ничего не дал: квота поиска израсходована (%s); "
+                    "проверяю известные каналы и обхожу рекомендованные", reason)
+        stale = hours_since_ok(folder, now) > STALE_HOURS
+    elif search_error:
+        reason = error_reason(search_error)
+        log.warning("Ничего делать не нужно: поиск остановлен на фразе %d из %d (%s), "
+                    "продолжаю с найденным: видео %d", failed_index, len(order), reason, len(video_ids))
+
+    asked = sum(1 / memory[k]["length"] for k in searched if k in memory)
+    log.info("Поиск: к поиску фраз %d из %d (ещё не искали %d), потрачено поисков %d из %d, прочитано фраз %d, видео %d%s",
+             len(order), len(searched), sum(probe for _, _, _, probe in plan), search_requests, SEARCH_BUDGET,
+             len(found_by), len(video_ids),
+             "; известные фразы просят не меньше %.0f поисков в сутки" % asked if asked else "")
+
+    banned_ids = resolve_channels(banned)
     videos = classify_videos(list(video_ids), blacklist, ta)
-    for v in videos.values():  # a video of a banned channel is black-listed, whatever else it is: never qualified
+    for v in videos.values():
         if v["channel_id"] in banned_ids:
             v["bucket"] = "blacklisted"
     qualified = {vid: v for vid, v in videos.items() if v["bucket"] == "qualified"}
-    found_channels = list(dict.fromkeys(v["channel_id"] for v in qualified.values()))  # in found order
-    ta_seen = {v["channel_id"] for v in videos.values() if v["bucket"] == "ta"}  # any hit removes its channel too
+    found_channels = list(dict.fromkeys(v["channel_id"] for v in qualified.values()))
+    ta_seen = {v["channel_id"] for v in videos.values() if v["bucket"] == "ta"}
+
     with closing(sqlite3.connect(folder / "finder.db")) as con:
         prepare(con)
-        # every channel an earlier run stored and that is still young (or old with a recent first long video) is checked
-        # again: each run is a full snapshot, and the channel keeps the source of its latest one (a NULL is a row of
-        # before the crawl: the search)
+        # T0-FIX: freshness means never snapshotted; RECHECK separately selects channels still eligible for a revisit.
+        prior_ids = {cid for (cid,) in con.execute("SELECT DISTINCT channel_id FROM snapshots")}
         known = {cid: source or FROM_SEARCH for cid, source in con.execute(
-            "SELECT channel_id, source FROM snapshots WHERE %s ORDER BY run_at" % RECHECK, {"cutoff": stamp(cutoff)})}
-        big, ta_channels = big_channels([c for c in dict.fromkeys([*found_channels, *known])
-                                         if c not in ta_seen and c not in banned_ids], ta, white)
+            "SELECT channel_id, source FROM snapshots WHERE %s ORDER BY run_at" % RECHECK,
+            {"cutoff": stamp(cutoff)})}
+        log.info("Известных каналов на перепроверку: %d, это около %d единиц из %d на запуск",
+                 len(known), 3 * len(known), UNITS_PER_RUN)
+        big, ta_channels = big_channels([cid for cid in dict.fromkeys([*found_channels, *known])
+                                         if cid not in ta_seen and cid not in banned_ids], ta, white)
         ta_channels |= ta_seen
-        snapshots = []
-        ranks = {}  # channel id -> its white rank (channel and long uploads), for the channels that were checked
+        snapshots, stopped = [], set()
+        ranks = {}
         for index, ch in enumerate(big, 1):
             try:
                 result = check_channel(ch, cutoff, ta, white)
-            except NETWORK_ERRORS as err:  # keep what is confirmed; a persistent outage means hundreds of slow failures
+            except NETWORK_ERRORS as err:
                 log.warning("Ничего делать не нужно: проверка каналов остановлена на %d из %d (%s), "
                             "проверенные сохранены", index, len(big), error_reason(err))
                 complete = False
+                stopped.update(c["channel_id"] for c in big[index - 1:])
                 break
             if result is None:
-                continue  # no long videos, too many of them, or an old channel whose first one is not recent
+                continue
             cid = ch["channel_id"]
-            if result.get("ta"):  # one of its long uploads hits the black list of TA
+            if result.get("ta"):
                 ta_channels.add(cid)
                 continue
             top = result["top"]
             ranks[cid] = result["white"]
-            if "views" in top and not any(term in top["title"].casefold() for term in terms):  # a 20+ min music video
+            if "views" in top and not any(term in top["title"].casefold() for term in terms):
                 source = FROM_SEARCH if cid in found_channels else known.get(cid, FROM_SEARCH)
                 snapshots.append((stamp(now), cid, ch["url"], ch["subs"], stamp(ch["created"]), top["views"],
                                   top["title"], top["published_at"], source, white_title(white, result["white"]),
                                   result["videos"], result["oldest"]))
 
-        for v in qualified.values():  # a video of a channel the black list flagged is "ta" too: the funnel adds up
+        for v in qualified.values():
             if v["channel_id"] in ta_channels:
                 v["bucket"] = "ta"
-        qualified = {vid: v for vid, v in qualified.items() if v["bucket"] == "qualified"}
+        qualified = {vid: v for vid, v in videos.items() if v["bucket"] == "qualified"}
         big_ids = {c["channel_id"] for c in big} - ta_channels
         anomaly_ids = {s[1] for s in snapshots}
-        funnel = []  # one row per keyword; a video found by two keywords counts for both
+
+        roots = defaultdict(dict)
         for keyword, ids in found_by.items():
-            got = [videos.get(i, {"bucket": "live_or_bad"}) for i in ids]  # an id the API did not return counts as bad
-            buckets = [v["bucket"] for v in got]
-            channels = {v["channel_id"] for v in got if v["bucket"] == "qualified"} & big_ids
-            funnel.append((stamp(now), keyword, len(ids), buckets.count("blacklisted"), buckets.count("ta"),
-                           buckets.count("live_or_bad"), buckets.count("too_short"), buckets.count("qualified"),
-                           len(channels), len(channels & anomaly_ids), 1 if keyword in cut else 0))
-        with con:  # one transaction: a run is all there or not at all
-            # the columns are named, so the column order of an older table cannot misplace a value
-            con.execute("INSERT INTO runs (run_at, complete) VALUES (?, ?)", (stamp(now), 1 if complete else 0))
+            for video_id in ids:
+                v = videos.get(video_id)
+                if v and v["bucket"] == "qualified":
+                    roots[v["channel_id"]][keyword] = None
+
+        prior = con.execute("SELECT COALESCE(SUM(core_anomalies), 0), COALESCE(SUM(core), 0) FROM funnel "
+                            "WHERE core IS NOT NULL AND run_at >= ?",
+                            (stamp(now - timedelta(days=ACTIVE_DAYS)),)).fetchone()
+        prior = tuple(prior)
+        since = stamp(now - timedelta(days=ACTIVE_DAYS))
+        old_views = {full: [(age, views) for age, views in con.execute(
+            "SELECT age, views FROM video_views WHERE full = ? AND run_at >= ?", (full, since))] for full in (0, 1)}
+        full_ids = {video_id for keyword in stage["exhausted"] for video_id in found_by[keyword]}
+        current_views = {0: [], 1: []}
+        for video_id, v in videos.items():
+            if v["bucket"] == "qualified" and v.get("views") is not None and v.get("published_at") is not None:
+                age = max(0.0, (now - v["published_at"]).total_seconds() / 86400)
+                current_views[int(video_id in full_ids)].append((age, v["views"]))
+        tables = {full: norms(old_views[full] + current_views[full]) for full in (0, 1)}
+        funnel, view_rows, flagged = funnel_rows(now, found_by, windows, stage, videos, big_ids, anomaly_ids,
+                                                  prior_ids, stopped, let_go, tables, prior)
+
+        with con:
+            con.execute("INSERT INTO runs (run_at, complete) VALUES (?, ?)", (stamp(now), int(complete)))
             con.executemany("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views, top_title,"
                             " top_published_at, source, white, videos, oldest_at)"
                             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", snapshots)
-            con.executemany("INSERT INTO funnel (run_at, keyword, found, blacklisted, ta, live_or_bad, too_short,"
-                            " qualified, channels, anomalies, cut) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", funnel)
+            con.executemany("INSERT INTO funnel (" + ", ".join(FUNNEL_COLUMNS) + ") VALUES (" +
+                            ", ".join("?" for _ in FUNNEL_COLUMNS) + ")", funnel)
+            con.executemany("INSERT OR REPLACE INTO video_views (run_at, video_id, age, views, full) VALUES (?, ?, ?, ?, ?)",
+                            view_rows)
 
-        if video_ids or not quota_hit:  # a successful run: the data is saved (not one that only re-checked and crawled)
+        log.info("Архианомалии этого запуска (малая выдача и в ней свежая аномалия): %s",
+                 ", ".join("%s (случайно в %.0f%%)" % (k, 100 * p) for k, p in flagged.items()) or "нет")
+        if video_ids or not quota_hit:
             (folder / "last_ok.txt").write_text(stamp(now), encoding="utf-8")
-        crawled = 0
-        # the crawl starts from every candidate the black list of TA did not flag; a channel's rank on the white list
-        # is the better of its own and its long uploads' (its uploads only if they were read: it fitted)
-        seeds = [(ch["channel_id"], ch["url"], ranks.get(ch["channel_id"], ch["white"]), ch["created"] > cutoff)
+        crawled, crawl_credit = 0, Counter()
+        seeds = [(ch["channel_id"], ch["url"], ranks.get(ch["channel_id"], ch["white"]), ch["created"] > cutoff,
+                  tuple(roots.get(ch["channel_id"], ())))
                  for ch in big if ch["channel_id"] not in ta_channels]
         if CRAWL_DEPTH > 0 and seeds:
-            write_table(folder, push=True, white_order=white_order)  # the search results are readable during the crawl
-            seen = {v["channel_id"] for v in videos.values()} | set(known) | ta_channels | banned_ids  # never walked
-            crawled = crawl(con, seeds, seen, blacklist, ta, white, cutoff, stamp(now))
+            write_table(folder, push=True, white_order=white_order)
+            seen = {v["channel_id"] for v in videos.values()} | set(known) | ta_channels | banned_ids
+            crawled = crawl(con, seeds, seen, blacklist, ta, white, cutoff, stamp(now), crawl_credit)
+            if crawl_credit:
+                with con:
+                    con.executemany("UPDATE funnel SET crawl_anomalies = ? WHERE run_at = ? AND keyword = ?",
+                                    [(round(crawl_credit[k], 4), stamp(now), k) for k in crawl_credit])
         tabs = tab_counts(con, stamp(now))
+
     return {"keywords": len(found_by), "skipped_keywords": skipped_keywords, "videos": len(video_ids),
             "qualified": len(qualified), "channels": len(big_ids), "anomalies": len(snapshots),
-            "new": sum(s[1] not in known for s in snapshots), "crawled": crawled, "quota_hit": quota_hit,
+            "new": sum(s[1] not in prior_ids for s in snapshots), "crawled": crawled, "quota_hit": quota_hit,
             "stale": stale, "table": write_table(folder, push=True, white_order=white_order), "recent": False,
-            "tabs": tabs, "banned": len(banned_ids)}
-
+            "idle": idle, "tabs": tabs, "banned": len(banned_ids)}
 
 def log_spend() -> None:
     log.info("Расход этого запуска: поисковых запросов %d (лимит 100 в сутки на весь проект), "
@@ -1278,8 +1906,9 @@ def main() -> None:
                      stats["keywords"],
                      ", каналов из чёрного списка %d" % stats["banned"] if stats["banned"] else "",  # only if any
                      "/".join(map(str, stats["tabs"])))
+        log_scorecard()
         log_spend()  # after the summary: the owner reads the last lines, and the refusals are repeated here
-        if stats["keywords"] == 0 and not stats["quota_hit"] and not stats["recent"]:
+        if stats["keywords"] == 0 and not stats["quota_hit"] and not stats["recent"] and not stats["idle"]:
             sys.exit(1)  # every phrase is blacklisted (run() logged it); a spent quota or a recent run is no failure
         if stats["stale"]:
             log.error("Проверьте интернет, ключ API и finder.log: "
