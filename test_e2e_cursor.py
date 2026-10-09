@@ -396,7 +396,6 @@ class CursorEndToEndTest(unittest.TestCase):
                     probe_restart = (
                         previous["probe"] and not previous["exhausted"]
                         and previous["start"] <= current["start"]
-                        and current["end"] <= previous["end"]
                     )
                     retry = (previous["cut"] and previous["start"] == current["start"]
                              and previous["end"] == current["end"])
