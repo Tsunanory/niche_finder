@@ -54,10 +54,10 @@ def suggest_rows(videos: dict, anomaly_ids: set, run_at: str) -> list[tuple]:
         if channel_id in anomaly_ids:
             seeded.update(terms)
 
-    return [(run_at, term, channel_id, int(channel_id in anomaly_ids))
-            for term in sorted(seeded)
-            for channel_id in sorted(by_channel)
-            if term in by_channel[channel_id]]
+    rows = [(run_at, term, channel_id, int(channel_id in anomaly_ids))
+            for channel_id, terms in by_channel.items()
+            for term in terms & seeded]
+    return sorted(rows, key=lambda row: (row[1], row[2]))
 
 
 def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
