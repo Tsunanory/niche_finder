@@ -2184,6 +2184,28 @@ class ResolveChannelsTest(unittest.TestCase):
                                                         "в этом запуске он не исключён")])
 
 
+class CrawlCreditTest(unittest.TestCase):
+    def test_new_crawl_anomaly_credits_each_origin_phrase_equally(self):
+        finder.CALLS.clear()
+        self.addCleanup(finder.CALLS.clear)
+        fake = FakeAPI(
+            channels={"C_kid": channel("C_kid", 3000, "UU_kid")},
+            videos={"u_kid": video("u_kid", "C_kid", "PT2H", views=500)},
+            playlists={("UULF_kid", None): page([ago(10)], ids=["u_kid"])},
+            sections={"C_seed": ["C_kid"]})
+        credit = finder.Counter()
+        with closing(sqlite3.connect(":memory:")) as con:
+            finder.prepare(con)
+            with mock.patch.object(finder, "api", fake):
+                try:
+                    saved = finder.crawl(con, [("C_seed", url("C_seed"), 0, True, ("x", "y"))], set(), [],
+                                         finder.NO_TA, [], NOW - timedelta(days=90), finder.stamp(NOW), credit)
+                except (TypeError, ValueError):
+                    saved = None
+        self.assertEqual(saved, 1)
+        self.assertEqual(credit, {"x": 0.5, "y": 0.5})
+
+
 class CrawlTest(RunCase):
     """The walk through "featured channels" after the search. C_seed is found by the search phrase "t": a young
     channel with one 2-hour music upload. add() makes the others; sections say who features whom."""

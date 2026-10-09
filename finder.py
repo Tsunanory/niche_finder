@@ -1383,13 +1383,14 @@ def resolve_channels(entries) -> set[str]:
 
 
 def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist: list[str], ta: dict, white: list,
-          cutoff: datetime, run_at: str) -> int:
+          cutoff: datetime, run_at: str, credit: Counter | None = None) -> int:
     """Walk outward from the found channels through the channels they feature, and save the new anomalies it meets:
     channels that pass check_channel (young, or old with a first long video under 90 days ago) and have a 20+ minute
     music upload, which the search phrases never turned up. Returns how many it saved.
 
-    `seeds` are (channel id, url, white rank, young) of the channels the search stage ended with; `seen` holds every
-    channel id already looked at and grows with every id the walk meets, so nothing is checked twice. The queue serves
+    `seeds` are (channel id, url, white rank, young, roots) of the channels the search stage ended with; `roots` are
+    the phrases whose videos led to the channel. `seen` holds every channel id already looked at and grows with every id
+    the walk meets, so nothing is checked twice. The queue serves
     the white list first (the best rank), then young channels before old, then the shallow before the deep. A channel
     that passes channels.list is walked on from while CRAWL_DEPTH has steps left and YouTube does not rule out music for
     it; young or old, since an old channel may feature young ones, and an old channel that fails its check (it has no
@@ -1409,8 +1410,8 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
     terms = [term.casefold() for term in blacklist]
     queue: list[tuple] = []
     counter = itertools.count()  # ties go to the earlier one, and the ids are never compared
-    for channel_id, url, rank, young in seeds:
-        heapq.heappush(queue, (rank, not young, 0, next(counter), channel_id, url))
+    for channel_id, url, rank, young, roots in seeds:
+        heapq.heappush(queue, (rank, not young, 0, next(counter), channel_id, url, roots))
     opened = saved = skipped = streak = 0
     why = "в очереди ничего не осталось"
 
@@ -1430,7 +1431,7 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
             if spent >= UNITS_PER_RUN:
                 why = "исчерпан бюджет единиц (%d)" % UNITS_PER_RUN
                 break
-            _, _, depth, _, channel_id, url = heapq.heappop(queue)
+            _, _, depth, _, channel_id, url, roots = heapq.heappop(queue)
             try:
                 kids = [kid for kid in featured_channels(channel_id) if kid not in seen]
                 seen.update(kids)  # also when the next call fails: a kid of a skipped node is not asked about again
@@ -1464,15 +1465,19 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
                     rank = result["white"]
                     if "views" in top:  # a 20+ minute music upload: an anomaly
                         with con:
-                            saved += con.execute(
+                            added = con.execute(
                                 "INSERT OR IGNORE INTO snapshots (run_at, channel_id, url, subs, first_video_at,"
                                 " top_views, top_title, top_published_at, source, white, videos, oldest_at)"
                                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                                 (run_at, ch["channel_id"], ch["url"], ch["subs"], stamp(ch["created"]), top["views"],
                                  top["title"], top["published_at"], url, white_title(white, rank), result["videos"],
                                  result["oldest"])).rowcount
+                        saved += added
+                        if added and credit is not None:
+                            for keyword in roots:
+                                credit[keyword] += 1 / len(roots)
                 if depth + 1 < CRAWL_DEPTH and ch["music"]:
-                    heapq.heappush(queue, (rank, not young, depth + 1, next(counter), ch["channel_id"], ch["url"]))
+                    heapq.heappush(queue, (rank, not young, depth + 1, next(counter), ch["channel_id"], ch["url"], roots))
             if opened % 50 == 0:
                 log.info("Обход: открыто каналов %d, в очереди %d, аномалий %d, потрачено единиц %d",
                          opened, len(queue), saved, sum(CALLS.values()) - CALLS["search"])
