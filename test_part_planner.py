@@ -22,6 +22,9 @@ class NextWindowTests(unittest.TestCase):
         self.assertEqual(M.next_window(45, 1, True), 1)
         self.assertEqual(M.next_window(0, 0, True), 1)
 
+    def test_rounding_tolerates_a_rate_near_an_integer_window(self):
+        self.assertEqual(M.next_window(41, 4.1, True), 3)
+
 
 class CursorAfterTests(unittest.TestCase):
     def test_completed_window_moves_cursor_to_its_end(self):
@@ -91,6 +94,31 @@ class CursorAfterTests(unittest.TestCase):
             "exhausted": False, "probe": False, "cut": True,
         })
         self.assertAlmostEqual(result["cap"], 20 / 24)
+
+    def test_split_boundary_is_stable_with_one_millisecond_offsets(self):
+        short = M.cursor_after({
+            "from": START, "to": START + timedelta(days=1.25) - timedelta(milliseconds=1),
+            "found": 50, "exhausted": False, "probe": False, "cut": False,
+        })
+        long = M.cursor_after({
+            "from": START, "to": START + timedelta(days=1.25) + timedelta(milliseconds=1),
+            "found": 50, "exhausted": False, "probe": False, "cut": False,
+        })
+        self.assertEqual(short["cursor"], START + timedelta(days=1.25) - timedelta(milliseconds=1))
+        self.assertEqual((short["cap"], short["wide"]), (2, True))
+        self.assertEqual((long["cursor"], long["cap"], long["wide"]), (START, 1, False))
+
+    def test_cut_length_rounding_is_stable_with_one_millisecond_offsets(self):
+        short = M.cursor_after({
+            "from": START, "to": START + timedelta(days=2) - timedelta(milliseconds=1), "found": 10,
+            "exhausted": False, "probe": False, "cut": True,
+        })
+        long = M.cursor_after({
+            "from": START, "to": START + timedelta(days=2) + timedelta(milliseconds=1), "found": 10,
+            "exhausted": False, "probe": False, "cut": True,
+        })
+        self.assertEqual(short["length"], 2)
+        self.assertEqual(long["length"], 3)
 
     def test_catch_up_cap_targets_about_one_hundred_fifty_videos(self):
         result = M.cursor_after({
@@ -179,6 +207,17 @@ class PlanVisitsTests(unittest.TestCase):
         }}
         visits = M.plan_visits(["due"], memory, {}, NOW)
         self.assertEqual(visits, [("due", END - timedelta(hours=20), END, False)])
+
+    def test_due_slack_boundary_is_stable_with_one_millisecond_offsets(self):
+        for waited, expected_count in (
+            (timedelta(hours=20) - timedelta(milliseconds=1), 0),
+            (timedelta(hours=20) + timedelta(milliseconds=1), 1),
+        ):
+            with self.subTest(waited=waited):
+                memory = {"phrase": {
+                    "cursor": END - waited, "length": 1, "wide": False, "cap": 1,
+                }}
+                self.assertEqual(len(M.plan_visits(["phrase"], memory, {}, NOW)), expected_count)
 
     def test_history_is_cut_to_thirty_days_and_window_respects_cap(self):
         old = {"cursor": END - timedelta(days=100), "length": 1, "wide": False, "cap": 2.5}
