@@ -36,7 +36,10 @@ class FakeYouTube:
                 for _ in range(count):
                     published = now + timedelta(days=day)
                     video_id = "v%07d" % len(self.records)
-                    row = (video_id, phrase, published, published)
+                    chance = self.rng.random()
+                    hours = (self.rng.uniform(0, 3) if chance < .92 else
+                             self.rng.uniform(3, 24) if chance < .99 else self.rng.uniform(24, 48))
+                    row = (video_id, phrase, published, published + timedelta(hours=hours))
                     self.records.append(row)
                     self.by_phrase_day[(phrase, day)].append(video_id)
 
@@ -89,3 +92,18 @@ class FakeYouTubeTest(unittest.TestCase):
         self.assertNotIn("nextPageToken", second)
         self.assertEqual(first["pageInfo"]["totalResults"], 53)
         self.assertEqual(first["items"], again["items"])
+
+    def test_index_delay_hides_a_fresh_video_until_it_is_indexed(self):
+        world = FakeYouTube({"ambient": 1}, seed=7, now=T0, history_days=0, future_days=1)
+        video_id, _, published, indexed = world.records[0]
+        params = {"q": "ambient", "publishedAfter": api_time(published),
+                  "publishedBefore": api_time(published + timedelta(days=1))}
+
+        world.now = published
+        hidden = world("search", **params)
+        world.now = published + timedelta(hours=48)
+        visible = world("search", **params)
+
+        self.assertGreater(indexed, published)
+        self.assertEqual(hidden["items"], [])
+        self.assertEqual([item["id"]["videoId"] for item in visible["items"]], [video_id])
