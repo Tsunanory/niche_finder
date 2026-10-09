@@ -6,7 +6,11 @@ No network, real API, `.env`, Sheet, bee or deployment access.
 
 ## Execution evidence
 
-- Lead session metadata: `gpt-6-astra`, `xhigh`.
+- Initial and latest exposed lead turn metadata: `gpt-6-astra`, `xhigh`.
+  During this task the owner changed the required lead/final reviewer to
+  `gpt-6-sol`, `xhigh`, via the updated dispatch protocol and coordinator
+  message. No new turn metadata confirms Sol yet. The task must not claim
+  a Sol final review or `ready` while that requirement remains unmet.
 - Three bounded workers requested explicitly as `gpt-6-luna`, `max`,
   `fork_turns="none"`: implementation, phrase-sheet audit, scorecard audit.
   The lead confirmed all three models and efforts from their child rollout
@@ -59,8 +63,9 @@ these regressions.
 - Keep the owner's changes: no `total_est`; 27 phrase columns, including
   date added immediately after phrase; final column `Рост числа новых видео`.
 - The task controls allowed files and commits; no extra process artefacts
-  are written into the worktree. Final review is the lead's personal Astra
-  review, as explicitly required by the dispatch protocol.
+  are written into the worktree. Final review must be the lead's personal
+  Sol 6 xhigh review under the owner's updated dispatch protocol. The
+  earlier Astra requirement is superseded, not a second review gate.
 - No public signatures or return shapes changed. Missing searches are
   normalized to zero; incomplete windows do not form visits; unknown topic
   counts do not participate in line 5's measured percentage.
@@ -89,7 +94,26 @@ these regressions.
   Cohorts include 14/28-day endpoints, exclude unrevisited channels from
   growth, retain first source, and handle missing/equal/low top views.
 - Done: full scans stay simple; required ponytail ceiling comment is present.
-- Pending: final Astra review, fresh verification, committed clean worktree.
+- Done: personal source/checklist review by the current lead and two
+  independent Luna support audits; no remaining code defects identified.
+  This does not count as the newly required Sol final review.
+- Done: fresh T3 suite, combined regression suite, Python 3.12 grammar,
+  exact reference copy and base ancestry checks; only owned files committed.
+- Pending: final review in a turn confirmed as `gpt-6-sol`, `xhigh`.
+  `reviewed_by_lead` remains false; no model switch was attempted by tools.
+
+## Verification results
+
+- `python3 -m unittest test_part_book`: 16 tests, OK.
+- `python3 -m unittest test_finder test_part_book`: 362 tests, exactly the
+  two expected base `ShippedFilesTest` failures listed above, no new failure.
+- Runtime: Python 3.14.7. `ast.parse(..., feature_version=(3, 12))` passed for
+  `part_book.py`, `test_part_book.py`, and `spec_reference.py`; actual Python
+  3.12 execution was not available and is not claimed.
+- `cmp spec_reference.py .../arena_champ/spec_reference.py`: identical.
+- `git merge-base --is-ancestor 9755c83 HEAD`: passed.
+- `git diff --check`: clean. `finder.py`, `test_finder.py` and other tasks'
+  files were not modified. No merge to `v2-table` was performed.
 
 ## Open questions
 
