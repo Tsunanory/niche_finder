@@ -1,0 +1,80 @@
+{
+  "task": "T8",
+  "status": "ready",
+  "branch": "cursor/t8-lists-dates",
+  "worktree": "/Users/tsunanory/Desktop/niche_finder/.worktrees/T8",
+  "head": "d1c0892df88b75c068f5f2e86795eba87ae704e6",
+  "lead_model": "gpt-6-astra",
+  "lead_effort": "xhigh",
+  "worker_models": [
+    {
+      "model": "gpt-6-luna",
+      "effort": "max",
+      "count": 3,
+      "verification": "all three current parent-linked turn_context records confirmed"
+    }
+  ],
+  "tests": [
+    {
+      "command": "node sheets_webhook.test.js",
+      "exit_code": 0,
+      "output": "ok 7"
+    },
+    {
+      "command": "python3 -m unittest test_finder",
+      "exit_code": 1,
+      "output": "Ran 346 tests in 1.407s; FAILED (failures=2)",
+      "expected_failures": [
+        "ShippedFilesTest.test_the_keyword_blacklist_has_asmr_next_to_the_older_terms",
+        "ShippedFilesTest.test_the_keyword_blacklist_has_the_words_of_the_owners_sheet"
+      ],
+      "unexpected_failures": 0
+    },
+    {
+      "command": "inline Python with unittest.mock: raw layout response / cached lists",
+      "exit_code": 0,
+      "output": "pull_lists returns None; load_lists preserves cached keywords, blacklist, channels and original cache bytes; network forbidden by mocks"
+    },
+    {
+      "command": "git diff --check 9755c83..HEAD",
+      "exit_code": 0,
+      "output": ""
+    },
+    {
+      "command": "git status --short",
+      "exit_code": 0,
+      "output": ""
+    },
+    {
+      "command": "git merge-base --is-ancestor 9755c83 HEAD",
+      "exit_code": 0
+    },
+    {
+      "command": "git diff --name-only 9755c83..HEAD",
+      "exit_code": 0,
+      "output": [
+        "sheets_webhook.gs",
+        "sheets_webhook.test.js"
+      ]
+    },
+    {
+      "command": "placeholder / fake size checks",
+      "exit_code": 0,
+      "output": "Both placeholder constants unchanged; fake spans lines 9-100, 92 lines including blank lines."
+    }
+  ],
+  "blockers": [],
+  "report": "T8 complete. Personal final review covered full Apps Script and all tests, followed by fresh checks on committed HEAD. Owner latest protocol accepts this substantive Astra review; model fields are factual. All seven behaviors pass: raw layout response without data changes; old-layout backup then right-to-left migration preserving rows; spreadsheet-local text dates, no overwrite, removed-item clearing, comment exclusion and idempotence; date validation removed and TA/white choices on E/G; direct new-tab creation; unchanged item-only JSON including legacy comment handling; replace/keep pushes preserved. Header documents layout, backup and redeployment. Known limit: dates belong to rows. No real API, network, Google Sheet, bee, .env, deployment or merge to v2-table. Implementation only the two owned files. Baseline 346 tests had the same two keyword-blacklist failures. Final check initially exposed LISTS_HEAD source-contract error; fixed by preserving original five-label constant and deriving LISTS_DATED_HEAD, then full suite returned to baseline. New behaviors used RED/GREEN; existing JSON/push contracts used failing mutation checks. Python fallback: finder.py:432-439 catches invalid JSON/non-dict and returns None; :485-489 retains cache unless pull succeeds. Worker journal observation write was rejected by automatic approval as outside task worktree; coordinator checkpoints were saved in the existing authorized journal.\nCommits:\nd1c0892 t8: preserve list header compatibility\n88b29ba t8: retain sheet push modes\n5c4d41a t8: preserve list JSON response\n9222dc9 t8: create dated lists tab\n8ebed82 t8: clear validation from date columns\n72078b5 t8: date list entries once\nc071ea2 t8: back up and migrate list layout\na2c92f7 t8: detect list layout",
+  "updated_at": "2026-10-09T10:33:57.071098+00:00",
+  "reviewed_by_lead": true,
+  "reviewer_model": "gpt-6-astra",
+  "reviewer_effort": "xhigh",
+  "manual_check_ru": [
+    "После переиздания Apps Script выполните обычное чтение списков.",
+    "Откройте «Списки»: списки A/C/E/G/I, даты B/D/F/H/J, подсказки K.",
+    "Проверьте резервную вкладку «Списки (до дат, YYYY-MM-DD)» и сохранность исходных записей.",
+    "Новые даты равны сегодняшнему дню в часовом поясе таблицы; комментарии # не датируются.",
+    "Повторное чтение сохраняет даты и не создаёт новую резервную копию.",
+    "Откат: восстановите исходную вкладку из резервной копии и разверните предыдущую версию Apps Script."
+  ]
+}

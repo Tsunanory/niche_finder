@@ -1,0 +1,81 @@
+{
+  "task": "T5",
+  "status": "ready",
+  "branch": "cursor/t5-check-windows",
+  "worktree": "/Users/tsunanory/Desktop/niche_finder/.worktrees/t5",
+  "head": "8c2f0ecb91dfff568d4f7f7f51fca7c380eeb617",
+  "lead_model": "gpt-6-astra",
+  "lead_effort": "xhigh",
+  "worker_models": [
+    {
+      "task": "t5_implementation",
+      "model": "gpt-6-luna",
+      "effort": "max",
+      "metadata_verified": true
+    },
+    {
+      "task": "t5_edge_analysis",
+      "model": "gpt-6-luna",
+      "effort": "max",
+      "metadata_verified": true
+    }
+  ],
+  "tests": [
+    {
+      "command": "python3 -m unittest test_finder (baseline)",
+      "result": "346 tests; exactly 2 expected ShippedFilesTest failures",
+      "log": "/tmp/t5-baseline.log"
+    },
+    {
+      "command": "python3 -m unittest test_check_windows",
+      "result": "19 tests in 0.033s; OK; exit 0",
+      "log": "/tmp/t5-final-tests.log"
+    },
+    {
+      "command": "python3 -m unittest",
+      "result": "365 tests in 1.377s; only 2 expected failures: test_the_keyword_blacklist_has_asmr_next_to_the_older_terms and test_the_keyword_blacklist_has_the_words_of_the_owners_sheet",
+      "log": "/tmp/t5-final-full-suite.log"
+    },
+    {
+      "command": "git diff --check; git status --short",
+      "result": "Passed; empty status"
+    },
+    {
+      "command": "ast.parse(..., feature_version=(3,12)) on both owned files",
+      "result": "Passed; Python 3.12 runtime unavailable, executed tests on Python 3.14.7"
+    },
+    {
+      "command": "fake_search(videos_by_day(4,25),drop_multiday=25) via run_check",
+      "result": "6 fake calls; 25/100 lost, MAX_WINDOW_DAYS = 1, small queries 4/4 ended",
+      "log": "/tmp/t5-final-example.log"
+    }
+  ],
+  "blockers": [],
+  "report": "T5 complete in isolated branch from 9755c83, only check_windows.py and test_check_windows.py changed. Seven required behaviors implemented through sequential RED/GREEN commits, plus focused boundary and review regressions. Personal final lead review and supplementary Luna review complete. Ready under current protocol: model fields are informational. No real .env/API/network/Google Sheet/bee, deployment or v2-table merge. Full suite has only known owner-blacklist baseline failures; Python 3.12 syntax checked but runtime unavailable.",
+  "updated_at": "2026-10-09T10:40:26.080738+00:00",
+  "reviewed_by_lead": true,
+  "reviewer_model": "gpt-6-astra",
+  "reviewer_effort": "xhigh",
+  "review_notes": [
+    "Dry-run and import read no key and call no API; initial test collection and reload guarded with fakes.",
+    "Manual phrases, argparse defaults7/2/40, max4 phrases and hard100 calls; UTC day windows; max5 pages per query; exact base finder.api parameters.",
+    "Global budget counts attempted calls, including quota failures; complete prior results and unstarted phrases/days survive interruption.",
+    "Only completed window/day pairs contribute loss; under100 prints low-data warning and no verdict; thresholds10/20 checked.",
+    "First-page totalResults is an optional nonnegative integer; malformed items skipped, IDs deduplicated, key never printed; duplicate env key semantics match finder.main last-wins.",
+    "Small-query denominator explicitly uses totalResults<50 as an estimate; interrupted queries have unknown termination and are excluded, not treated as padded results.",
+    "Spec 11.10 corrected: no import-time key read/work, no unavailable search_page/API_TIME, no DB picking, explicit consent/cap/error reporting. Required ponytail comment retained."
+  ],
+  "tdd_red_evidence": [
+    "1: AssertionError: 'План' not found in ''",
+    "2: Missing 0/100 loss summary when --yes only printed plan.",
+    "3: 25/100 loss had no MAX_WINDOW_DAYS recommendation.",
+    "4: Padded queries produced a false normal verdict and lacked incomplete status.",
+    "5: 6 calls occurred despite max-searches 2.",
+    "6: HTTP429 escaped instead of producing partial report.",
+    "7: Malformed totalResults containing fake key appeared in stdout.",
+    "Review: duplicate env key used old value; empty last value still allowed calls; pageInfo=None raised AttributeError; interrupted queries lacked unknown status; low-data loss and prior complete summary were hidden."
+  ],
+  "git_log": "8c2f0ec t5: guard import during test collection\n1ec655f t5: report interrupted query status clearly\n1476503 t5: preserve completed results in partial runs\n384a9ab t5: validate CLI and malformed search responses\n1368b88 t5: report low-data loss without verdict\n26eb8b5 t5: prevent API key disclosure\nf3abb61 t5: stop on quota refusals\nb93f271 t5: enforce search-attempt cap\nbe04a5c t5: suppress verdicts for incomplete queries\n7259912 t5: apply window-loss thresholds\nc318f1b t5: compare complete search windows\n94e6502 t5: dry-run plan makes no calls",
+  "git_status_short": "",
+  "example_output": "План проверки окон:\n- hurdy gurdy: 2026-10-03 .. 2026-10-07 UTC; дней 4; ожидается 5 поисков, максимум 25 вызовов.\nВсего: 5 ожидаемых поисков; максимум 25 вызовов; лимит запуска 40.\nhurdy gurdy: 2026-10-03 .. 2026-10-07 UTC; по суткам 100 видео, целым окном 75; окно потеряло 25, нашло лишних 0; окно: totalResults 75, фактически 75 ID, закончился сам; сутки 1: totalResults 25, фактически 25 ID, закончился сам; сутки 2: totalResults 25, фактически 25 ID, закончился сам; сутки 3: totalResults 25, фактически 25 ID, закончился сам; сутки 4: totalResults 25, фактически 25 ID, закончился сам\nСводка: окно потеряло 25 из 100 видео (25.0%); лишних нашло 0.\nВердикт: потери больше 20%; поставьте MAX_WINDOW_DAYS = 1.\nМалые запросы по оценке totalResults < 50: 4/4 закончились сами; неизвестен статус у 0 (исключены).\n"
+}

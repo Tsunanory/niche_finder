@@ -4,3 +4,75 @@ relax
 60s
 50s
 70s
+# playlist
+western gothic playlist
+southern gothic playlist
+cowboycore playlist
+dive bar jukebox
+roadhouse playlist
+desert highway playlist
+vintage americana playlist
+pov you're in a western
+# country
+outlaw country
+red dirt country
+western swing
+bakersfield sound
+cowpunk
+dark country
+truck driving songs
+appalachian folk
+# guitar
+fingerstyle guitar
+pedal steel guitar
+lap steel guitar
+twelve string guitar
+baritone guitar
+travis picking
+flatpicking guitar
+delta blues guitar
+# other instruments
+clawhammer banjo
+mandolin instrumental
+old time fiddle
+harmonica blues
+hammond organ
+french musette accordion
+vibraphone
+hurdy gurdy
+# instrumental
+instrumental surf rock
+spaghetti western instrumental
+70s library music
+exotica lounge
+instrumental funk
+instrumental soul
+instrumental post rock
+twangy guitar instrumental
+# rock
+stoner rock
+desert rock
+midwest emo
+math rock
+krautrock
+space rock
+slowcore
+proto punk
+# hip-hop
+memphis rap
+g funk
+abstract hip hop
+pluggnb
+chopped and screwed
+horrorcore
+backpack rap
+90s underground hip hop
+# electronic
+dub techno
+future garage
+dungeon synth
+darksynth
+big beat
+eurobeat
+acid house
+balearic

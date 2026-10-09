@@ -1,0 +1,75 @@
+{
+  "task": "T6",
+  "status": "ready",
+  "branch": "cursor/t6-e2e",
+  "worktree": "/Users/tsunanory/Desktop/niche_finder/.worktrees/t6",
+  "head": "7fc1f02b84b5a68883343a75536d363ce1b6ced4",
+  "lead_model": "gpt-6-astra",
+  "lead_effort": "xhigh",
+  "worker_models": [
+    {
+      "model": "gpt-6-luna",
+      "effort": "max",
+      "count": 3,
+      "verification": "Explicit spawn arguments; each worker confirmed matching local turn_context"
+    }
+  ],
+  "reviewed_by_lead": true,
+  "reviewer_model": "gpt-6-astra",
+  "reviewer_effort": "xhigh",
+  "tests": [
+    {
+      "command": "python3 -m unittest test_e2e_cursor",
+      "result": "13 run in 0.016s: 5 pass, 8 expected NEEDS_CURSOR skips",
+      "last_five_lines": [
+        "ssssssss.....",
+        "----------------------------------------------------------------------",
+        "Ran 13 tests in 0.016s",
+        "",
+        "OK (skipped=8)"
+      ]
+    },
+    {
+      "command": "python3 -m unittest discover",
+      "result": "359 run in 1.319s: 349 pass, 8 expected skips, only 2 known baseline ShippedFilesTest failures",
+      "known_failures": [
+        "test_the_keyword_blacklist_has_asmr_next_to_the_older_terms (test_finder.ShippedFilesTest.test_the_keyword_blacklist_has_asmr_next_to_the_older_terms)",
+        "test_the_keyword_blacklist_has_the_words_of_the_owners_sheet (test_finder.ShippedFilesTest.test_the_keyword_blacklist_has_the_words_of_the_owners_sheet)"
+      ]
+    },
+    {
+      "command": "ast.parse(test_e2e_cursor.py, feature_version=(3,12))",
+      "result": "Python 3.12 syntax valid; FakeYouTube 137 lines; actual test runtime 3.14.7"
+    },
+    {
+      "command": "Direct final simulated_runs fixture on base finder.run; overlap-check diagnostic cases",
+      "result": "One expected anomaly, local DB/workbook; completed-window overlaps rejected, incomplete-probe restart and exact cut retry accepted"
+    },
+    {
+      "command": "git diff --check 9755c83..HEAD; git status --short; git merge-base --is-ancestor 9755c83 HEAD",
+      "result": "All checks pass; clean worktree; only test_e2e_cursor.py changed"
+    }
+  ],
+  "blockers": [],
+  "report": "Only test_e2e_cursor.py added. Fake uses existing stdlib test helpers, seeded generation with 120-day prehistory and future videos, age-growing views, 92/7/1 indexing-delay tiers, stable 50-item pages, opaque tokens, daily quota, endless unrelated padding, and future-state visibility. Five fake self-tests have RED/GREEN commits. Lead personally reviewed the final code and corrected future-channel exposure, weighted coverage masking quiet phrases, initial-probe anomaly luck, overly broad overlap exemption, missing probe-to-next-visit interval, and weak arch-fixture premises.\nE2E assertions: (1) 68 phrases/30 runs, <=100 searches each, day1>=90, days16-30 mean>0 and<90; (2) database/request intervals agree and do not overlap except incomplete probes and cut retries, nonempty per-phrase visits; (3) live T0+2..T0+20 cohort >=95% per quiet/mid phrase by30 runs; (4) exhausted quiet probe followed by4-8 day intervals, including first gap; (5) four future anomaly channels first published on days2/10 all appear within10 days; (6) quiet1/day with2 fresh anomaly channels has known core<=50, core_anomalies>=1, arch=1; (7) quota30 causes target second-page refusal on attempt31, incomplete run and cut probe, >=95% historical coverage per phrase by20 runs; (8) endless padding bounded by100 calls, majority of quiet cores non-null.\nTiming clarification: quota recovery measures nonempty T0-20..T0-2 history, because live day2-20 publications cannot reach95% byday20 with48h lag; the separate live coverage test drains throughday30. Fragile: planner seed93 fixes target second-page failure order; volume/rate-dependent budget and coverage/deadline thresholds must be checked on T7. All8 E2E bodies intentionally remain unexecuted on9755c83; integrated runtime/late budget mean are not claimed. No network, .env, Google, bee, deployment or merge. All delivery requirements reviewed; ready follows the latest protocol, where model/effort are informational.",
+  "tdd_evidence": [
+    "NameError: name 'FakeYouTube' is not defined",
+    "Index delay RED: indexed datetime equaled publication datetime (not greater than)",
+    "AssertionError: HTTPError not raised",
+    "AssertionError: Lists differ: [1, 1, 1] != [50, 50, 50]",
+    "TypeError: FakeYouTube.__init__() got an unexpected keyword argument 'anomalies'",
+    "Future-channel correction RED: channels.list returned A000000 created2026-10-02 while now2026-10-01; expected[]"
+  ],
+  "commits": [
+    "7fc1f02 t6: strengthen cursor cadence and anomaly assertions",
+    "8d1db8e t6: tighten cursor simulation assertions",
+    "a14704e t6: test cursor runs across simulated weeks",
+    "00e10d4 t6: hide future channels in fake API",
+    "d447215 t6: fake videos channels and playlists",
+    "17fd502 t6: fake endless YouTube padding",
+    "6ff74e9 t6: fake daily search quota",
+    "89ad458 t6: model search indexing delay",
+    "a632688 t6: fake search query pages"
+  ],
+  "updated_at": "2026-10-09T10:55:35.588486+00:00"
+}

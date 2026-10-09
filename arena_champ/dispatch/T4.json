@@ -1,0 +1,68 @@
+{
+  "task": "T4",
+  "status": "ready",
+  "branch": "cursor/t4-suggest",
+  "worktree": "/Users/tsunanory/Desktop/niche_finder/.worktrees/t4",
+  "head": "cba538aeb2b4cca92f8802efa990a36cb55bf207",
+  "lead_model": "gpt-6-astra",
+  "lead_effort": "xhigh",
+  "worker_models": [
+    {
+      "role": "implement",
+      "requested_model": "gpt-6-luna",
+      "requested_effort": "max",
+      "model": null,
+      "effort": null,
+      "metadata_confirmed": false
+    },
+    {
+      "role": "notes",
+      "requested_model": "gpt-6-luna",
+      "requested_effort": "max",
+      "model": null,
+      "effort": null,
+      "metadata_confirmed": false
+    },
+    {
+      "role": "contract_audit",
+      "requested_model": "gpt-6-luna",
+      "requested_effort": "max",
+      "model": null,
+      "effort": null,
+      "metadata_confirmed": false
+    }
+  ],
+  "reviewed_by_lead": true,
+  "reviewer_model": "gpt-6-astra",
+  "reviewer_effort": "xhigh",
+  "worktree_clean": true,
+  "tests": [
+    {
+      "command": "python3 -m unittest test_part_suggest",
+      "result": "13 tests in 0.030s; OK; exit 0"
+    },
+    {
+      "command": "python3 -m unittest",
+      "result": "359 tests in 1.627s; exactly 2 expected baseline ShippedFilesTest failures; all T4 tests pass; exit 1",
+      "expected_failures": [
+        "test_finder.ShippedFilesTest.test_the_keyword_blacklist_has_asmr_next_to_the_older_terms",
+        "test_finder.ShippedFilesTest.test_the_keyword_blacklist_has_the_words_of_the_owners_sheet"
+      ]
+    },
+    {
+      "command": "git diff --check 9755c83..HEAD",
+      "result": "PASS"
+    },
+    {
+      "command": "ast.parse(feature_version=(3, 12)) for both new Python files",
+      "result": "PASS; Python 3.12 runtime unavailable; tests ran with Python 3.14"
+    },
+    {
+      "command": "in-memory sqlite execution of documented insert/prune transaction and read helper",
+      "result": "PASS: 31-day row deleted, exact 30-day row retained, committed transaction, reader has no writes"
+    }
+  ],
+  "blockers": [],
+  "report": "T4 готов: нормализация тегов, подсказки по уникальным каналам за 14 дней, дата первого сохранённого совпадения, ранжирование и вкладка. Личное ревью выполнено; независимое ревью не оставило дефектов. NOTES содержит RED/GREEN, оценку хранения, точную интеграцию и обязательное удаление старше 30 дней в транзакции T7. Текущий Apps Script поддерживает suggest; развёрнутая версия не проверялась. Изменены только три файла T4, коммиты чистые. Сеть, .env, API, Google, bee, деплой и merge в v2-table не использовались. Поля модели отражают доступный turn_context; настройки исполнителей явно запрошены, их фактические метаданные недоступны.",
+  "updated_at": "2026-10-09T10:37:44.866030+00:00"
+}

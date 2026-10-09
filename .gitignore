@@ -7,3 +7,5 @@ __pycache__/
 .superpowers/
 last_ok.txt
 lists_cache.json
+.DS_Store
+arena_champ/release/

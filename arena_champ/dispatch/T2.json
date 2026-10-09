@@ -1,0 +1,62 @@
+{
+  "task": "T2",
+  "status": "ready",
+  "branch": "cursor/t2-scores",
+  "worktree": "/Users/tsunanory/Desktop/niche_finder/.worktrees/t2",
+  "head": "446a9bdfbb5651e1dc53d654bab9cd2261956726",
+  "lead_model": "gpt-6-astra",
+  "lead_effort": "xhigh",
+  "worker_models": [
+    {
+      "model": "gpt-6-luna",
+      "effort": "max",
+      "task": "scores_implementation",
+      "verification": "own turn_context confirmed"
+    },
+    {
+      "model": "gpt-6-luna",
+      "effort": "max",
+      "task": "math_audit",
+      "verification": "own turn_context confirmed"
+    },
+    {
+      "model": "gpt-6-luna",
+      "effort": "max",
+      "task": "funnel_audit",
+      "verification": "own turn_context confirmed"
+    }
+  ],
+  "reviewed_by_astra": true,
+  "tests": [
+    {
+      "command": "python3 -m unittest test_finder",
+      "result": "baseline: 346 tests, 2 expected ShippedFilesTest failures"
+    },
+    {
+      "command": "python3 -m unittest test_part_scores",
+      "result": "44 tests in 0.034s, OK",
+      "exit_code": 0
+    },
+    {
+      "command": "python3 -m unittest",
+      "result": "390 tests in 4.067s; only expected ShippedFilesTest.test_the_keyword_blacklist_has_asmr_next_to_the_older_terms and ShippedFilesTest.test_the_keyword_blacklist_has_the_words_of_the_owners_sheet fail",
+      "exit_code": 1
+    },
+    {
+      "command": "git diff --check 9755c83..HEAD; git status --short; cmp spec_reference.py /Users/tsunanory/Desktop/niche_finder/arena_champ/spec_reference.py",
+      "result": "clean diff, clean committed worktree, reference byte-identical",
+      "exit_code": 0
+    },
+    {
+      "command": "AST Python 3.12 syntax + function signatures + owned names audit",
+      "result": "OK; Python 3.12 runtime not installed; executed on Python 3.14.7",
+      "exit_code": 0
+    }
+  ],
+  "blockers": [],
+  "report": "Implementation complete and committed at 446a9bdfbb5651e1dc53d654bab9cd2261956726. Five regression-backed fixes: stop-word fallback, chance rounding, empty phrase words, raw views without publication date, and unknown metadata falsely treated as padding. All 44 T2 tests pass. The complete 390-test run has only the two expected ShippedFilesTest failures owned by T0. Function signatures and the 32-column contract are preserved; total_est is absent. Final lead review checked the implementation, tests, NOTES, signatures, Python 3.12 syntax, unchanged reference copy, clean diff and clean worktree. NOTES records RED evidence, reproduced examples and the omitted-probe credit ambiguity. Three funnel fixes share one thematic commit rather than separate commits after every green step. Python 3.12 runtime was unavailable; tests ran on Python 3.14.7. No network, .env, API, Sheet, bee, deploy or merge was used.",
+  "updated_at": "2026-10-09T10:30:38Z",
+  "reviewed_by_lead": true,
+  "reviewer_model": "gpt-6-astra",
+  "reviewer_effort": "xhigh"
+}

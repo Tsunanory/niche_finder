@@ -1,0 +1,212 @@
+{
+  "task": "T7",
+  "status": "ready",
+  "branch": "cursor/integration",
+  "worktree": "/Users/tsunanory/Desktop/niche_finder/.worktrees/t7",
+  "head": "a19ab186d1c9d41633092efbd68590bbe1f66c64",
+  "base": "9755c8345c8c926f158079c8fbc9a0c5a930fd3e",
+  "branch_created": true,
+  "worktree_created": true,
+  "integration_started": true,
+  "lead_model": "gpt-6-sol",
+  "lead_effort": "xhigh",
+  "lead_metadata_verified": true,
+  "lead_metadata_source": "/Users/tsunanory/.codex/sessions/2026/10/09/rollout-2026-10-09T17-08-58-01a12023-2bf0-76e3-a42a-9c08713c7ac2.jsonl:turn_context",
+  "thread_id": "01a12023-2bf0-76e3-a42a-9c08713c7ac2",
+  "worker_models": [
+    {
+      "task": "dependency_audit",
+      "requested_model": "gpt-6-luna",
+      "requested_effort": "max",
+      "confirmed_model": null,
+      "confirmed_effort": null
+    },
+    {
+      "task": "integration_matrix",
+      "requested_model": "gpt-6-luna",
+      "requested_effort": "max",
+      "confirmed_model": null,
+      "confirmed_effort": null
+    },
+    {
+      "task": "verification_map",
+      "requested_model": "gpt-6-luna",
+      "requested_effort": "max",
+      "confirmed_model": null,
+      "confirmed_effort": null
+    }
+  ],
+  "required_worker_model": "gpt-6-luna",
+  "required_worker_effort": "max",
+  "required_worker_fork_turns": "none",
+  "reviewed_by_astra": false,
+  "tests": [
+    {
+      "command": "python3 -B -m unittest test_finder (baseline 9755c83)",
+      "result": "346 tests; 2 expected ShippedFilesTest failures due intentionally empty blacklist; other tests pass",
+      "log": "/tmp/t7-baseline-test.log"
+    },
+    {
+      "command": "python3 -B -m unittest test_finder test_check_windows test_e2e_cursor (after merges and e2e assertion fix)",
+      "result": "408 tests, OK; mean searches from day 16: 46.5",
+      "log": null
+    },
+    {
+      "command": "python3 -B -m unittest test_finder test_check_windows test_e2e_cursor",
+      "result": "522 tests, OK; no skips",
+      "log": "/tmp/t7-final-suite.log"
+    },
+    {
+      "command": "node sheets_webhook.test.js",
+      "result": "ok 7"
+    },
+    {
+      "command": "git diff --check 9755c83..HEAD; python3 -B -c \"import finder\"; python3 -m py_compile finder.py check_windows.py; ast.parse(feature_version=(3,12))",
+      "result": "all pass; import silent; Python 3.12 syntax OK"
+    },
+    {
+      "command": "offline fake-world and workbook inspection",
+      "result": "day1 100; days2-14 mean 58.2; day16-30 mean 46.5; quiet/mid coverage 100%; wide coverage 35.8%; arch rows 1; Фразы 27/Подсказки 6/Аномалии 12/run 13 columns"
+    }
+  ],
+  "blockers": [],
+  "dependencies": [
+    "T0",
+    "T1",
+    "T2",
+    "T3",
+    "T4",
+    "T5",
+    "T6",
+    "T8"
+  ],
+  "report": "T7 готов к ревью владельца на cursor/integration; в v2-table не слит, bee и Google Sheet не затронуты. Восемь веток слиты без конфликтов, проверенные T1–T4 перенесены в finder.py, временные модули удалены. Ошибка e2e была в запрете законного перекрытия недочитанной пробы последующим полным окном; пороги не ослаблены. 522 Python теста OK без пропусков, Apps Script ok 7, Python 3.12 синтаксис и импорт OK, worktree чистый. Симуляция: день 1 100 поисков, дни 2–14 среднее 58.2, с дня 16 среднее 46.5; тихие/средние 100% покрытия, широкие 35.8% выборки; архианомалия отмечена.",
+  "resume_gate": [
+    "После ARENA_T7_READY_20261009 перечитать восемь JSON-состояний; требовать status=ready, доказательства фактически выполненного содержательного ревью и успешных проверок, содержательные отчёты. Точная модель, effort и доступность метаданных не являются условиями готовности. Ранее выполненное содержательное ревью Astra сохраняет силу; повторять его только ради модели не нужно.",
+    "Проверить полный head SHA каждого входа, соответствие ветке, происхождение от 9755c83, чистоту worktree и фактические проверки; одного наличия ветки недостаточно.",
+    "Создать только cursor/integration в .worktrees/t7 от указанного base после сигнала; выполнить базовую suite, затем восемь merge --no-ff в порядке T0, T1, T2, T3, T4, T5, T6, T8.",
+    "Исполнить все шаги T7 с ограниченными Luna 6 max задачами без наследования беседы; независимые задачи параллельны, запись в каждый файл принадлежит одному исполнителю, коммиты последовательны.",
+    "Прочитать актуальный затрагиваемый код, NOTES всех частей и T0-FIX; согласовать исправления по замыслу Part A и тестам.",
+    "Содержательное личное финальное ревью текущим ведущим, свежие Python/Node проверки, отсутствие e2e skips, чистый закоммиченный worktree перед ready. reviewed_by_lead=true только после фактического ревью; модельные поля содержат известные фактические значения либо null."
+  ],
+  "owner_overrides": [
+    "total_est исключён; FUNNEL_COLUMNS содержит 32 поля, вкладка Фразы — 27 колонок.",
+    "Дата добавления обязательна во всех вкладках; Рост числа новых видео — окончательное название.",
+    "Подсказки из тегов подключаются без автоматического добавления фраз и без дополнительных API-вызовов.",
+    "T8 меняет Списки; будущий деплой требует новой версии прежнего Apps Script deployment с описанными проверкой и откатом.",
+    "Ограничения: без сети, реального API, чтения .env, Google Sheet, bee, деплоя и merge в v2-table."
+  ],
+  "read_sources": [
+    {
+      "path": "/Users/tsunanory/Desktop/niche_finder/arena_champ/00-CONTEXT.md",
+      "sha256": "3d8747312e3a3f30f1695e8ddf3c7605b4bf007809e5084484dc1be02de08064"
+    },
+    {
+      "path": "/Users/tsunanory/Desktop/niche_finder/arena_champ/T7-FINAL-integration.md",
+      "sha256": "d16454509f7ed1ab0dfa746db26ac00e84f91c016a8fb07203a0c104fa77b7e9"
+    },
+    {
+      "path": "/Users/tsunanory/Desktop/niche_finder/arena_champ/README.md",
+      "sha256": "e6dfe5fe7fb502e71d48bd07fa7f76a00b227b895b4134a6e63d798ba65dd3e5"
+    },
+    {
+      "path": "/Users/tsunanory/Desktop/niche_finder/arena_champ/T0-finder-core.md",
+      "sha256": "51c5dec173150ec369be729c87389206d05e326ef474c3a090f4e17421aebe0b"
+    },
+    {
+      "path": "/Users/tsunanory/Desktop/niche_finder/arena_champ/T1-planner.md",
+      "sha256": "be3e731d1d47d96941a7b5b0495d06b25a4a9c5c6e056d488dafdf3d5e033c24"
+    },
+    {
+      "path": "/Users/tsunanory/Desktop/niche_finder/arena_champ/T2-scores-and-funnel-rows.md",
+      "sha256": "39a0b102e69494c29a262e72fb7bf4a1f5025b514dcf15ad4afdfd4a43680c2d"
+    },
+    {
+      "path": "/Users/tsunanory/Desktop/niche_finder/arena_champ/T3-phrase-book-and-scorecard.md",
+      "sha256": "658e73e10f3a366b1742be350de6e9e27a68fa9af62c7ef13c1862f55ef2a268"
+    },
+    {
+      "path": "/Users/tsunanory/Desktop/niche_finder/arena_champ/T4-phrase-suggestions.md",
+      "sha256": "9084894c9209973d38f1145fb0e5ce859cec790d390b35b452d1ed6072b85e5f"
+    },
+    {
+      "path": "/Users/tsunanory/Desktop/niche_finder/arena_champ/T5-check-windows.md",
+      "sha256": "44e6198f8d0651324c2fb5eb7038f80324e8cf5edc60583234380fcaec02ec3f"
+    },
+    {
+      "path": "/Users/tsunanory/Desktop/niche_finder/arena_champ/T6-e2e-fake-youtube.md",
+      "sha256": "8c474d3f2d34b06cb150cb6bc5e312d01ef0ab2d3ed3c36adbd155b9d1990b8c"
+    },
+    {
+      "path": "/Users/tsunanory/Desktop/niche_finder/arena_champ/T8-lists-dates-apps-script.md",
+      "sha256": "002ef8f2d40d3659656c392356c38abc831b9443b7e2a8544ac72e7a057f5074"
+    },
+    {
+      "path": "/Users/tsunanory/Desktop/niche_finder/docs/2026-10-09-search-cursor-arena-winner.md",
+      "sha256": "c715332160351adeca0ff75a7c6d304878ca3bd48cc3d2ea3355594a8d36d312"
+    },
+    {
+      "path": "/Users/tsunanory/Desktop/niche_finder/arena_champ/dispatch/PROTOCOL.md",
+      "sha256": "15dcc2a5f834da98f6209697911dc3b753dd00c8b51541bcdecb0d37ed7d74a9"
+    },
+    {
+      "path": "/Users/tsunanory/Desktop/niche_finder/arena_champ/dispatch/registry.json",
+      "sha256": "b4705fe8e9e725b1d384a12f44bac4de82f9453ae6d333056ec03e9c9dff214f"
+    }
+  ],
+  "updated_at": "2026-10-09T12:08:05.334331+00:00",
+  "history": [
+    {
+      "updated_at": "2026-10-09T10:12:41+00:00",
+      "lead_model": "gpt-6-astra",
+      "lead_effort": "xhigh",
+      "reviewed_by_astra": false,
+      "report": "Полностью прочитаны контекст, T7, README arena_champ, протокол, восемь исходных заданий и спецификация (части A и B). Прочитаны task-observer, ponytail full, using-superpowers и verification-before-completion; проверены frontmatter существующего журнала наблюдений и принципы, новых наблюдений нет. Метаданные текущего чата подтверждают Astra xhigh. Интеграция не начата: ветка и worktree не созданы, исполнителей нет, merge и тесты не запускались; head=null, поскольку собственного HEAD пока нет. Основной checkout используется только для чтения; единственная запись этой сессии — T7.json. Продолжение только по сигналу координатора, без отдельного ручного подтверждения; собственное расписание не создаётся.",
+      "resume_gate": [
+        "После ARENA_T7_READY_20261009 перечитать восемь JSON-состояний; требовать status=ready, reviewed_by_lead=true, reviewer_model=gpt-6-sol, reviewer_effort=xhigh, свежие результаты проверок и содержательные отчёты. Старый reviewed_by_astra не является критерием готовности.",
+        "Проверить полный head SHA каждого входа, соответствие ветке, происхождение от 9755c83, чистоту worktree и фактические проверки; одного наличия ветки недостаточно.",
+        "Создать только cursor/integration в .worktrees/t7 от указанного base после сигнала; выполнить базовую suite, затем восемь merge --no-ff в порядке T0, T1, T2, T3, T4, T5, T6, T8.",
+        "Исполнить все шаги T7 с ограниченными Luna 6 max задачами без наследования беседы; независимые задачи параллельны, запись в каждый файл принадлежит одному исполнителю, коммиты последовательны.",
+        "Прочитать актуальный затрагиваемый код, NOTES всех частей и T0-FIX; согласовать исправления по замыслу Part A и тестам.",
+        "Личное финальное ревью Sol 6 xhigh с подтверждёнными метаданными, свежие Python/Node проверки, отсутствие e2e skips, чистый закоммиченный worktree перед ready."
+      ],
+      "protocol_source": {
+        "path": "/Users/tsunanory/Desktop/niche_finder/arena_champ/dispatch/PROTOCOL.md",
+        "sha256": "33499db09715dc51aa5bfb4ab87cb147c7dcda9af9e2ed70115fa7f1556448ac"
+      }
+    },
+    {
+      "updated_at": "2026-10-09T10:22:53+00:00",
+      "lead_model": "gpt-6-astra",
+      "lead_effort": "xhigh",
+      "required_lead_model": "gpt-6-sol",
+      "required_lead_effort": "xhigh",
+      "reviewed_by_lead": false,
+      "reviewer_model": null,
+      "reviewer_effort": null,
+      "required_reviewer_model": "gpt-6-sol",
+      "required_reviewer_effort": "xhigh",
+      "resume_gate": [
+        "После ARENA_T7_READY_20261009 перечитать восемь JSON-состояний; требовать status=ready, доказательства фактически выполненного содержательного ревью и успешных проверок, содержательные отчёты. Точная модель, effort и доступность метаданных не являются условиями готовности. Ранее выполненное содержательное ревью Astra сохраняет силу; повторять его только ради модели не нужно.",
+        "Проверить полный head SHA каждого входа, соответствие ветке, происхождение от 9755c83, чистоту worktree и фактические проверки; одного наличия ветки недостаточно.",
+        "Создать только cursor/integration в .worktrees/t7 от указанного base после сигнала; выполнить базовую suite, затем восемь merge --no-ff в порядке T0, T1, T2, T3, T4, T5, T6, T8.",
+        "Исполнить все шаги T7 с ограниченными Luna 6 max задачами без наследования беседы; независимые задачи параллельны, запись в каждый файл принадлежит одному исполнителю, коммиты последовательны.",
+        "Прочитать актуальный затрагиваемый код, NOTES всех частей и T0-FIX; согласовать исправления по замыслу Part A и тестам.",
+        "Содержательное личное финальное ревью текущим ведущим, свежие Python/Node проверки, отсутствие e2e skips, чистый закоммиченный worktree перед ready. reviewed_by_lead=true только после фактического ревью; модельные поля содержат известные фактические значения либо null."
+      ],
+      "report": "Протокол и registry.json перечитаны: ведущий и финальный ревьюер теперь Sol 6 xhigh; исполнители остаются Luna 6 max. Последние метаданные текущего хода пока показывают gpt-6-astra xhigh, поэтому фактический lead_model сохранён без подмены; модель вручную меняет владелец. Требование ревью Astra отменено. Личное финальное ревью ещё не выполнялось: reviewed_by_lead=false, reviewer_model/reviewer_effort=null. История прежнего состояния сохранена. Интеграция не начата, ветка/worktree/исполнители не создавались, merge и тесты не выполнялись. Это уведомление не является сигналом старта; waiting_dependencies сохраняется до ARENA_T7_READY_20261009. Собственное расписание не создаётся."
+    },
+    {
+      "at": "2026-10-09T12:08:05.334331+00:00",
+      "status": "ready",
+      "head": "a19ab186d1c9d41633092efbd68590bbe1f66c64",
+      "note": "Final lead review and fresh acceptance checks complete; branch clean."
+    }
+  ],
+  "lead_metadata_timestamp": "2026-10-09T11:36:03.913Z",
+  "reviewed_by_lead": true,
+  "reviewer_model": null,
+  "reviewer_effort": null,
+  "resume_signal": "ARENA_T7_READY_20261009",
+  "model_metadata_is_informational": true
+}

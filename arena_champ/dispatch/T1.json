@@ -1,0 +1,67 @@
+{
+  "task": "T1",
+  "status": "ready",
+  "branch": "cursor/t1-planner",
+  "worktree": "/Users/tsunanory/Desktop/niche_finder/.worktrees/t1",
+  "head": "e539a0893dbed29e6593f97bf1b70e18c320ddad",
+  "lead_model": "gpt-6-astra",
+  "lead_effort": "xhigh",
+  "worker_models": [
+    {
+      "task": "planner_impl",
+      "model": "gpt-6-luna",
+      "effort": "max",
+      "verified": "session turn_context"
+    },
+    {
+      "task": "planner_boundaries",
+      "model": "gpt-6-luna",
+      "effort": "max",
+      "verified": "session turn_context"
+    },
+    {
+      "task": "planner_walks",
+      "model": "gpt-6-luna",
+      "effort": "max",
+      "verified": "session turn_context"
+    }
+  ],
+  "tests": [
+    {
+      "command": "python3 -m unittest test_finder",
+      "phase": "baseline",
+      "result": "346 tests; exactly 2 expected ShippedFilesTest failures (1.936s)"
+    },
+    {
+      "command": "python3 -m unittest test_part_planner",
+      "phase": "final committed worktree",
+      "result": ".........................................\n----------------------------------------------------------------------\nRan 41 tests in 0.095s\n\nOK",
+      "exit_code": 0
+    },
+    {
+      "command": "python3 -m unittest",
+      "phase": "final suite",
+      "result": "387 tests in 1.491s; only test_the_keyword_blacklist_has_asmr_next_to_the_older_terms and test_the_keyword_blacklist_has_the_words_of_the_owners_sheet fail; no skips",
+      "exit_code": 1,
+      "expected_failures": 2
+    },
+    {
+      "command": "Seven regression tests against in-memory git show 6162801:part_planner.py",
+      "result": "7 tests, 8 expected RED failures; every regression also passes on final code"
+    },
+    {
+      "command": "ast.parse(feature_version=(3, 12)); reference byte equality; function-signature AST comparison",
+      "result": "Passed; runtime Python 3.14.7, Python 3.12 unavailable on PATH"
+    },
+    {
+      "command": "git diff --check 9755c83 HEAD; git status --porcelain; owned-file and ancestor checks",
+      "result": "Passed; clean worktree, exactly 4 owned files"
+    }
+  ],
+  "blockers": [],
+  "report": "T1 завершён и лично проверен ведущим. 41 тест, включая 500 seeded run attempts, проходят. Исправлены zero/negative cut cap, wide по суточному темпу (включая completed multi-day), priority по фактическому ожиданию до clamps. Сигнатуры сохранены; spec_reference побайтно неизменён. NOTES содержит RED и решения по противоречивым инвариантам (probe/retry/wide exceptions). Полная suite имеет только 2 известные baseline blacklist failures. Без сети/API/Sheet/bee/деплоя и merge. Испытано на Python 3.14.7, синтаксис 3.12 проверен.",
+  "updated_at": "2026-10-09T10:41:21.820414+00:00",
+  "reviewed_by_lead": true,
+  "reviewer_model": "gpt-6-astra",
+  "reviewer_effort": "xhigh"
+}

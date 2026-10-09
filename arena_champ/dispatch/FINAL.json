@@ -1,0 +1,26 @@
+{
+  "task": "FINAL",
+  "status": "ready_for_release",
+  "branch": "cursor/integration",
+  "head": "cf039715902abbad1178a4eab100781f911a319a",
+  "worktree": "/Users/tsunanory/Desktop/niche_finder/.worktrees/t7",
+  "reviewed_by_lead": true,
+  "reviewer_model": null,
+  "reviewer_effort": null,
+  "tests": {
+    "python": "522 tests, 0 failures, 0 errors, 0 skips",
+    "node": "ok 8",
+    "python_runtime": "Python 3.14.7",
+    "python_3_12": "syntax checked; target runtime not installed on Mac"
+  },
+  "resolved_findings": [
+    "P2: repeated same-day list migration backup collision"
+  ],
+  "blockers": [],
+  "artifact": "/Users/tsunanory/Desktop/niche_finder/arena_champ/release/niche_finder-cursor-cf03971.zip",
+  "artifact_sha256": "c08f2058fb59d2dff2a1650a691e397bbd897d78cc4a9a46a500dd20883750f7",
+  "report": "/Users/tsunanory/Desktop/niche_finder/arena_champ/dispatch/FINAL-REPORT.md",
+  "production_deployed": false,
+  "live_api_called": false,
+  "updated_at": "2026-10-09T19:26:53.305831+07:00"
+}

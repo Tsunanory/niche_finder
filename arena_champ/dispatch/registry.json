@@ -1,0 +1,123 @@
+{
+  "created_at": "2026-10-09",
+  "project_id": "41397ea8-c493-4a53-a853-668a0cc5e9bc",
+  "coordinator_thread": "01a1201d-bb93-7900-936f-6afa8284b527",
+  "lead": {
+    "model": "gpt-6-sol",
+    "effort": "xhigh"
+  },
+  "worker": {
+    "model": "gpt-6-luna",
+    "effort": "max"
+  },
+  "gate": {
+    "model": "gpt-5.6-luna",
+    "effort": "high",
+    "automation_id": "arena-t7"
+  },
+  "tasks": [
+    {
+      "id": "T0",
+      "title": "Arena T0 — Ядро поиска",
+      "file": "T0-finder-core.md",
+      "branch": "cursor/t0-finder",
+      "depends_on": [],
+      "threadId": "01a12021-9c62-70f1-adc1-4046e3bd2e1b",
+      "hostId": "local"
+    },
+    {
+      "id": "T1",
+      "title": "Arena T1 — Планировщик",
+      "file": "T1-planner.md",
+      "branch": "cursor/t1-planner",
+      "depends_on": [],
+      "threadId": "01a12022-02d9-76c2-9093-830c77cb1e1f",
+      "hostId": "local"
+    },
+    {
+      "id": "T2",
+      "title": "Arena T2 — Оценки и воронка",
+      "file": "T2-scores-and-funnel-rows.md",
+      "branch": "cursor/t2-scores",
+      "depends_on": [],
+      "threadId": "01a12022-18d3-7440-b40e-973a8543ed7d",
+      "hostId": "local"
+    },
+    {
+      "id": "T3",
+      "title": "Arena T3 — Память фраз и итоги",
+      "file": "T3-phrase-book-and-scorecard.md",
+      "branch": "cursor/t3-book",
+      "depends_on": [],
+      "threadId": "01a12022-37b5-7f93-a988-24ec4ba8fe1c",
+      "hostId": "local"
+    },
+    {
+      "id": "T4",
+      "title": "Arena T4 — Подсказки фраз",
+      "file": "T4-phrase-suggestions.md",
+      "branch": "cursor/t4-suggest",
+      "depends_on": [],
+      "threadId": "01a12022-6bdd-73d2-a4cf-c0b96fbdd5fb",
+      "hostId": "local"
+    },
+    {
+      "id": "T5",
+      "title": "Arena T5 — Проверка окон",
+      "file": "T5-check-windows.md",
+      "branch": "cursor/t5-check-windows",
+      "depends_on": [],
+      "threadId": "01a12022-9436-7931-babd-4925a98e2f1b",
+      "hostId": "local"
+    },
+    {
+      "id": "T6",
+      "title": "Arena T6 — Сквозные тесты",
+      "file": "T6-e2e-fake-youtube.md",
+      "branch": "cursor/t6-e2e",
+      "depends_on": [],
+      "threadId": "01a12022-cd3c-7d50-90dc-d4ec8372248b",
+      "hostId": "local"
+    },
+    {
+      "id": "T8",
+      "title": "Arena T8 — Даты в списках",
+      "file": "T8-lists-dates-apps-script.md",
+      "branch": "cursor/t8-lists-dates",
+      "depends_on": [],
+      "threadId": "01a12022-fc04-7b10-b6f5-24f98b958d8a",
+      "hostId": "local"
+    },
+    {
+      "id": "T7",
+      "title": "Arena T7 — Итоговая интеграция",
+      "file": "T7-FINAL-integration.md",
+      "branch": "cursor/integration",
+      "depends_on": [
+        "T0",
+        "T1",
+        "T2",
+        "T3",
+        "T4",
+        "T5",
+        "T6",
+        "T8"
+      ],
+      "threadId": "01a12023-2bf0-76e3-a42a-9c08713c7ac2",
+      "hostId": "local"
+    }
+  ],
+  "review": {
+    "required": true,
+    "ready_field": "reviewed_by_lead",
+    "model_match_required": false,
+    "effort_match_required": false,
+    "metadata_required": false,
+    "prior_lead_review_valid": true
+  },
+  "finalization": {
+    "status_file": "FINAL.json",
+    "head": "cf039715902abbad1178a4eab100781f911a319a",
+    "artifact": "/Users/tsunanory/Desktop/niche_finder/arena_champ/release/niche_finder-cursor-cf03971.zip"
+  }
+}

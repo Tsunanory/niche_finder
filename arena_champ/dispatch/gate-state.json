@@ -1,0 +1,101 @@
+{
+  "automation_id": "arena-t7",
+  "resume_signal": "ARENA_T7_READY_20261009",
+  "updated_at": "2026-10-09T11:36:16Z",
+  "notifications": {
+    "blocked": [
+      {
+        "signature": "T3|status=blocked|reviewed_by_lead=false|reviewer_model=null|reviewer_effort=null|blocker=Sol-6-xhigh-final-review-required",
+        "task": "T3",
+        "status": "blocked",
+        "message": "T3 заблокирован: реализация проверена и worktree чист, но обязательное личное финальное ревью gpt-6-sol xhigh не подтверждено; reviewed_by_lead=false, reviewer_model=null, reviewer_effort=null.",
+        "recorded_at": "2026-10-09T10:25:54Z"
+      },
+      {
+        "signature": "T0|status=running|reviewed_by_lead=false|worktree_dirty=true|head=15356f9fd96574cfd4ec27bcc612037e279e0091",
+        "task": "T0",
+        "status": "running",
+        "message": "Not ready: status is running, substantive lead review is absent, and the own worktree is dirty (finder.py, test_finder.py).",
+        "recorded_at": "2026-10-09T10:41:04Z"
+      },
+      {
+        "signature": "T1|status=running|reviewed_by_lead=false|head=e539a0893dbed29e6593f97bf1b70e18c320ddad",
+        "task": "T1",
+        "status": "running",
+        "message": "Not ready: status is running and substantive lead review is absent.",
+        "recorded_at": "2026-10-09T10:41:04Z"
+      },
+      {
+        "signature": "T6|status=running|reviewed_by_lead=false|worktree_dirty=true|head=d447215b4ffe40ac1169cced8a3f9032f113887b",
+        "task": "T6",
+        "status": "running",
+        "message": "Not ready: status is running, substantive lead review is absent, and the own worktree is dirty (test_e2e_cursor.py).",
+        "recorded_at": "2026-10-09T10:41:04Z"
+      },
+      {
+        "signature": "T6|status=running|reviewed_by_lead=false|json_head=d447215b4ffe40ac1169cced8a3f9032f113887b|branch_head=a14704e9c4fcb5a384ca8a3534f40b2f7bd97041|worktree_head=a14704e9c4fcb5a384ca8a3534f40b2f7bd97041",
+        "task": "T6",
+        "status": "running",
+        "message": "Not ready: status is running, substantive lead review is absent, and the recorded T6 head does not match the expected branch/worktree HEAD.",
+        "recorded_at": "2026-10-09T10:45:50Z"
+      },
+      {
+        "signature": "T6|status=running|reviewed_by_lead=false|worktree_dirty=false|json_head=d447215b4ffe40ac1169cced8a3f9032f113887b|branch_head=8d1db8edd18c4d224ee98b65b261cb687edd923f|worktree_head=8d1db8edd18c4d224ee98b65b261cb687edd923f",
+        "task": "T6",
+        "status": "running",
+        "message": "Not ready: status is running, substantive lead review is absent, and the recorded T6 head does not match the expected branch/worktree HEAD.",
+        "recorded_at": "2026-10-09T17:49:00Z"
+      },
+      {
+        "signature": "T0|status=running|reviewed_by_lead=false|json_head=15356f9fd96574cfd4ec27bcc612037e279e0091|branch_head=b7c2a54087dc728aa8c50a9c2465ef11cef9d9b0|worktree_head=b7c2a54087dc728aa8c50a9c2465ef11cef9d9b0|worktree_dirty=true|dirty_files=test_finder.py",
+        "task": "T0",
+        "status": "running",
+        "message": "Not ready: status is running, substantive lead review is absent, the declared T0 head does not match the expected branch/worktree HEAD, and the own worktree is dirty (test_finder.py).",
+        "recorded_at": "2026-10-09T11:26:05Z"
+      },
+      {
+        "signature": "T0|status=running|reviewed_by_lead=false|json_head=15356f9fd96574cfd4ec27bcc612037e279e0091|branch_head=a1d31afe9917b7e094fe58c139cb4d91ae75237b|worktree_head=a1d31afe9917b7e094fe58c139cb4d91ae75237b|worktree_dirty=false",
+        "task": "T0",
+        "status": "running",
+        "message": "Not ready: status is running, substantive lead review is absent, the declared T0 head does not match the expected branch/worktree HEAD.",
+        "recorded_at": "2026-10-09T11:30:46Z"
+      }
+    ],
+    "continuations": [
+      {
+        "signature": "T2|stale-review-model-requirement|reviewed_by_lead=false|reviewer_model=null|reviewer_effort=null",
+        "task": "T2",
+        "threadId": "01a12022-18d3-7440-b40e-973a8543ed7d",
+        "message": "Перечитать актуальный PROTOCOL.md; требование конкретной модели/effort ревью снято; зачесть уже выполненное содержательное ревью либо завершить его текущим ведущим; обновить собственный статус и head.",
+        "sent_at": "2026-10-09T10:30:52Z"
+      },
+      {
+        "signature": "T3|stale-review-model-requirement|reviewed_by_lead=false|reviewer_model=null|reviewer_effort=null",
+        "task": "T3",
+        "threadId": "01a12022-37b5-7f93-a988-24ec4ba8fe1c",
+        "message": "Перечитать актуальный PROTOCOL.md; требование конкретной модели/effort ревью снято; зачесть уже выполненное содержательное ревью либо завершить его текущим ведущим; обновить собственный статус и head.",
+        "sent_at": "2026-10-09T10:30:52Z"
+      }
+    ]
+  },
+  "launch": {
+    "signal": "ARENA_T7_READY_20261009",
+    "task": "T7",
+    "threadId": "01a12023-2bf0-76e3-a42a-9c08713c7ac2",
+    "hostId": "local",
+    "model": "gpt-6-sol",
+    "thinking": "xhigh",
+    "sent_at": "2026-10-09T11:36:16Z",
+    "confirmed_status": "active",
+    "input_shas": {
+      "T0": "a1d31afe9917b7e094fe58c139cb4d91ae75237b",
+      "T1": "e539a0893dbed29e6593f97bf1b70e18c320ddad",
+      "T2": "446a9bdfbb5651e1dc53d654bab9cd2261956726",
+      "T3": "192a6ac50c3914822bb617b162519443ac16f4c4",
+      "T4": "cba538aeb2b4cca92f8802efa990a36cb55bf207",
+      "T5": "8c2f0ecb91dfff568d4f7f7f51fca7c380eeb617",
+      "T6": "7fc1f02b84b5a68883343a75536d363ce1b6ced4",
+      "T8": "d1c0892df88b75c068f5f2e86795eba87ae704e6"
+    }
+  }
+}
