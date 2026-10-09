@@ -7,7 +7,7 @@ const FIXED_NOW = '2026-10-08T18:30:00.000Z';
 const source = fs.readFileSync(__dirname + '/sheets_webhook.gs', 'utf8');
 
 function makeSheet(name, id, rows = [], maxRows = 100) {
-  const sheet = {name, id, rows: rows.map(r => r.slice()), maxRows, validations: {}, widths: {}, formats: {}};
+  const sheet = {name, id, rows: rows.map(r => r.slice()), maxRows, validations: {}, widths: {}, formats: {}, reads: [], writes: []};
   Object.assign(sheet, {
     getName() { return this.name; }, setName(name) {
       if (this.ss.getSheetByName(name) && this.ss.getSheetByName(name) !== this) throw Error('duplicate sheet name');
@@ -40,8 +40,12 @@ function makeSheet(name, id, rows = [], maxRows = 100) {
 function makeRange(sheet, row, col, rows, cols) {
   const range = {sheet, row, col, rows, cols};
   return Object.assign(range, {
-    getValues() { return Array.from({length: rows}, (_, r) => Array.from({length: cols}, (_, c) => sheet.rows[row + r - 1]?.[col + c - 1] ?? '')); },
+    getValues() {
+      sheet.reads.push({row, col, rows, cols});
+      return Array.from({length: rows}, (_, r) => Array.from({length: cols}, (_, c) => sheet.rows[row + r - 1]?.[col + c - 1] ?? ''));
+    },
     setValues(values) {
+      sheet.writes.push({row, col, rows: values.length, cols: values[0]?.length || 0});
       values.forEach((line, r) => { sheet.rows[row + r - 1] ||= []; line.forEach((value, c) => { sheet.rows[row + r - 1][col + c - 1] = value; }); });
       return this;
     },
@@ -140,6 +144,48 @@ test('old list layout is backed up before its columns are interleaved', () => {
   assert.deepEqual([1, 3, 5, 7, 9].map(c => lists.widths[c]), Array(5).fill(210));
   assert.deepEqual([2, 4, 6, 8, 10].map(c => lists.widths[c]), Array(5).fill(98));
   assert.equal(lists.widths[11], 630);
+});
+
+test('list dates are added once as local text without rewriting item cells', () => {
+  const head = ['Ключи', 'Дата добавления', 'Чёрный список ключей', 'Дата добавления', 'Чёрный список ЦА', 'Дата добавления', 'Белый список ЦА', 'Дата добавления', 'Чёрный список каналов', 'Дата добавления', 'Как пользоваться'];
+  const rows = [
+    head,
+    ['# phrase comment', '2021-01-01', '# blacklist comment', '', 'tag', '', '# white comment', '', 'UC123', '', ''],
+    ['phrase', '', 'blocked', '', '# ta comment', '', 'white', '', '', '', ''],
+    ['kept', '2024-02-03', '', '', '', '', '', '', '', '', ''],
+    ['', '2020-01-01', '', '', '', '', '', '', '', '', ''],
+    ['=FORMULA()', '', '', '', '', '', '', '', '', '', ''],
+    ['zero date', 0, '', '', '', '', '', '', '', '', '']
+  ];
+  const lists = makeSheet('Списки', 1, rows, 20);
+  const ss = makeSpreadsheet([lists], 'Asia/Tokyo');
+
+  const answer = JSON.parse(post(ss, {lists: []}));
+
+  assert.equal(lists.rows[1][1], '2021-01-01');
+  assert.equal(lists.rows[2][1], '2026-10-09');
+  assert.equal(lists.rows[3][1], '2024-02-03');
+  assert.equal(lists.rows[4][1], '');
+  assert.equal(lists.rows[5][1], '2026-10-09');
+  assert.equal(lists.rows[6][1], 0);
+  for (const [row, dateCol] of [[3, 3], [2, 5], [3, 7], [2, 9]]) assert.equal(lists.rows[row - 1][dateCol], '2026-10-09');
+  assert.equal(lists.rows[5][0], '=FORMULA()');
+  assert.ok(lists.formats[2] === '@');
+  assert.deepEqual(answer, {
+    keywords: ['# phrase comment', 'phrase', 'kept', '=FORMULA()', 'zero date'],
+    blacklist: ['# blacklist comment', 'blocked'], ta: ['tag', '# ta comment'],
+    white: ['# white comment', 'white'], channels: ['UC123']
+  });
+  const pairReads = lists.reads.filter(r => r.row === 2 && r.cols === 2 && [1, 3, 5, 7, 9].includes(r.col));
+  assert.deepEqual(pairReads.map(r => r.col), [1, 3, 5, 7, 9]);
+  const itemWrites = lists.writes.filter(w => w.row >= 2 && [1, 3, 5, 7, 9].includes(w.col));
+  assert.deepEqual(itemWrites, []);
+  const snapshot = lists.rows.map(row => row.slice());
+  lists.reads = [];
+  lists.writes = [];
+  post(ss, {lists: []});
+  assert.deepEqual(lists.rows, snapshot);
+  assert.deepEqual(lists.writes, []);
 });
 
 console.log(`ok ${count}`);

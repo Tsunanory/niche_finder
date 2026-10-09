@@ -124,15 +124,29 @@ function readLists(ss, lists) {
     layout = 'new';
   }
   const itemColumns = layout === 'new' ? LISTS_KEYS.map((_, i) => 2 * i + 1) : LISTS_KEYS.map((_, i) => i + 1);
+  const today = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), 'yyyy-MM-dd');
+  const rowCount = Math.max(0, sh.getLastRow() - 1);
   const out = {};
   LISTS_KEYS.forEach((key, i) => {
     const choices = (given[key] || {}).choices || [];
-    const column = sh.getRange(2, itemColumns[i], sh.getMaxRows() - 1, 1);
-    column.setDataValidation(choices.length ? SpreadsheetApp.newDataValidation()
+    const itemColumn = itemColumns[i];
+    const dateColumn = itemColumn + 1;
+    const pairs = rowCount ? sh.getRange(2, itemColumn, rowCount, 2).getValues() : [];
+    sh.getRange(1, dateColumn, sh.getMaxRows(), 1).setNumberFormat('@');
+    let changed = false;
+    const dates = pairs.map(([item, date]) => {
+      const text = item == null ? '' : String(item).trim();
+      let next = date;
+      if (text && !text.startsWith('#') && (date === '' || date === null)) next = today;
+      else if (!text && date !== '' && date !== null) next = '';
+      if (!Object.is(next, date)) changed = true;
+      return [next];
+    });
+    if (changed) sh.getRange(2, dateColumn, rowCount, 1).setValues(dates);
+    sh.getRange(2, itemColumn, sh.getMaxRows() - 1, 1).setDataValidation(choices.length ? SpreadsheetApp.newDataValidation()
       .requireValueInList(choices, true).setAllowInvalid(true)
       .setHelpText('Выберите тег из списка. Другого тега скрипт не знает: его нужно разобрать в файле тегов (tags_ta.txt или tags_white.txt).').build() : null);
-    out[key] = sh.getLastRow() < 2 ? [] :
-      sh.getRange(2, itemColumns[i], sh.getLastRow() - 1, 1).getValues().map(r => String(r[0]).trim()).filter(Boolean);
+    out[key] = pairs.map(r => String(r[0]).trim()).filter(Boolean);
   });
   return out;
 }
