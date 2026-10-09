@@ -132,7 +132,10 @@ function readLists(ss, lists) {
     const itemColumn = itemColumns[i];
     const dateColumn = itemColumn + 1;
     const pairs = rowCount ? sh.getRange(2, itemColumn, rowCount, 2).getValues() : [];
-    sh.getRange(1, dateColumn, sh.getMaxRows(), 1).setNumberFormat('@');
+    const dateRange = sh.getRange(1, dateColumn, sh.getMaxRows(), 1);
+    dateRange.setNumberFormat('@');
+    dateRange.setDataValidation(null);
+    // ponytail: a date belongs to its row; track items by value if rows get reordered often
     let changed = false;
     const dates = pairs.map(([item, date]) => {
       const text = item == null ? '' : String(item).trim();

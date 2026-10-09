@@ -188,4 +188,23 @@ test('list dates are added once as local text without rewriting item cells', () 
   assert.deepEqual(lists.writes, []);
 });
 
+test('date columns have no inherited dropdowns and TA choices stay on item columns', () => {
+  const oldHead = ['Ключи', 'Чёрный список ключей', 'Чёрный список ЦА', 'Белый список ЦА', 'Чёрный список каналов', 'Как пользоваться'];
+  const lists = makeSheet('Списки', 1, [oldHead, ['phrase', '', 'tag', 'US', '', '']]);
+  for (let row = 1; row <= lists.maxRows; row++) {
+    lists.validations[`${row},3`] = {values: ['old TA']};
+    lists.validations[`${row},4`] = {values: ['old white']};
+  }
+  const ss = makeSpreadsheet([lists]);
+
+  post(ss, {lists: [{key: 'ta', choices: ['India', 'Pakistan']}, {key: 'white', choices: ['US']}]});
+
+  for (const col of [2, 4, 6, 8, 10]) for (let row = 1; row <= lists.maxRows; row++) {
+    assert.equal(lists.validations[`${row},${col}`] ?? null, null);
+  }
+  assert.deepEqual(Array.from(lists.validations['2,5'].values), ['India', 'Pakistan']);
+  assert.deepEqual(Array.from(lists.validations['2,7'].values), ['US']);
+  for (const col of [1, 3, 9]) assert.equal(lists.validations[`2,${col}`] ?? null, null);
+});
+
 console.log(`ok ${count}`);
