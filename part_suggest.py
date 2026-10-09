@@ -68,6 +68,7 @@ def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
 
     start = stamp(now - timedelta(days=SUGGEST_DAYS))
     end = stamp(now)
+    phrase_keys = [phrase.casefold() for phrase in phrases]
     rows = con.execute(
         "SELECT term, COUNT(DISTINCT CASE WHEN anomaly = 1 THEN channel_id END), "
         "COUNT(DISTINCT channel_id) FROM suggest_hits WHERE run_at >= ? AND run_at <= ? GROUP BY term",
@@ -75,6 +76,9 @@ def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
     )
     out = []
     for term, anomaly_channels, channels in rows:
+        term = term.casefold()
+        if any(term in phrase for phrase in phrase_keys) or blocked(term):
+            continue
         if anomaly_channels < SUGGEST_MIN_CHANNELS:
             continue
         out.append({"term": term, "added": "", "anomaly_channels": anomaly_channels, "channels": channels,

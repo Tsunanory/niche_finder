@@ -100,6 +100,22 @@ class SuggestionsTests(unittest.TestCase):
             ("western gothic", 2, 3, 2 / 3),
         ])
 
+    def test_filters_existing_phrase_substrings_and_blocked_terms_directionally(self):
+        suggestions = function("suggestions")
+        self.assertIsNotNone(suggestions, "suggestions must exist")
+        if suggestions is None:
+            return
+        con = database()
+        self.addCleanup(con.close)
+        for term in ("country", "outlaw country", "dark outlaw country", "blocked style"):
+            hit(con, "2026-10-09T12:00:00+00:00", term, "a1", 1)
+            hit(con, "2026-10-09T12:00:00+00:00", term, "a2", 1)
+
+        got = suggestions(con, datetime.fromisoformat("2026-10-09T12:00:00+00:00"), ["OUTLAW COUNTRY"],
+                          lambda term: term == "blocked style")
+
+        self.assertEqual({r["term"] for r in got}, {"dark outlaw country"})
+
 
 if __name__ == "__main__":
     unittest.main()
