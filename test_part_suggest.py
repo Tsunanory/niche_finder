@@ -2,6 +2,7 @@ import importlib
 import sqlite3
 import unittest
 from datetime import datetime
+from unittest.mock import patch
 
 
 def database():
@@ -176,9 +177,31 @@ class SuggestionsTests(unittest.TestCase):
         ):
             hit(con, *row)
 
-        got = suggestions(con, datetime.fromisoformat("2026-10-09T12:00:00+00:00"), [], lambda term: False)
+        with patch("finder.label", side_effect=lambda run_at: run_at.replace("T", " ")):
+            got = suggestions(con, datetime.fromisoformat("2026-10-09T12:00:00+00:00"), [], lambda term: False)
 
         self.assertEqual(got[0]["added"], "2026-09-09")
+
+    def test_added_stays_the_same_on_a_later_day_while_the_hit_is_retained(self):
+        suggestions = function("suggestions")
+        self.assertIsNotNone(suggestions, "suggestions must exist")
+        if suggestions is None:
+            return
+        con = database()
+        self.addCleanup(con.close)
+        for row in (
+            ("2026-09-19T12:00:00+00:00", "western gothic", "first", 0),
+            ("2026-10-08T12:00:00+00:00", "western gothic", "a1", 1),
+            ("2026-10-09T12:00:00+00:00", "western gothic", "a2", 1),
+        ):
+            hit(con, *row)
+
+        with patch("finder.label", side_effect=lambda run_at: run_at.replace("T", " ")):
+            first = suggestions(con, datetime.fromisoformat("2026-10-09T12:00:00+00:00"), [], lambda term: False)
+            later = suggestions(con, datetime.fromisoformat("2026-10-10T12:00:00+00:00"), [], lambda term: False)
+
+        self.assertEqual(first[0]["added"], "2026-09-19")
+        self.assertEqual(later[0]["added"], "2026-09-19")
 
     def test_example_uses_latest_snapshot_for_a_recent_anomaly_channel(self):
         suggestions = function("suggestions")
