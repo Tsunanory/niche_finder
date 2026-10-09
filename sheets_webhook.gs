@@ -3,7 +3,8 @@
 // Set up once: create the sheet, Extensions > Apps Script, paste this file, fill in the two constants below, then
 // Deploy > New deployment > Web app > Execute as "Me", Who has access "Anyone". Put the /exec URL and the token in
 // finder's .env as SHEETS_WEBHOOK_URL and SHEETS_WEBHOOK_TOKEN. After editing this file deploy a NEW VERSION of the
-// same deployment (Manage deployments > edit), or the URL keeps running the old code.
+// same deployment (Manage deployments > edit), or the URL keeps running the old code. «Списки» now puts a date column
+// after each list. Before migrating the old A:E layout, the script keeps a copy named «Списки (до дат, yyyy-MM-dd)».
 // Tabs are found by a permanent key, not by their name: the first push with this version looks each tab up by the
 // name finder gives it (Аномалии 1 to Аномалии 4, Списки, Фразы) and remembers its id (gid) in Script Properties as
 // "tab:<key>". After that the tabs can be renamed freely, and the script never renames them. Deleting a tab makes the
@@ -12,12 +13,13 @@ const TOKEN = 'PASTE_THE_VALUE_OF_SHEETS_WEBHOOK_TOKEN';
 const SPREADSHEET_ID = 'PASTE_THE_SPREADSHEET_ID';  // the long part of the sheet's URL, between /d/ and /edit
 
 const LISTS_TAB = 'Списки';
-const LISTS_KEYS = ['keywords', 'blacklist', 'ta', 'white', 'channels'];  // columns A to E
+const LISTS_KEYS = ['keywords', 'blacklist', 'ta', 'white', 'channels'];  // item columns A, C, E, G, I
 const LISTS_HEAD = ['Ключи', 'Чёрный список ключей', 'Чёрный список ЦА', 'Белый список ЦА', 'Чёрный список каналов'];
-// A tab made by an earlier version has its hints in column E: insert a column before E and put the header in E1.
-const LISTS_HINT = [  // column F
+const LISTS_DATED_HEAD = [...LISTS_HEAD.flatMap(title => [title, 'Дата добавления']), 'Как пользоваться'];
+const LISTS_HINT = [  // column K
   'Как пользоваться',
   'Одна запись в ячейке, пустые ячейки пропускаются. Строка, начинающаяся с #, — комментарий.',
+  'Дата добавления — день, когда скрипт впервые увидел запись (первый запуск после того, как её вписали). Скрипт ставит её сам, править не нужно.',
   'Ключи и чёрный список ключей — обычные слова и фразы.',
   'Чёрный и белый списки ЦА — названия тегов, их можно выбрать из списка в ячейке (Индия, США...). Что скрыто за тегом: страны, языки, слова — описано в файлах tags_ta.txt и tags_white.txt на компьютере, таблицу этим засорять не нужно.',
   'Тег, которого нет в списке, подсвечивается и не действует, пока его не разобрали в файле тегов: попросите Claude.',
@@ -43,7 +45,10 @@ function doPost(e) {
   const d = JSON.parse(e.postData.contents);
   if (d.token !== TOKEN) return ContentService.createTextOutput('forbidden');
   const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
-  if (d.lists) return ContentService.createTextOutput(JSON.stringify(readLists(ss, d.lists)));
+  if (d.lists) {
+    const answer = readLists(ss, d.lists);
+    return ContentService.createTextOutput(answer === 'layout' ? answer : JSON.stringify(answer));
+  }
   let written = 0;
   d.sheets.forEach(s => {
     if (s.mode === 'keep') return;
@@ -98,25 +103,67 @@ function readLists(ss, lists) {
   const given = {};
   lists.forEach(l => { given[l.key] = l; });
   const sh = tabFor(ss, 'lists', LISTS_TAB, fresh => {  // a missing tab is made and filled from the lines sent
-    fresh.getRange(1, 1, 1, LISTS_HEAD.length).setValues([LISTS_HEAD]).setFontWeight('bold');
-    fresh.getRange(1, 6, LISTS_HINT.length, 1).setValues(LISTS_HINT.map(t => [t])).setFontColor('#666666');
-    fresh.getRange(1, 6).setFontWeight('bold');
-    [30, 30, 30, 30, 30, 90].forEach((w, c) => fresh.setColumnWidth(c + 1, w * 7));
+    fresh.getRange(1, 1, 1, LISTS_DATED_HEAD.length).setValues([LISTS_DATED_HEAD]).setFontWeight('bold');
+    fresh.getRange(1, 11, LISTS_HINT.length, 1).setValues(LISTS_HINT.map(t => [t])).setFontColor('#666666');
+    fresh.getRange(1, 11).setFontWeight('bold');
+    [30, 14, 30, 14, 30, 14, 30, 14, 30, 14, 90].forEach((w, c) => fresh.setColumnWidth(c + 1, w * 7));
     fresh.setFrozenRows(1);
-    LISTS_KEYS.forEach((key, c) => {
+    LISTS_KEYS.forEach((key, i) => {
       const lines = (given[key] || {}).lines || [];
-      if (lines.length) fresh.getRange(2, c + 1, lines.length, 1).setValues(lines.map(v => [v]));
+      if (lines.length) fresh.getRange(2, 2 * i + 1, lines.length, 1).setValues(lines.map(v => [v]));
     });
   });
+  const layout = listsLayout(sh);
+  if (!layout) return 'layout';
+  if (layout === 'old') migrateLists(ss, sh);
+  const itemColumns = LISTS_KEYS.map((_, i) => 2 * i + 1);
+  const today = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), 'yyyy-MM-dd');
+  const rowCount = Math.max(0, sh.getLastRow() - 1);
   const out = {};
-  LISTS_KEYS.forEach((key, c) => {
+  LISTS_KEYS.forEach((key, i) => {
     const choices = (given[key] || {}).choices || [];
-    const column = sh.getRange(2, c + 1, sh.getMaxRows() - 1, 1);
-    column.setDataValidation(choices.length ? SpreadsheetApp.newDataValidation()
+    const itemColumn = itemColumns[i];
+    const dateColumn = itemColumn + 1;
+    const pairs = rowCount ? sh.getRange(2, itemColumn, rowCount, 2).getValues() : [];
+    const dateRange = sh.getRange(1, dateColumn, sh.getMaxRows(), 1);
+    dateRange.setNumberFormat('@');
+    dateRange.setDataValidation(null);
+    // ponytail: a date belongs to its row; track items by value if rows get reordered often
+    let changed = false;
+    const dates = pairs.map(([item, date]) => {
+      const text = item == null ? '' : String(item).trim();
+      let next = date;
+      if (text && !text.startsWith('#') && (date === '' || date === null)) next = today;
+      else if (!text && date !== '' && date !== null) next = '';
+      if (!Object.is(next, date)) changed = true;
+      return [next];
+    });
+    if (changed) sh.getRange(2, dateColumn, rowCount, 1).setValues(dates);
+    sh.getRange(2, itemColumn, sh.getMaxRows() - 1, 1).setDataValidation(choices.length ? SpreadsheetApp.newDataValidation()
       .requireValueInList(choices, true).setAllowInvalid(true)
       .setHelpText('Выберите тег из списка. Другого тега скрипт не знает: его нужно разобрать в файле тегов (tags_ta.txt или tags_white.txt).').build() : null);
-    out[key] = sh.getLastRow() < 2 ? [] :
-      sh.getRange(2, c + 1, sh.getLastRow() - 1, 1).getValues().map(r => String(r[0]).trim()).filter(Boolean);
+    out[key] = pairs.map(r => String(r[0]).trim()).filter(Boolean);
   });
   return out;
+}
+
+function listsLayout(sh) {
+  const h = sh.getRange(1, 1, 1, 6).getValues()[0];
+  if (h[1] === 'Дата добавления' && h[2] === 'Чёрный список ключей') return 'new';
+  if (LISTS_HEAD.every((title, i) => h[i] === title) && h[5] === 'Как пользоваться') return 'old';
+  return null;
+}
+
+function migrateLists(ss, sh) {
+  const today = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), 'yyyy-MM-dd');
+  sh.copyTo(ss).setName(`Списки (до дат, ${today})`);
+  for (let col = 5; col >= 1; col--) {
+    sh.insertColumnAfter(col);
+    sh.getRange(1, col + 1).setValues([['Дата добавления']]);
+  }
+  sh.getRange(1, 1, 1, LISTS_DATED_HEAD.length).setValues([LISTS_DATED_HEAD]).setFontWeight('bold');
+  sh.getRange(1, 11, LISTS_HINT.length, 1).setValues(LISTS_HINT.map(t => [t])).setFontColor('#666666');
+  sh.getRange(1, 11).setFontWeight('bold');
+  [30, 14, 30, 14, 30, 14, 30, 14, 30, 14, 90].forEach((w, c) => sh.setColumnWidth(c + 1, w * 7));
+  sh.setFrozenRows(1);
 }
