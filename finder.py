@@ -576,21 +576,24 @@ def error_reason(err: Exception) -> str:
     return err.reason_code
 
 
-def search_video_ids(keyword: str, published_after: str, published_before: str) -> Iterator[str]:
+def search_page(keyword, published_after, published_before, page_token=None):
     params = {"part": "id", "type": "video", "videoDuration": "long", "order": "relevance",
               "maxResults": 50, "publishedAfter": published_after, "publishedBefore": published_before, "q": keyword,
               "videoCategoryId": MUSIC_CATEGORY, "regionCode": "US", "relevanceLanguage": "en"}
-    for _ in range(MAX_SEARCH_PAGES):
-        response = api("search", **params)
-        for item in response.get("items", []):
-            try:
-                video_id = item["id"]["videoId"]
-            except BAD_ITEM:
-                continue  # not a video, or malformed: nothing to collect
-            yield video_id
-        if not response.get("nextPageToken"):
-            return
-        params["pageToken"] = response["nextPageToken"]
+    if page_token:
+        params["pageToken"] = page_token
+    response = api("search", **params)
+    ids = []
+    for item in response.get("items", []):
+        try:
+            video_id = item["id"]["videoId"]
+        except BAD_ITEM:
+            continue  # not a video, or malformed: nothing to collect
+        if not isinstance(video_id, str) or not video_id:
+            continue  # T0-FIX: malformed ids cannot be used in later API requests
+        ids.append(video_id)
+    total = (response.get("pageInfo") or {}).get("totalResults")
+    return ids, response.get("nextPageToken"), total if isinstance(total, int) else None
 
 
 # Devanagari, then Gurmukhi to Malayalam. Left out on purpose: Bengali (0980-09FF), and the signs all scripts share,

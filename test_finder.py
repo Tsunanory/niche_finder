@@ -945,15 +945,26 @@ class EnrichmentTest(unittest.TestCase):
 
 
 class SearchTest(unittest.TestCase):
-    def test_items_without_a_video_id_are_skipped(self):
-        items = [{}, {"id": None}, {"id": {"kind": "youtube#channel", "channelId": "c"}}, {"id": {"videoId": "ok"}}]
-        with mock.patch.object(finder, "api", FakeAPI(search={("q", None): {"items": items}})):
-            self.assertEqual(list(finder.search_video_ids("q", "x", "y")), ["ok"])
+    def test_search_page_returns_ids_token_and_approximate_total_skipping_bad_items(self):
+        items = [{}, {"id": None}, {"id": {"kind": "youtube#channel", "channelId": "c"}},
+                 {"id": {"videoId": None}}, {"id": {"videoId": 17}}, {"id": {"videoId": ""}},
+                 {"id": {"videoId": "ok"}}]
+        fake = FakeAPI(search={("q", None): {"items": items, "nextPageToken": "p2",
+                                             "pageInfo": {"totalResults": 17}}})
+        with mock.patch.object(finder, "api", fake):
+            search = getattr(finder, "search_page", lambda *args: None)
+            self.assertEqual(search("q", "x", "y"), (["ok"], "p2", 17))
+        self.assertEqual(fake.calls, [("search", {"part": "id", "type": "video", "videoDuration": "long",
+                                                   "order": "relevance", "maxResults": 50, "publishedAfter": "x",
+                                                   "publishedBefore": "y", "q": "q", "videoCategoryId": "10",
+                                                   "regionCode": "US", "relevanceLanguage": "en"})])
 
-    def test_the_search_itself_does_not_sleep_api_does(self):  # the pause lives in api(), once per call
-        fake = FakeAPI(search={("q", None): search_page(["a"], "p2"), ("q", "p2"): search_page(["b"])})
+    def test_search_page_passes_the_token_and_returns_none_when_total_is_missing(self):
+        fake = FakeAPI(search={("q", "p2"): search_page(["b"])})
         with mock.patch.object(finder, "api", fake), mock.patch.object(finder.time, "sleep") as sleep:
-            self.assertEqual(list(finder.search_video_ids("q", "x", "y")), ["a", "b"])
+            search = getattr(finder, "search_page", lambda *args: None)
+            self.assertEqual(search("q", "x", "y", "p2"), (["b"], None, None))
+        self.assertEqual(fake.calls[0][1]["pageToken"], "p2")
         sleep.assert_not_called()
 
 
