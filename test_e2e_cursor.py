@@ -419,11 +419,16 @@ class CursorEndToEndTest(unittest.TestCase):
         with simulated_runs({"quiet": 0.5}, 45) as (_, folder, _):
             rows = db_rows(
                 folder,
-                "SELECT run_at, probe, searches FROM funnel WHERE keyword = 'quiet' ORDER BY run_at",
+                "SELECT run_at, probe, exhausted, searches FROM funnel WHERE keyword = 'quiet' ORDER BY run_at",
             )
             self.assertTrue(rows[0][1])
-            visits = [datetime.fromisoformat(row[0]) for row in rows if not row[1] and row[2] > 0]
-            self.assertGreaterEqual(len(visits), 4)
+            self.assertTrue(rows[0][2])
+            visits = [
+                datetime.fromisoformat(row[0])
+                for index, row in enumerate(rows)
+                if index == 0 or row[3] > 0
+            ]
+            self.assertGreaterEqual(len(visits) - 1, 4)
             gaps = [(later - earlier).total_seconds() / 86400 for earlier, later in zip(visits, visits[1:])]
             self.assertTrue(all(4 <= gap <= 8 for gap in gaps), gaps)
 
@@ -447,11 +452,17 @@ class CursorEndToEndTest(unittest.TestCase):
 
     def test_two_fresh_anomalies_flag_a_quiet_phrase_as_arch_anomaly(self):
         anomalies = {"quiet": [-8, -5]}
-        with simulated_runs({"quiet": 1}, 2, anomalies=anomalies) as (_, folder, _):
+        with simulated_runs({"quiet": 1}, 2, anomalies=anomalies) as (world, folder, _):
+            self.assertEqual(len(world.anomaly_channels), 2)
+            snapshots = db_rows(folder, "SELECT channel_id FROM snapshots")
+            self.assertTrue(set(world.anomaly_channels).issubset({row[0] for row in snapshots}))
             flagged = db_rows(
-                folder, "SELECT arch FROM funnel WHERE keyword = 'quiet' AND arch = 1",
+                folder, "SELECT core, core_anomalies FROM funnel WHERE keyword = 'quiet' AND arch = 1",
             )
-            self.assertTrue(flagged)
+            self.assertTrue(any(
+                core is not None and core <= 50 and core_anomalies >= 1
+                for core, core_anomalies in flagged
+            ))
 
     def test_quota_cut_probe_retries_without_losing_the_historical_cohort(self):
         rates = {f"mid{i:02}": 13 for i in range(14)}
