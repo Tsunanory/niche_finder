@@ -118,8 +118,13 @@ def main(argv=None, now=None):
     else:
         print("Сводка: окно потеряло %d из %d видео (%.1f%%); лишних нашло %d." % (
             missed, total, 100 * missed / total, extra))
-        if missed == 0:
-            print("Результат: потерь нет, нормально.")
+        loss_percent = 100 * missed / total
+        if loss_percent <= 10:
+            print("Вердикт: потери в пределах 10%; нормально.")
+        elif loss_percent <= 20:
+            print("Вердикт: потери 10–20%; поставьте MAX_WINDOW_DAYS = 3 и повторите.")
+        else:
+            print("Вердикт: потери больше 20%; поставьте MAX_WINDOW_DAYS = 1.")
     small = [query for item in comparisons for query in item[3]
              if isinstance(query["total"], int) and query["total"] < 50]
     ended_small = sum(query["ended"] for query in small)

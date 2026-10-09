@@ -22,7 +22,7 @@ def videos_by_day(days, per_day):
     ]
 
 
-def fake_search(videos):
+def fake_search(videos, drop_multiday=0):
     calls = []
 
     def api(endpoint, **params):
@@ -32,6 +32,8 @@ def fake_search(videos):
         after = datetime.fromisoformat(params["publishedAfter"])
         before = datetime.fromisoformat(params["publishedBefore"])
         matches = [v for v in videos if after <= v["published_at"] < before]
+        if before - after > timedelta(days=1):
+            matches = matches[drop_multiday:]
         offset = int(params.get("pageToken", "0"))
         page = matches[offset:offset + 50]
         return {
@@ -98,3 +100,11 @@ class CheckWindowsTest(TestCase):
         })
         self.assertIn("totalResults 100", out)
         self.assertNotIn("999", out)
+
+    def test_twenty_five_percent_loss_recommends_one_day_windows(self):
+        api, _ = fake_search(videos_by_day(4, 25), drop_multiday=25)
+        _, out, _ = run_check(
+            ["--phrase", "hurdy gurdy", "--days", "4", "--end-days-ago", "2", "--yes"], api)
+
+        self.assertIn("потеряло 25 из 100 видео (25.0%)", out)
+        self.assertIn("MAX_WINDOW_DAYS = 1", out)
