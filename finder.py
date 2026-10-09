@@ -11,8 +11,8 @@ their long videos, in four tabs by age and by how many long videos they have.
   an unfinished probe restarts at its start with one-day windows. Later windows are sized for about 30 results, from
   1 to 7 days; overdue phrases catch up in windows of up to 8 days, and work older than 30 days is let go. The queue
   favors phrases that have waited longest, adjusted by key_score, and each run uses at most 100 search requests.
-  A non-probe one-day window is marked wide when it returns at least 45 results or is not exhausted; the flag applies
-  to its next visit. That visit reads one page first, then a second page may use spare quota, at most 15 times and
+  A non-probe window is wide when a completed window returns at least 45 videos per day, or a short window is sampled;
+  the flag applies to its next visit. That visit reads one page first, then a second page may use spare quota, at most 15 times and
   only while the last 24 hours (including this run) have fewer than 80 searches. Phrase matching estimates the on-topic
   result count after classification; it does not stop search reads. One new phrase bypasses the 20-hour pause. A small
   exhausted or estimated on-topic set with a fresh anomaly can be flagged as an arch-anomaly; its chance is displayed
@@ -59,7 +59,7 @@ their long videos, in four tabs by age and by how many long videos they have.
   column "Чёрный список ключевиков", it is not checked again, and the crawl takes it for seen.
 - Lists in a shared Google Sheet: with the lines `SHEETS_WEBHOOK_URL=...` and `SHEETS_WEBHOOK_TOKEN=...` in `.env`
   (see `sheets_webhook.gs`) every run mirrors its workbook there (the four tabs "Аномалии 1" to "Аномалии 4" = the
-  newest run, then "Списки" and "Фразы"; the older runs stay in the workbook only; the table is pushed once after the
+  newest run, then "Списки", "Фразы" and "Подсказки"; the older runs stay in the workbook only; the table is pushed once after the
   search and again after the crawl) and reads the phrases, their black list, the tags of the black and the white
   list of TA and the black list of channels from the tab "Списки" (the files are then only the fallback). The script
   finds each tab by a permanent key sent with it, so the tabs may be renamed. A tag such as "Индия" is a human word;
@@ -69,8 +69,16 @@ their long videos, in four tabs by age and by how many long videos they have.
   videos, average and normalized views, key_score, its window and per-run search/new-anomaly/crawl figures, and
   growth; the four tabs of the newest run, then one sheet per run, newest first, with every channel's subscribers,
   age, long videos, score, most viewed 20+ minute music video as of that run, white-list tag, source, first-added
-  date, and tabs), `finder.db` (every run's snapshots), `finder.log` (with the API calls each run spent),
+  date, and tabs), `finder.db` (snapshots, phrase visits, view metrics, and 30 days of suggestion hits), `finder.log` (with the API calls each run spent),
   `last_ok.txt` (the last successful run, for the 30-hour alarm).
+- Suggestions: "Подсказки" ranks tag phrases shared by at least two anomaly channels over the last 14 days, with the
+  total matching channels, anomaly share, first-seen date retained for 30 days, and one example URL. It never adds
+  a search phrase automatically. Each run logs its top five suggestions (or "нет") and the share of qualified videos
+  carrying at least one usable tag.
+- Scorecard: `finder.log` includes the numbered "Итоги" lines for recent search results, topic coverage, small sets,
+  key_score cohorts, and channel growth/crawl counts.
+- Window diagnostic: `check_windows.py` compares one multi-day search with separate daily searches; it prints a plan
+  without API calls unless `--yes` is supplied.
 - A complete run (no search or channel-check error) is done at most once per 20 hours unless a phrase is new; an
   incomplete one does not count, so the next run carries on. The crawl comes after the run is saved and does not change that.
 - The last lines of a run are its summary (with the channels per tab), the API calls it spent and the long-video
@@ -90,6 +98,7 @@ import sqlite3
 import statistics
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -149,6 +158,18 @@ PHRASE_HEAD = ["Дата поиска", "Фраза", "Дата добавлен
 PHRASE_WIDTHS = [17, 25, 14, 11, 11, 13, 14, 12, 10, 15, 25, 19, 21, 17, 10, 10, 10, 10, 12, 16, 16, 12, 11, 11, 10, 14, 15]
 ACTIVE_DAYS = 30           # the typical figures count the phrases visited in the last 30 days
 NARROW_PER_DAY = 10        # the scorecard calls a phrase narrow at this many videos a day or fewer
+SUGGEST_TOP = 20
+SUGGEST_MIN_CHANNELS = 2
+SUGGEST_DAYS = 14
+SUGGEST_KEEP_DAYS = 30
+SUGGEST_SQL = "CREATE TABLE IF NOT EXISTS suggest_hits (run_at TEXT NOT NULL, term TEXT NOT NULL, channel_id TEXT NOT NULL, anomaly INTEGER NOT NULL, PRIMARY KEY (run_at, term, channel_id))"
+SUGGEST_HEAD = ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных", "Пример канала"]
+SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45]
+
+_STOP_WORDS = frozenset((
+    "music mix playlist songs song best top new full album hour hours hr live official video audio relaxing relax "
+    "chill sleep study background vibes feat ft the and of for with to in a you your my"
+).split())
 API_TIME = "%Y-%m-%dT%H:%M:%SZ"
 PAUSE = 3  # seconds before every API call, searches included (the owner's pace)
 CRAWL_DEPTH = 4  # steps of "featured channels" away from the found channels; 0 turns the crawl off
@@ -231,6 +252,7 @@ def prepare(con: sqlite3.Connection) -> None:
     for column, kind in FUNNEL_V5:
         if column not in have:
             con.execute("ALTER TABLE funnel ADD COLUMN %s %s" % (column, kind))
+    con.execute(SUGGEST_SQL)
 
 
 def read_lines(path: Path) -> list[str]:
@@ -411,9 +433,10 @@ def push_sheets(sheets: list[tuple[str, list[float], list[list]]]) -> None:
         return {"key": key, "name": name, "mode": mode, "widths": widths,
                 "rows": [[sheets_cell(v) for v in row] for row in rows]}
 
-    phrases, *rest = sheets
+    phrases, suggestion, *rest = sheets
     tabs = [*(tab(key, sheet, "replace") for (key, *_), sheet in zip(ANOMALY_TABS, rest)),
-            {"key": "lists", "name": LISTS_TAB, "mode": "keep"}, tab("phrases", phrases, "replace")]
+            {"key": "lists", "name": LISTS_TAB, "mode": "keep"}, tab("phrases", phrases, "replace"),
+            tab("suggest", suggestion, "replace")]
     answer = sheets_call({"sheets": tabs},
                          "Google-таблица не обновилась (%s): данные сохранены, следующий запуск её допишет")
     if answer is not None and not answer.startswith("ok"):
@@ -668,7 +691,6 @@ URDU = re.compile("[\u0679\u0688\u0691\u06ba\u06c1\u06d2]")
 SCRIPTS = {"in": INDIC, "pk": URDU}  # a script counts only while its country is on the list
 
 
-# === cursor: planner (spec 11.4, part T1) ===
 
 def next_window(found, days, exhausted):
     """Whole days the next window of a phrase should cover, from its last window (`found` videos in `days` days)."""
@@ -678,6 +700,7 @@ def next_window(found, days, exhausted):
         return MAX_WINDOW_DAYS
     return max(MIN_WINDOW_DAYS, min(MAX_WINDOW_DAYS, int(PAGE_FILL * days / found + 1e-9)))
 
+
 def catch_up_days(length, found, days, exhausted):
     """Most days one window of a phrase may cover when the phrase is behind: about CATCH_UP_VIDEOS videos at its last rate."""
     if not exhausted or days <= 0:
@@ -686,23 +709,28 @@ def catch_up_days(length, found, days, exhausted):
         return MAX_CATCH_UP_DAYS
     return min(MAX_CATCH_UP_DAYS, max(length + 1, int(CATCH_UP_VIDEOS * days / found + 1e-9)))
 
+
 def cursor_after(visit):
     """{"cursor", "length", "wide", "cap"}: where a phrase goes on, given its last visit {from, to, found, exhausted, probe, cut}.
     length: whole days to wait for the next window; cap: the most days that window may cover (more, when the phrase is behind).
     - A probe that was a sample (not read to the end, or cut): the phrase starts again from the probe's start, one day at a time.
     - A visit that an error cut: the same stretch again.
     - A window of several days that was not read to the end: again from its start, but one day.
-    wide: its last one-day window was full or not read to the end, so a second page of a one-day window is not worth a search."""
+    wide: a complete window reached WIDE_FOUND videos per day, or an incomplete short window is sampled; probes are not wide."""
     days = (visit["to"] - visit["from"]).total_seconds() / 86400
     if visit["probe"] and (visit["cut"] or not visit["exhausted"]):
         return {"cursor": visit["from"], "length": MIN_WINDOW_DAYS, "wide": False, "cap": MIN_WINDOW_DAYS}
     if visit["cut"]:
-        return {"cursor": visit["from"], "length": max(MIN_WINDOW_DAYS, math.ceil(days - 1e-9)), "wide": False, "cap": days}
+        return {"cursor": visit["from"], "length": max(MIN_WINDOW_DAYS, math.ceil(days - 1e-9)),
+                "wide": False, "cap": days if days > 0 else MIN_WINDOW_DAYS}
     if not visit["exhausted"] and not visit["probe"] and days > SPLIT_DAYS:
         return {"cursor": visit["from"], "length": MIN_WINDOW_DAYS, "wide": False, "cap": MIN_WINDOW_DAYS}
     length = next_window(visit["found"], days, visit["exhausted"])
+    wide = not visit["probe"] and days > 0 and (
+        (not visit["exhausted"] and days <= SPLIT_DAYS) or visit["found"] >= WIDE_FOUND * days)
     return {"cursor": visit["to"], "length": length, "cap": catch_up_days(length, visit["found"], days, visit["exhausted"]),
-            "wide": not visit["probe"] and 0 < days <= SPLIT_DAYS and (not visit["exhausted"] or visit["found"] >= WIDE_FOUND)}
+            "wide": wide}
+
 
 def pages_wanted(days, probe, wide):
     """Pages a window may take to be read to the end."""
@@ -711,6 +739,7 @@ def pages_wanted(days, probe, wide):
     if days > SPLIT_DAYS:
         return MAX_SEARCH_PAGES
     return 1 if wide else 2
+
 
 def plan_visits(keywords, memory, weights, now, rng=random):
     """[(keyword, from, to, probe)], the phrase that has waited longest (times its weight) first.
@@ -722,6 +751,7 @@ def plan_visits(keywords, memory, weights, now, rng=random):
         if seen is None:
             plan.append((NEW_PRIORITY, keyword, end - timedelta(days=FIRST_WINDOW_DAYS), end, True))
             continue
+        waited = (end - seen["cursor"]).total_seconds() / 86400
         cursor = max(seen["cursor"], end - timedelta(days=MAX_LAG_DAYS))            # older than this is let go
         if seen["wide"]:
             cursor = max(cursor, end - timedelta(days=SPLIT_DAYS))                  # a sampled phrase: only its newest day is worth a page
@@ -729,14 +759,12 @@ def plan_visits(keywords, memory, weights, now, rng=random):
         if gap < seen["length"] - DUE_SLACK_HOURS / 24 - 1e-9:
             continue                                                # not due yet
         stop = min(end, cursor + timedelta(days=seen["cap"]))
-        plan.append((gap * weights.get(keyword, 1.0), keyword, cursor, stop, False))
+        plan.append((waited * weights.get(keyword, 1.0), keyword, cursor, stop, False))
     rng.shuffle(plan)                                              # equal ranks in random order: the sort is stable
     plan.sort(key=lambda item: item[0], reverse=True)
     return [(k, a, b, probe) for _, k, a, b, probe in plan]
 
-# === end cursor: planner ===
 
-# === cursor: scores and funnel rows (spec 11.4 + 11.5 growth + 11.6, part T2) ===
 
 def age_bucket(age):
     return sum(age >= edge for edge in AGE_EDGES)
@@ -780,7 +808,9 @@ def weight_of(score):
 
 def chance(n, k, p):
     """How often n videos, each an anomaly channel's with probability p, would hold k or more anomaly channels: P(X >= k), X ~ Binomial(n, p)."""
-    return 1.0 if k <= 0 else sum(math.comb(n, i) * p ** i * (1 - p) ** (n - i) for i in range(k, n + 1))
+    if k <= 0:
+        return 1.0
+    return min(1.0, max(0.0, sum(math.comb(n, i) * p ** i * (1 - p) ** (n - i) for i in range(k, n + 1))))
 
 def arch_base(anomalies, videos):
     """The usual anomaly channels a video: the figures of the last 30 days, with ARCH_PRIOR_VIDEOS videos at ARCH_PRIOR_RATE added."""
@@ -818,7 +848,7 @@ TAIL_N, TAIL_HITS = 20, 1      # a visit's relevant results have run out when at
 def phrase_words(keyword):
     """The words a video about the phrase should hold: letters and digits, 3 or more of them, not in STOP_WORDS."""
     words = re.findall(r"[^\W_]+", keyword.casefold())
-    return [w for w in words if len(w) > 2 and w not in STOP_WORDS] or words
+    return [w for w in words if len(w) > 2 and w not in STOP_WORDS]
 
 def holds_words(text, words):
     """True when the text has every one of the words (as parts of words: "guitar" is in "guitars")."""
@@ -846,8 +876,9 @@ def funnel_rows(now, found_by, windows, stage, videos, big_ids, anomaly_ids, kno
         taken_back = bool(channels & stopped)                         # the channel check stopped before one of its channels
         ended = keyword in stage["exhausted"]
         words = phrase_words(keyword)
-        hits = ["text" in v and holds_words(v["text"], words) for v in got]               # in the order Google gave them
-        core = None if taken_back or keyword in stage["cut"] else (len(got) if ended else topic_end(hits))
+        hits = [bool(words) and "text" in v and holds_words(v["text"], words) for v in got]  # in the order Google gave them
+        topic_size = topic_end(hits) if all("text" in v for v in got) else None
+        core = None if taken_back or keyword in stage["cut"] else (len(got) if ended else topic_size)
         inside = {v["channel_id"] for v, h in zip(got, hits) if v["bucket"] == "qualified" and (ended or h)} & big_ids
         head = stage["head"].get(keyword, len(got))
         new = lambda part: {v["channel_id"] for v in part if v["bucket"] == "qualified"} & big_ids & (anomaly_ids - set(known))
@@ -880,11 +911,13 @@ def funnel_rows(now, found_by, windows, stage, videos, big_ids, anomaly_ids, kno
             flagged[keyword] = luck
         figures = [0, 0, 0, 0.0]                                      # videos with views, their views, videos with a norm, their ratios
         for v in got:
-            if v["bucket"] != "qualified" or v.get("views") is None or v.get("published_at") is None or taken_back:
+            if v["bucket"] != "qualified" or v.get("views") is None or taken_back:
                 continue
-            age = max(0.0, (now - v["published_at"]).total_seconds() / 86400)
             figures[0] += 1
             figures[1] += v["views"]
+            if v.get("published_at") is None:
+                continue
+            age = max(0.0, (now - v["published_at"]).total_seconds() / 86400)
             if (r := ratio(age, v["views"], tables[full])) is not None:
                 figures[2] += 1
                 figures[3] += r
@@ -904,9 +937,7 @@ def funnel_rows(now, found_by, windows, stage, videos, big_ids, anomaly_ids, kno
                                 max(full, old[4] if old else 0))
     return rows, list(views.values()), flagged
 
-# === end cursor: scores and funnel rows ===
 
-# === cursor: phrase book and scorecard (spec 11.5, part T3) ===
 
 def fresh_totals():
     return {"run_at": "", "searches": 0, "found": 0, "views_n": 0, "views_sum": 0, "ratio_n": 0, "ratio_sum": 0.0,
@@ -917,11 +948,13 @@ def phrase_rows(con, until=None):
     oldest first, each with "days" and "t", the running totals of its phrase up to and including the visit.
     last: {keyword: totals after its last visit}. `until`: only visits at or before this run_at.
     A visit whose result set is known to be complete (row["core"] is not None) feeds ex_found / ex_days, the phrase's rate."""
+    # ponytail: full scan of funnel per call, ~18k rows/year; add a run_at index or a cache when a run takes >2 s here
     con.row_factory = sqlite3.Row
-    sql = "SELECT * FROM funnel WHERE window_from IS NOT NULL" + ("" if until is None else " AND run_at <= ?")
+    sql = "SELECT * FROM funnel WHERE window_from IS NOT NULL AND window_to IS NOT NULL" + ("" if until is None else " AND run_at <= ?")
     total, rows = defaultdict(fresh_totals), []
     for r in con.execute(sql + " ORDER BY run_at, keyword", () if until is None else (until,)):
         row = dict(r)
+        row["searches"] = row["searches"] or 0
         row["days"] = (datetime.fromisoformat(row["window_to"]) - datetime.fromisoformat(row["window_from"])).total_seconds() / 86400
         t = total[row["keyword"]]
         t["run_at"] = row["run_at"]
@@ -987,7 +1020,9 @@ def phrase_sheet_of(con):
             growth(history[row["keyword"]], to)]}
     con.row_factory = sqlite3.Row
     newest = (con.execute("SELECT MAX(run_at) FROM funnel").fetchone() or [None])[0]
-    added = {k: label(first)[:10] for k, first in con.execute("SELECT keyword, MIN(run_at) FROM funnel GROUP BY keyword")}
+    phrase_dates = {k: (first, latest) for k, first, latest in con.execute(
+        "SELECT keyword, MIN(run_at), MAX(run_at) FROM funnel GROUP BY keyword")}
+    added = {k: label(first)[:10] for k, (first, _) in phrase_dates.items()}
     out = []
     if newest:
         for r in con.execute("SELECT * FROM funnel ORDER BY run_at DESC, keyword"):
@@ -998,14 +1033,16 @@ def phrase_sheet_of(con):
                          "да" if r["cut"] else "", *(c["right"] if c else [None] * 9)]))
         visited = {x[3] for x in out if x[0] == newest}
         active_since = (datetime.fromisoformat(newest) - timedelta(days=ACTIVE_DAYS)).isoformat(timespec="seconds")
-        for keyword, t in last.items():
-            if keyword not in visited and t["run_at"] >= active_since:
+        for keyword, (_, latest) in phrase_dates.items():
+            if keyword not in visited and latest >= active_since:
+                t = last.get(keyword, fresh_totals())
                 score = key_score(t, typical)
                 out.append((newest, False, score, keyword, 1.0,
                             [label(newest), keyword, added.get(keyword), t["searches"], t["found"], t["views_n"],
                              round(t["views_sum"] / t["views_n"]) if t["views_n"] else None,
                              round(t["ratio_sum"] / t["ratio_n"], 2) if t["ratio_n"] else None, round(score, 2),
-                             *[None] * 9, 0, None, None, "", None, None, None, "", growth(history[keyword], last_to[keyword])]))
+                             *[None] * 9, 0, None, None, "", None, None, None, "",
+                             growth(history[keyword], last_to.get(keyword, datetime.fromisoformat(latest)))]))
     out.sort(key=lambda x: x[3])                                       # phrase, then the keys below (each sort is stable)
     out.sort(key=lambda x: -x[2])                                      # key_score, the big first
     out.sort(key=lambda x: x[4])                                       # the least likely by luck first (1.0 for the rest)
@@ -1061,7 +1098,7 @@ def scorecard(con):
     flags = sum(1 for r in small if r["arch"])
     lines.append("Итоги 4. Малых выдач за 28 суток %d, из них со свежей аномалией %d, архианомалий %d (%.0f%% малых)" % (
         len(small), sum(1 for r in small if (r["core_fresh"] or 0) >= 1), flags, 100 * flags / max(1, len(small))))
-    latest = [r for r in rows if r["run_at"] == rows[-1]["run_at"] and r["found"]]
+    latest = [r for r in rows if r["run_at"] == rows[-1]["run_at"] and r["found"] and r["on_topic"] is not None]
     share = [r["on_topic"] / r["found"] for r in latest if r["on_topic"] is not None]
     if share:
         low = sorted(latest, key=lambda r: r["on_topic"] / r["found"])[:3]
@@ -1115,7 +1152,95 @@ def channel_lines(con, now):
     crawl = (len(recent) - walked, walked, 100 * walked / len(recent)) if recent else None
     return grown, crawl
 
-# === end cursor: phrase book and scorecard ===
+
+def _clean_tag(value: str) -> str:
+    value = " ".join(value.split()).casefold()
+    while value and (value[0].isspace() or unicodedata.category(value[0]).startswith("P")):
+        value = value[1:]
+    while value and (value[-1].isspace() or unicodedata.category(value[-1]).startswith("P")):
+        value = value[:-1]
+    return " ".join(value.split())
+
+
+# ponytail: tags only; add title n-grams when too few videos carry tags
+def candidate_terms(video: dict) -> set[str]:
+    """Return usable normalized tags from one video."""
+    channel_title = _clean_tag(video.get("channel_title") or "")
+    terms = set()
+    for raw in video.get("tags") or []:
+        if not isinstance(raw, str):
+            continue
+        term = _clean_tag(raw)
+        words = term.split()
+        if (not 3 <= len(term) <= 40 or not 1 <= len(words) <= 4
+                or set(words) <= _STOP_WORDS or term.isdigit() or term == channel_title):
+            continue
+        terms.add(term)
+    return terms
+
+
+def suggest_rows(videos: dict, anomaly_ids: set, run_at: str) -> list[tuple]:
+    """Return one hit row per qualified channel and anomaly-seeded term."""
+    by_channel = {}
+    seeded = set()
+    for video in videos.values():
+        if video.get("bucket") != "qualified":
+            continue
+        channel_id = video["channel_id"]
+        terms = candidate_terms(video)
+        by_channel.setdefault(channel_id, set()).update(terms)
+        if channel_id in anomaly_ids:
+            seeded.update(terms)
+
+    rows = [(run_at, term, channel_id, int(channel_id in anomaly_ids))
+            for channel_id, terms in by_channel.items()
+            for term in terms & seeded]
+    return sorted(rows, key=lambda row: (row[1], row[2]))
+
+
+def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
+    """Summarize terms by distinct channels in the recent run window."""
+    start = stamp(now - timedelta(days=SUGGEST_DAYS))
+    keep_start = stamp(now - timedelta(days=SUGGEST_KEEP_DAYS))
+    end = stamp(now)
+    phrase_keys = [phrase.casefold() for phrase in phrases]
+    rows = con.execute(
+        "SELECT term, COUNT(DISTINCT CASE WHEN anomaly = 1 THEN channel_id END), "
+        "COUNT(DISTINCT channel_id) FROM suggest_hits WHERE run_at >= ? AND run_at <= ? GROUP BY term",
+        (start, end),
+    )
+    out = []
+    for term, anomaly_channels, channels in rows:
+        term = term.casefold()
+        if any(term in phrase for phrase in phrase_keys) or blocked(term):
+            continue
+        if anomaly_channels < SUGGEST_MIN_CHANNELS:
+            continue
+        out.append({"term": term, "added": "", "anomaly_channels": anomaly_channels, "channels": channels,
+                    "share": anomaly_channels / channels, "example_url": ""})
+    out = sorted(out, key=lambda row: (-row["anomaly_channels"], -row["share"], row["term"]))[:SUGGEST_TOP]
+    for row in out:
+        first_run = con.execute(
+            "SELECT MIN(run_at) FROM suggest_hits WHERE term = ? AND run_at >= ? AND run_at <= ?",
+            (row["term"], keep_start, end),
+        ).fetchone()[0]
+        row["added"] = label(first_run)[:10] if first_run else ""
+        snapshot = con.execute(
+            "SELECT url FROM snapshots WHERE run_at <= ? AND channel_id IN ("
+            "SELECT channel_id FROM suggest_hits WHERE term = ? AND anomaly = 1 AND run_at >= ? AND run_at <= ?) "
+            "ORDER BY run_at DESC, channel_id LIMIT 1",
+            (end, row["term"], start, end),
+        ).fetchone()
+        row["example_url"] = snapshot[0] if snapshot else ""
+    return out
+
+
+def suggest_sheet_of(con, now, phrases, blocked) -> tuple:
+    """Build the suggestions tab rows and display widths."""
+    rows = [[row["term"], row["added"], row["anomaly_channels"], row["channels"], f"{row['share']:.0%}",
+             row["example_url"]]
+            for row in suggestions(con, now, phrases, blocked)]
+    return "Подсказки", SUGGEST_WIDTHS, [SUGGEST_HEAD, *rows]
 
 
 def log_scorecard() -> None:
@@ -1536,7 +1661,8 @@ def anomaly_row(s: dict) -> list:
             s["added"]]
 
 
-def write_table(folder: Path, push: bool = False, white_order=()) -> bool:
+def write_table(folder: Path, push: bool = False, white_order=(), *, now: datetime | None = None,
+                phrases=(), blocked=None) -> bool:
     """Rebuild the workbook from the database, and with `push` mirror it to the Google Sheet; False when Excel has the
     workbook open (the data is safe, the next run retries).
 
@@ -1546,11 +1672,15 @@ def write_table(folder: Path, push: bool = False, white_order=()) -> bool:
     `white_order` (the tag titles, the most important first; a channel whose tag is not there, or that has none, comes
     after them all), then by score. The age is the tab's: an old channel's counts from its first long video.
     """
+    now = now or datetime.now().astimezone()
+    if blocked is None:
+        blocked = lambda term: False
     with closing(sqlite3.connect(folder / "finder.db")) as con:
         con.row_factory = sqlite3.Row
         prepare(con)
         priority = {title: index for index, title in enumerate(white_order)}
         phrase_sheet = phrase_sheet_of(con)
+        suggestion_sheet = suggest_sheet_of(con, now, phrases, blocked)
         added = {cid: label(first)[:10] for cid, first in con.execute(
             "SELECT channel_id, MIN(run_at) FROM snapshots GROUP BY channel_id")}
         tabs, runs = [], []
@@ -1579,10 +1709,10 @@ def write_table(folder: Path, push: bool = False, white_order=()) -> bool:
             runs.append((name, [*ANOMALY_WIDTHS, 10],
                          [[*ANOMALY_HEAD, "Вкладки"],
                           *([*anomaly_row(s), ", ".join(str(n + 1) for n in s["tabs"])] for s in snapshots)]))
-    sheets = [phrase_sheet, *tabs, *runs]
+    sheets = [phrase_sheet, suggestion_sheet, *tabs, *runs]
     saved = True
     try:
-        write_xlsx(folder / TABLE, sheets, 1 if names else 0)
+        write_xlsx(folder / TABLE, sheets, 2 if names else 0)
     except PermissionError:
         log.warning("Закройте %s в Excel: таблица открыта и не обновилась; "
                     "данные сохранены, следующий запуск её перепишет", TABLE)
@@ -1625,6 +1755,10 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
     terms = [term.casefold() for term in blacklist]
     ta = NO_TA if ta is None else ta
     words = ta["words"]
+    def suggestion_blocked(term):
+        term = term.casefold()
+        return any(word in term for word in terms) or (words is not None and words.search(term) is not None)
+
     searched = [k for k in keywords if not any(term in k.casefold() for term in terms)
                 and not (words is not None and words.search(k))]
     skipped_keywords = len(keywords) - len(searched)
@@ -1649,7 +1783,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
             log.info("Ничего делать не нужно: полный поиск уже был %.1f ч назад, "
                      "следующий не раньше чем через %d ч после него",
                      (now - datetime.fromisoformat(last)).total_seconds() / 3600, RUN_EVERY_HOURS)
-            return {**empty, "recent": True, "table": write_table(folder, white_order=white_order)}
+            return {**empty, "recent": True, "table": write_table(folder, white_order=white_order, now=now, phrases=keywords, blocked=suggestion_blocked)}
 
     plan = plan_visits(searched, memory, weights, now)
     idle = not plan
@@ -1731,7 +1865,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
         if not (CRAWL_DEPTH > 0 and known_channel_stored(folder, cutoff)):
             log.info("Ничего делать не нужно: квота поиска на сегодня уже израсходована (%s), новых данных нет", reason)
             return {**empty, "quota_hit": True, "stale": hours_since_ok(folder, now) > STALE_HOURS,
-                    "table": write_table(folder, white_order=white_order) if (folder / "finder.db").exists() else False}
+                    "table": write_table(folder, white_order=white_order, now=now, phrases=keywords, blocked=suggestion_blocked) if (folder / "finder.db").exists() else False}
         log.warning("Поиск ничего не дал: квота поиска израсходована (%s); "
                     "проверяю известные каналы и обхожу рекомендованные", reason)
         stale = hours_since_ok(folder, now) > STALE_HOURS
@@ -1822,6 +1956,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
         tables = {full: norms(old_views[full] + current_views[full]) for full in (0, 1)}
         funnel, view_rows, flagged = funnel_rows(now, found_by, windows, stage, videos, big_ids, anomaly_ids,
                                                   prior_ids, stopped, let_go, tables, prior)
+        suggest_hits = suggest_rows(videos, anomaly_ids, stamp(now))
 
         with con:
             con.execute("INSERT INTO runs (run_at, complete) VALUES (?, ?)", (stamp(now), int(complete)))
@@ -1832,7 +1967,19 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
                             ", ".join("?" for _ in FUNNEL_COLUMNS) + ")", funnel)
             con.executemany("INSERT OR REPLACE INTO video_views (run_at, video_id, age, views, full) VALUES (?, ?, ?, ?, ?)",
                             view_rows)
+            con.executemany("INSERT INTO suggest_hits (run_at, term, channel_id, anomaly) VALUES (?, ?, ?, ?)",
+                            suggest_hits)
+            con.execute("DELETE FROM suggest_hits WHERE run_at < ?",
+                        (stamp(now - timedelta(days=SUGGEST_KEEP_DAYS)),))
 
+        tagged = sum(bool(candidate_terms(v)) for v in qualified.values())
+        tag_share = tagged / len(qualified) if qualified else 0.0
+        top_suggestions = suggestions(con, now, keywords, suggestion_blocked)[:5]
+        suggestion_text = ", ".join("%s (%d/%d, %.0f%%)" % (row["term"], row["anomaly_channels"],
+                                                                          row["channels"], 100 * row["share"])
+                                  for row in top_suggestions) or "нет"
+        log.info("Подсказки: %s; видео с пригодными тегами: %d/%d (%.0f%%)", suggestion_text, tagged,
+                 len(qualified), 100 * tag_share)
         log.info("Архианомалии этого запуска (малая выдача и в ней свежая аномалия): %s",
                  ", ".join("%s (случайно в %.0f%%)" % (k, 100 * p) for k, p in flagged.items()) or "нет")
         if video_ids or not quota_hit:
@@ -1842,7 +1989,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
                   tuple(roots.get(ch["channel_id"], ())))
                  for ch in big if ch["channel_id"] not in ta_channels]
         if CRAWL_DEPTH > 0 and seeds:
-            write_table(folder, push=True, white_order=white_order)
+            write_table(folder, push=True, white_order=white_order, now=now, phrases=keywords, blocked=suggestion_blocked)
             seen = {v["channel_id"] for v in videos.values()} | set(known) | ta_channels | banned_ids
             crawled = crawl(con, seeds, seen, blacklist, ta, white, cutoff, stamp(now), crawl_credit)
             if crawl_credit:
@@ -1854,7 +2001,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
     return {"keywords": len(found_by), "skipped_keywords": skipped_keywords, "videos": len(video_ids),
             "qualified": len(qualified), "channels": len(big_ids), "anomalies": len(snapshots),
             "new": sum(s[1] not in prior_ids for s in snapshots), "crawled": crawled, "quota_hit": quota_hit,
-            "stale": stale, "table": write_table(folder, push=True, white_order=white_order), "recent": False,
+            "stale": stale, "table": write_table(folder, push=True, white_order=white_order, now=now, phrases=keywords, blocked=suggestion_blocked), "recent": False,
             "idle": idle, "tabs": tabs, "banned": len(banned_ids)}
 
 def log_spend() -> None:

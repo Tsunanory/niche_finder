@@ -2,16 +2,20 @@ import http.client
 import io
 import json
 import logging
+import math
+import random
 import re
 import sqlite3
 import tempfile
 import unittest
 import urllib.error
 import zipfile
+from bisect import bisect_left
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
+from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
 import finder
@@ -27,6 +31,8 @@ PHRASE_HEADER = ["Дата поиска", "Фраза", "Дата добавле
                  "Прервано", "Поисков в запуске", "Окно с", "Окно по", "Выдача целиком", "Видео в сутки",
                  "Новых аномалий", "Через обход", "Архианомалия", "Рост числа новых видео"]
 PHRASE_WIDTHS = [17, 25, 14, 11, 11, 13, 14, 12, 10, 15, 25, 19, 21, 17, 10, 10, 10, 10, 12, 16, 16, 12, 11, 11, 10, 14, 15]
+SUGGEST_HEADER = ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных", "Пример канала"]
+SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45]
 ANOMALY_HEADER = ["Score", "*", "Ссылка на канал", "Подписчики", "Возраст (дни)", "Всего видео", "Просмотры топ-видео",
                   "Название топ-видео", "Дата топ-видео", "Белый список ЦА", "Найден через", "Дата добавления"]
 ANOMALY_WIDTHS = [9, 3, 45, 13, 14, 12, 20, 60, 15, 16, 45, 14]
@@ -2037,7 +2043,7 @@ class RunTest(RunCase):
                     con.execute(row)
                 self.run_finder(["a"], NOW)
                 tables = {r["name"] for r in self.query("SELECT name FROM sqlite_master WHERE type = 'table'")}
-                self.assertEqual(tables, {"runs", "snapshots", "funnel", "video_views"})
+                self.assertEqual(tables, {"runs", "snapshots", "funnel", "video_views", "suggest_hits"})
                 self.assertEqual(set(self.snapshots()), {"C_new", "C_young"})  # the old row is gone, not migrated
 
     def test_a_blacklisted_keyword_is_never_searched(self):
@@ -2541,23 +2547,23 @@ class AddedDateWorkbookTest(unittest.TestCase):
 
 
 class WorkbookTest(RunCase):
-    def test_sheets_are_the_phrases_the_four_tabs_then_the_runs_newest_first_and_it_opens_on_the_first_tab(self):
+    def test_sheets_put_suggestions_after_phrases_then_tabs_and_open_on_the_first_tab(self):
         self.run_finder(["a"], NOW)
         self.run_finder(["a"], LATER)
         book = self.book()
         self.assertEqual([name for name, _ in book],
-                         ["Фразы", *TAB_NAMES, finder.label(finder.stamp(LATER)), finder.label(finder.stamp(NOW))])
+                         ["Фразы", "Подсказки", *TAB_NAMES, finder.label(finder.stamp(LATER)), finder.label(finder.stamp(NOW))])
         self.assertEqual([rows[0] for _, rows in book],
-                         [PHRASE_HEADER, *[ANOMALY_HEADER] * 4, RUN_HEADER, RUN_HEADER])
+                         [PHRASE_HEADER, SUGGEST_HEADER, *[ANOMALY_HEADER] * 4, RUN_HEADER, RUN_HEADER])
         active, widths = layout(self.folder / finder.TABLE)
-        self.assertEqual(active, "1")  # «Аномалии 1»
-        self.assertEqual(widths, [PHRASE_WIDTHS, *[ANOMALY_WIDTHS] * 4, RUN_WIDTHS, RUN_WIDTHS])
+        self.assertEqual(active, "2")  # «Аномалии 1»
+        self.assertEqual(widths, [PHRASE_WIDTHS, SUGGEST_WIDTHS, *[ANOMALY_WIDTHS] * 4, RUN_WIDTHS, RUN_WIDTHS])
 
     def test_a_workbook_without_any_run_opens_on_the_phrases(self):
         with closing(sqlite3.connect(self.db)) as con:
             con.executescript(finder.SCHEMA)
         self.assertTrue(finder.write_table(self.folder))
-        self.assertEqual(self.book(), [("Фразы", [PHRASE_HEADER])])
+        self.assertEqual(self.book(), [("Фразы", [PHRASE_HEADER]), ("Подсказки", [SUGGEST_HEADER])])
         self.assertEqual(layout(self.folder / finder.TABLE)[0], "0")
 
     def test_a_run_sheet_has_the_exact_values_and_the_link_is_a_hyperlink(self):
@@ -2570,7 +2576,7 @@ class WorkbookTest(RunCase):
         for number, rows in ((1, [young, new]), (2, [young, new]), (3, []), (4, [])):  # both are young: tabs 1 and 2
             self.assertEqual(self.tab(number), [ANOMALY_HEADER, *rows], number)
         with zipfile.ZipFile(self.folder / finder.TABLE) as z:
-            sheet = ET.fromstring(z.read("xl/worksheets/sheet6.xml"))  # the phrases, the four tabs, then the run
+            sheet = ET.fromstring(z.read("xl/worksheets/sheet7.xml"))  # the phrases, suggestions, four tabs, then the run
         link = sheet.find(".//m:c[@r='C3']", NS)
         self.assertEqual(link.find("m:f", NS).text, 'HYPERLINK("https://www.youtube.com/@newlofi")')
 
@@ -2626,7 +2632,7 @@ class WorkbookTest(RunCase):
         self.assertEqual([r[7] for r in self.sheet(NOW)[1:]], ["@evil", '=HYPERLINK("x")'])  # C_young scores higher
         self.assertEqual(self.phrases()[1][1], "-lofi")
         with zipfile.ZipFile(self.folder / finder.TABLE) as z:
-            for number in range(2, 7):  # the four tabs and the run
+            for number in range(3, 8):  # the four tabs and the run
                 self.assertNotIn(b"<f>=", z.read("xl/worksheets/sheet%d.xml" % number))
 
     def test_only_the_newest_runs_get_a_sheet_but_the_phrases_keep_every_run(self):
@@ -2636,7 +2642,7 @@ class WorkbookTest(RunCase):
                 self.run_finder(["a"], now)
         book = self.book()
         self.assertEqual([name for name, _ in book],
-                         ["Фразы", *TAB_NAMES, finder.label(finder.stamp(later2)), finder.label(finder.stamp((NOW + timedelta(days=7))))])
+                         ["Фразы", "Подсказки", *TAB_NAMES, finder.label(finder.stamp(later2)), finder.label(finder.stamp((NOW + timedelta(days=7))))])
         self.assertEqual(len(book[0][1]), 1 + 3)  # the header and one phrase row per run
         self.assertEqual(len(self.query("SELECT * FROM runs")), 3)  # the database keeps all of them
 
@@ -2647,9 +2653,9 @@ class WorkbookTest(RunCase):
         half_a_minute = NOW + timedelta(seconds=30)
         self.run_finder(["a"], half_a_minute)
         book = self.book()
-        self.assertEqual([name for name, _ in book], ["Фразы", *TAB_NAMES, finder.label(finder.stamp(NOW))])
-        self.assertEqual({r[2]: r[3] for r in book[5][1][1:]}["https://www.youtube.com/@newlofi"], 2600)  # the newer run's
-        self.assertEqual({r[2]: r[3] for r in book[1][1][1:]}["https://www.youtube.com/@newlofi"], 2600)  # and its tab's
+        self.assertEqual([name for name, _ in book], ["Фразы", "Подсказки", *TAB_NAMES, finder.label(finder.stamp(NOW))])
+        self.assertEqual({r[2]: r[3] for r in book[6][1][1:]}["https://www.youtube.com/@newlofi"], 2600)  # the newer run's
+        self.assertEqual({r[2]: r[3] for r in book[2][1][1:]}["https://www.youtube.com/@newlofi"], 2600)  # and its tab's
         self.assertEqual(len(book[0][1]), 1 + 1)  # both runs are in the phrases
 
     def test_phrase_rows_show_latest_visits_active_phrases_and_cut_history(self):
@@ -3388,9 +3394,14 @@ class CrawlTest(RunCase):
         self.add("kid")
         self.feature("seed", "kid")
         pushed = []
-        with mock.patch.object(finder, "push_sheets", lambda sheets: pushed.append([row[2] for row in sheets[1][2][1:]])):
+        def capture(sheets):
+            pushed.append(([row[2] for row in sheets[2][2][1:]], sheets[1]))
+
+        with mock.patch.object(finder, "push_sheets", capture):
             self.run_finder()
-        self.assertEqual(pushed, [[url("C_seed")], [url("C_kid"), url("C_seed")]])  # the search results, then all of it
+        self.assertEqual([channels for channels, _ in pushed], [[url("C_seed")], [url("C_kid"), url("C_seed")]])
+        self.assertTrue(all(sheet[0] == "Подсказки" and sheet[1] == finder.SUGGEST_WIDTHS
+                            and sheet[2][0] == finder.SUGGEST_HEAD for _, sheet in pushed))
 
     def test_a_run_that_found_no_channel_neither_crawls_nor_pushes_early(self):
         self.fake.search[("t", None)] = search_page([])
@@ -3522,7 +3533,7 @@ class StarTest(RunCase):
         self.assertEqual(older[0][:3], ["Score", "*", "Ссылка на канал"])
         self.assertEqual({r[2]: r[1] for r in older[1:]}, stars)
         widths = layout(self.folder / finder.TABLE)[1]
-        self.assertEqual([w[:3] for w in widths[1:]], [[9, 3, 45]] * 6)  # four tabs and two run sheets
+        self.assertEqual([w[:3] for w in widths[2:]], [[9, 3, 45]] * 6)  # four tabs and two run sheets
 
     def test_the_google_sheet_gets_the_star_in_the_same_column(self):
         self.stored()
@@ -3601,11 +3612,11 @@ class WhiteSheetTest(RunCase):
         self.assertEqual([(r[2], r[9], r[10]) for r in rows[1:]],
                          [(url("C_crawl"), "США", parent), (url("C_old_row"), None, "поиск"), (url("C_search"), None, "поиск")])
         with zipfile.ZipFile(self.folder / finder.TABLE) as z:
-            sheet = ET.fromstring(z.read("xl/worksheets/sheet6.xml"))  # the phrases, the four tabs, then the run
+            sheet = ET.fromstring(z.read("xl/worksheets/sheet7.xml"))  # the phrases, suggestions, four tabs, then the run
         link = sheet.find(".//m:c[@r='K2']", NS)  # the crawled channel comes first
         self.assertEqual((link.get("t"), link.find("m:f", NS).text), ("str", 'HYPERLINK("%s")' % parent))
         self.assertEqual(sheet.find(".//m:c[@r='K3']/m:is/m:t", NS).text, "поиск")  # plain text, not a link
-        self.assertEqual(layout(self.folder / finder.TABLE)[1][5], RUN_WIDTHS)
+        self.assertEqual(layout(self.folder / finder.TABLE)[1][6], RUN_WIDTHS)
 
     def test_the_google_sheet_gets_the_same_columns_and_order(self):
         parent = "https://www.youtube.com/@parent"
@@ -3780,7 +3791,7 @@ class PrepareTest(unittest.TestCase):
             finder.prepare(con)
             self.assertEqual(self.columns(con)[-4:], self.LATE)
             self.assertEqual({r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")},
-                             {"runs", "snapshots", "funnel", "video_views"})
+                             {"runs", "snapshots", "funnel", "video_views", "suggest_hits"})
             self.assertEqual({r[1]: r[2] for r in con.execute("PRAGMA table_info(snapshots)")}["videos"], "INTEGER")
 
     def test_base_funnel_migrates_once_and_keeps_old_rows(self):
@@ -4100,7 +4111,7 @@ class ExcelLockTest(RunCase):
         with self.assertLogs("finder", level="INFO"):
             stats = self.run_finder(["a"], LATER)
         self.assertEqual((stats["table"], stats["idle"], stats["anomalies"], stats["quota_hit"]), (True, True, 2, False))
-        self.assertEqual([name for name, _ in self.book()], ["Фразы", *TAB_NAMES, finder.label(finder.stamp(LATER)), finder.label(finder.stamp(NOW))])
+        self.assertEqual([name for name, _ in self.book()], ["Фразы", "Подсказки", *TAB_NAMES, finder.label(finder.stamp(LATER)), finder.label(finder.stamp(NOW))])
 
 
 class MainTest(unittest.TestCase):
@@ -4568,18 +4579,32 @@ class SheetsPushTest(RunCase):
             raise self.answer
         return io.BytesIO(self.answer)
 
-    def test_a_run_is_pushed_as_the_four_tabs_then_the_lists_then_the_phrases_each_with_its_key(self):
-        self.assertTrue(self.run_finder(["a"], NOW)["table"])
+    def test_a_run_is_pushed_as_the_four_tabs_then_the_lists_then_the_phrases_and_suggestions(self):
+        self.fake.videos["v_new"]["snippet"]["tags"] = ["western gothic", "gothic"]
+        self.fake.videos["v_young"]["snippet"]["tags"] = ["western gothic", "gothic"]
+        with self.assertLogs("finder", level="INFO") as logs:
+            self.assertTrue(self.run_finder(["a", "music gothic"], NOW, blacklist=["music"])["table"])
+        self.assertEqual([r.getMessage() for r in logs.records if r.getMessage().startswith("Подсказки:")],
+                         ["Подсказки: western gothic (2/2, 100%); видео с пригодными тегами: 2/6 (33%)"])
+        self.assertEqual(self.query("SELECT term, channel_id, anomaly FROM suggest_hits ORDER BY term, channel_id"),
+                         [{"term": "gothic", "channel_id": "C_new", "anomaly": 1},
+                          {"term": "gothic", "channel_id": "C_young", "anomaly": 1},
+                          {"term": "western gothic", "channel_id": "C_new", "anomaly": 1},
+                          {"term": "western gothic", "channel_id": "C_young", "anomaly": 1}])
         (request, timeout), = self.sent
         self.assertEqual((request.full_url, request.get_method(), request.get_header("Content-type")),
                          (self.URL, "POST", "application/json"))
         self.assertEqual(timeout, finder.SHEETS_TIMEOUT)
         payload = json.loads(request.data)
         self.assertEqual(payload["token"], "TOK")
-        *tabs, lists, phrases = payload["sheets"]  # the four tabs of the newest run, the tab people edit, the phrases
+        *tabs, lists, phrases, suggestions = payload["sheets"]  # anomaly tabs, lists, phrases, suggestions
         self.assertEqual(lists, {"key": "lists", "name": "Списки", "mode": "keep"})  # only its place is set: the content is theirs
         self.assertEqual((phrases["key"], phrases["name"], phrases["mode"], phrases["rows"][0]),
                          ("phrases", "Фразы", "replace", PHRASE_HEADER))
+        self.assertEqual((suggestions["key"], suggestions["name"], suggestions["mode"], suggestions["widths"], suggestions["rows"][0]),
+                         ("suggest", "Подсказки", "replace", SUGGEST_WIDTHS, SUGGEST_HEADER))
+        self.assertEqual(suggestions["rows"], [SUGGEST_HEADER, ["western gothic", finder.label(finder.stamp(NOW))[:10],
+                                                                      2, 2, "100%", '=HYPERLINK("https://www.youtube.com/@newlofi")']])
         self.assertEqual([(t["key"], t["name"], t["mode"], t["widths"], t["rows"][0]) for t in tabs],
                          [(key, name, "replace", ANOMALY_WIDTHS, ANOMALY_HEADER) for key, name in zip(TAB_KEYS, TAB_NAMES)])
         self.assertNotIn("Аномалии", [t["name"] for t in payload["sheets"]])  # the old single tab is gone
@@ -4589,14 +4614,18 @@ class SheetsPushTest(RunCase):
         self.assertEqual([t["rows"][1:] for t in tabs], [[young, new], [young, new], [], []])  # both are young
 
     def test_older_runs_stay_in_the_workbook_only_and_the_tabs_show_the_newest(self):
-        self.run_finder(["a"], NOW)
-        self.fake.search[("e", None)] = search_page(["v_new"])
-        self.fake.channels["C_young"]["statistics"]["subscriberCount"] = "900"  # no longer big enough
-        self.run_finder(["e"], LATER)
+        with self.assertLogs("finder", level="INFO") as logs:
+            self.run_finder(["a"], NOW)
+            self.fake.search[("e", None)] = search_page(["v_new"])
+            self.fake.channels["C_young"]["statistics"]["subscriberCount"] = "900"  # no longer big enough
+            self.run_finder(["e"], LATER)
+        suggestion_logs = [r.getMessage() for r in logs.records if r.getMessage().startswith("Подсказки:")]
+        self.assertEqual(len(suggestion_logs), 2)
+        self.assertTrue(all(message.startswith("Подсказки: нет;") for message in suggestion_logs))
         newest = json.loads(self.sent[-1][0].data)["sheets"]
         self.assertEqual([(t["key"], t["name"], t["mode"]) for t in newest],
                          [*[(key, name, "replace") for key, name in zip(TAB_KEYS, TAB_NAMES)],
-                          ("lists", "Списки", "keep"), ("phrases", "Фразы", "replace")])
+                          ("lists", "Списки", "keep"), ("phrases", "Фразы", "replace"), ("suggest", "Подсказки", "replace")])
         self.assertEqual([[r[2] for r in t["rows"][1:]] for t in newest[:4]],
                          [['=HYPERLINK("https://www.youtube.com/@newlofi")']] * 2 + [[], []])
 
@@ -4992,6 +5021,1518 @@ class XlsxTest(unittest.TestCase):
             self.assertEqual(read_xlsx(path), [("old", [["h"]])])
             self.assertEqual([p.name for p in Path(d).iterdir()], ["a.xlsx"])
 
+
+# --- search cursor ---
+M = finder
+
+PLANNER_UTC = timezone.utc
+PLANNER_START = datetime(2026, 10, 1, tzinfo=PLANNER_UTC)
+PLANNER_NOW = datetime(2026, 10, 9, 12, tzinfo=PLANNER_UTC)
+PLANNER_END = PLANNER_NOW - timedelta(hours=48)
+PLANNER_PUBLISHED_AT = []
+
+
+def planner_videos_in(a, b):
+    return bisect_left(PLANNER_PUBLISHED_AT, b) - bisect_left(PLANNER_PUBLISHED_AT, a)
+
+
+def planner_seeded_world(rate, start, stop, seed):
+    rng = random.Random(seed)
+    step = timedelta(days=1 / rate)
+    stamp = start + timedelta(seconds=rng.random() * step.total_seconds())
+    times = []
+    while stamp < stop:
+        times.append(stamp)
+        stamp += step
+    return times
+
+
+def planner_planned_visit(keyword, memory, now, rng):
+    visits = M.plan_visits([keyword], memory, {}, now, rng)
+    if not visits:
+        return None
+    keyword, start, stop, probe = visits[0]
+    prior = memory.get(keyword)
+    days = (stop - start).total_seconds() / 86400
+    pages = M.pages_wanted(days, probe, prior["wide"] if prior else False)
+    found = planner_videos_in(start, stop)
+    exhausted = found <= pages * 50
+    state = M.cursor_after({
+        "from": start, "to": stop, "found": min(found, pages * 50),
+        "exhausted": exhausted, "probe": probe, "cut": False,
+    })
+    return keyword, start, stop, probe, found, pages, exhausted, state
+
+
+class NextWindowTests(unittest.TestCase):
+    def test_window_targets_about_thirty_videos(self):
+        self.assertEqual(M.next_window(30, 1, True), 1)
+        self.assertEqual(M.next_window(13, 1, True), 2)
+        self.assertEqual(M.next_window(5, 1, True), 6)
+        self.assertEqual(M.next_window(0, 1, True), 7)
+
+    def test_window_stays_one_day_when_incomplete_or_empty(self):
+        self.assertEqual(M.next_window(20, 4, False), 1)
+        self.assertEqual(M.next_window(45, 1, True), 1)
+        self.assertEqual(M.next_window(0, 0, True), 1)
+
+    def test_rounding_tolerates_a_rate_near_an_integer_window(self):
+        self.assertEqual(M.next_window(41, 4.1, True), 3)
+
+
+class PagesWantedTests(unittest.TestCase):
+    def test_page_limit_depends_on_probe_window_and_wide_sample(self):
+        self.assertEqual(M.pages_wanted(30, True, False), 2)
+        self.assertEqual(M.pages_wanted(2, False, False), 5)
+        self.assertEqual(M.pages_wanted(1, False, False), 2)
+        self.assertEqual(M.pages_wanted(1.25, False, True), 1)
+
+
+class CursorAfterTests(unittest.TestCase):
+    def test_completed_window_moves_cursor_to_its_end(self):
+        result = M.cursor_after({
+            "from": PLANNER_START, "to": PLANNER_START + timedelta(days=1), "found": 30,
+            "exhausted": True, "probe": False, "cut": False,
+        })
+        self.assertEqual(result["cursor"], PLANNER_START + timedelta(days=1))
+
+    def test_sampled_and_cut_probes_return_to_their_start(self):
+        for cut in (False, True):
+            with self.subTest(cut=cut):
+                result = M.cursor_after({
+                    "from": PLANNER_START, "to": PLANNER_START + timedelta(days=30), "found": 100,
+                    "exhausted": False, "probe": True, "cut": cut,
+                })
+                self.assertEqual(result, {"cursor": PLANNER_START, "length": 1, "wide": False, "cap": 1})
+
+    def test_completed_probe_moves_cursor_to_its_end(self):
+        end = PLANNER_START + timedelta(days=30)
+        result = M.cursor_after({
+            "from": PLANNER_START, "to": end, "found": 10,
+            "exhausted": True, "probe": True, "cut": False,
+        })
+        self.assertEqual(result["cursor"], end)
+
+    def test_incomplete_multiday_window_restarts_one_day_at_a_time(self):
+        result = M.cursor_after({
+            "from": PLANNER_START, "to": PLANNER_START + timedelta(days=3), "found": 200,
+            "exhausted": False, "probe": False, "cut": False,
+        })
+        self.assertEqual(result, {"cursor": PLANNER_START, "length": 1, "wide": False, "cap": 1})
+
+    def test_cut_retries_the_same_positive_span(self):
+        end = PLANNER_START + timedelta(days=2)
+        result = M.cursor_after({
+            "from": PLANNER_START, "to": end, "found": 10,
+            "exhausted": False, "probe": False, "cut": True,
+        })
+        self.assertEqual(result, {"cursor": PLANNER_START, "length": 2, "wide": False, "cap": 2})
+
+    def test_empty_cut_has_a_minimum_retry_cap(self):
+        result = M.cursor_after({
+            "from": PLANNER_START, "to": PLANNER_START, "found": 10,
+            "exhausted": False, "probe": False, "cut": True,
+        })
+        self.assertEqual(result["cap"], 1)
+
+    def test_empty_cut_can_retry_a_nonempty_window(self):
+        memory = {"empty": M.cursor_after({
+            "from": PLANNER_START, "to": PLANNER_START, "found": 10,
+            "exhausted": False, "probe": False, "cut": True,
+        })}
+        visits = M.plan_visits(["empty"], memory, {}, PLANNER_START + timedelta(days=3))
+        self.assertGreater(visits[0][2], visits[0][1])
+
+    def test_negative_cut_has_a_minimum_retry_cap(self):
+        result = M.cursor_after({
+            "from": PLANNER_START, "to": PLANNER_START - timedelta(hours=1), "found": 10,
+            "exhausted": False, "probe": False, "cut": True,
+        })
+        self.assertEqual(result["cap"], 1)
+
+    def test_twenty_hour_cut_keeps_its_original_cap(self):
+        result = M.cursor_after({
+            "from": PLANNER_START, "to": PLANNER_START + timedelta(hours=20), "found": 10,
+            "exhausted": False, "probe": False, "cut": True,
+        })
+        self.assertAlmostEqual(result["cap"], 20 / 24)
+
+    def test_split_boundary_is_stable_with_one_millisecond_offsets(self):
+        short = M.cursor_after({
+            "from": PLANNER_START, "to": PLANNER_START + timedelta(days=1.25) - timedelta(milliseconds=1),
+            "found": 50, "exhausted": False, "probe": False, "cut": False,
+        })
+        long = M.cursor_after({
+            "from": PLANNER_START, "to": PLANNER_START + timedelta(days=1.25) + timedelta(milliseconds=1),
+            "found": 50, "exhausted": False, "probe": False, "cut": False,
+        })
+        self.assertEqual(short["cursor"], PLANNER_START + timedelta(days=1.25) - timedelta(milliseconds=1))
+        self.assertEqual((short["cap"], short["wide"]), (2, True))
+        self.assertEqual((long["cursor"], long["cap"], long["wide"]), (PLANNER_START, 1, False))
+
+    def test_incomplete_window_at_split_boundary_advances_as_wide(self):
+        end = PLANNER_START + timedelta(days=M.SPLIT_DAYS)
+        result = M.cursor_after({
+            "from": PLANNER_START, "to": end, "found": 50,
+            "exhausted": False, "probe": False, "cut": False,
+        })
+        self.assertEqual((result["cursor"], result["length"], result["wide"], result["cap"]),
+                         (end, 1, True, 2))
+
+    def test_cut_length_rounding_is_stable_with_one_millisecond_offsets(self):
+        short = M.cursor_after({
+            "from": PLANNER_START, "to": PLANNER_START + timedelta(days=2) - timedelta(milliseconds=1), "found": 10,
+            "exhausted": False, "probe": False, "cut": True,
+        })
+        long = M.cursor_after({
+            "from": PLANNER_START, "to": PLANNER_START + timedelta(days=2) + timedelta(milliseconds=1), "found": 10,
+            "exhausted": False, "probe": False, "cut": True,
+        })
+        self.assertEqual(short["length"], 2)
+        self.assertEqual(long["length"], 3)
+
+    def test_catch_up_cap_targets_about_one_hundred_fifty_videos(self):
+        result = M.cursor_after({
+            "from": PLANNER_START, "to": PLANNER_START + timedelta(days=4), "found": 100,
+            "exhausted": True, "probe": False, "cut": False,
+        })
+        self.assertEqual(result["cap"], 6)
+        self.assertGreaterEqual(result["cap"], 2)
+        self.assertLessEqual(result["cap"], 8)
+
+    def test_empty_window_uses_a_week_and_eight_day_cap(self):
+        result = M.cursor_after({
+            "from": PLANNER_START, "to": PLANNER_START + timedelta(days=7), "found": 0,
+            "exhausted": True, "probe": False, "cut": False,
+        })
+        self.assertEqual(result["length"], 7)
+        self.assertEqual(result["cap"], 8)
+
+    def test_full_one_day_window_is_wide_but_zero_day_window_is_not(self):
+        full = M.cursor_after({
+            "from": PLANNER_START, "to": PLANNER_START + timedelta(days=1), "found": 45,
+            "exhausted": True, "probe": False, "cut": False,
+        })
+        empty = M.cursor_after({
+            "from": PLANNER_START, "to": PLANNER_START, "found": 45,
+            "exhausted": False, "probe": False, "cut": False,
+        })
+        self.assertTrue(full["wide"])
+        self.assertFalse(empty["wide"])
+
+    def test_one_day_rates_44_and_45_split_narrow_from_wide(self):
+        def wide_for(found):
+            return M.cursor_after({
+                "from": PLANNER_START, "to": PLANNER_START + timedelta(days=1), "found": found,
+                "exhausted": True, "probe": False, "cut": False,
+            })["wide"]
+
+        self.assertFalse(wide_for(44))
+        self.assertTrue(wide_for(45))
+
+    def test_wide_threshold_is_daily_rate_for_fractional_windows(self):
+        for days, found, expected in (
+            (1.25, 50, False),
+            (1.25, 57, True),
+            (20 / 24, 37, False),
+            (20 / 24, 38, True),
+        ):
+            with self.subTest(days=days, found=found):
+                result = M.cursor_after({
+                    "from": PLANNER_START, "to": PLANNER_START + timedelta(days=days), "found": found,
+                    "exhausted": True, "probe": False, "cut": False,
+                })
+                self.assertEqual(result["wide"], expected)
+
+    def test_complete_multiday_window_uses_daily_wide_threshold(self):
+        for found, expected in ((135, True), (132, False)):
+            with self.subTest(found=found):
+                result = M.cursor_after({
+                    "from": PLANNER_START, "to": PLANNER_START + timedelta(days=3), "found": found,
+                    "exhausted": True, "probe": False, "cut": False,
+                })
+                self.assertEqual(result["wide"], expected)
+
+
+class PlanVisitsTests(unittest.TestCase):
+    def test_new_phrase_gets_one_thirty_day_probe(self):
+        visits = M.plan_visits(["new"], {}, {}, PLANNER_NOW)
+        self.assertEqual(visits, [("new", PLANNER_END - timedelta(days=30), PLANNER_END, True)])
+
+    def test_duplicate_phrase_is_planned_once(self):
+        visits = M.plan_visits(["new", "new"], {}, {}, PLANNER_NOW)
+        self.assertEqual(len(visits), 1)
+        self.assertEqual(visits[0][0], "new")
+
+    def test_due_slack_skips_nineteen_hours_and_fifty_nine_minutes(self):
+        memory = {"late": {
+            "cursor": PLANNER_END - timedelta(hours=19, minutes=59), "length": 1,
+            "wide": False, "cap": 1,
+        }}
+        self.assertEqual(M.plan_visits(["late"], memory, {}, PLANNER_NOW), [])
+
+    def test_due_slack_includes_exactly_twenty_hours(self):
+        memory = {"due": {
+            "cursor": PLANNER_END - timedelta(hours=20), "length": 1,
+            "wide": False, "cap": 1,
+        }}
+        visits = M.plan_visits(["due"], memory, {}, PLANNER_NOW)
+        self.assertEqual(visits, [("due", PLANNER_END - timedelta(hours=20), PLANNER_END, False)])
+
+    def test_due_slack_boundary_is_stable_with_one_millisecond_offsets(self):
+        for waited, expected_count in (
+            (timedelta(hours=20) - timedelta(milliseconds=1), 0),
+            (timedelta(hours=20) + timedelta(milliseconds=1), 1),
+        ):
+            with self.subTest(waited=waited):
+                memory = {"phrase": {
+                    "cursor": PLANNER_END - waited, "length": 1, "wide": False, "cap": 1,
+                }}
+                self.assertEqual(len(M.plan_visits(["phrase"], memory, {}, PLANNER_NOW)), expected_count)
+
+    def test_history_is_cut_to_thirty_days_and_window_respects_cap(self):
+        old = {"cursor": PLANNER_END - timedelta(days=100), "length": 1, "wide": False, "cap": 2.5}
+        visits = M.plan_visits(["old"], {"old": old}, {}, PLANNER_NOW)
+        self.assertEqual(visits[0][1], PLANNER_END - timedelta(days=30))
+        self.assertLessEqual((visits[0][2] - visits[0][1]).total_seconds(), 2.5 * 86400)
+        self.assertLessEqual(visits[0][2], PLANNER_END)
+
+    def test_wide_phrase_moves_to_the_newest_split_window(self):
+        memory = {"wide": {
+            "cursor": PLANNER_END - timedelta(days=10), "length": 1,
+            "wide": True, "cap": 3,
+        }}
+        visits = M.plan_visits(["wide"], memory, {}, PLANNER_NOW)
+        self.assertEqual(visits[0][1], PLANNER_END - timedelta(days=1.25))
+        self.assertEqual(visits[0][2], PLANNER_END)
+
+    def test_waited_days_are_multiplied_by_weight(self):
+        memory = {
+            "short": {"cursor": PLANNER_END - timedelta(days=2), "length": 1, "wide": False, "cap": 1},
+            "weighted": {"cursor": PLANNER_END - timedelta(days=1), "length": 1, "wide": False, "cap": 1},
+        }
+        visits = M.plan_visits(["short", "weighted"], memory, {"short": 0.5, "weighted": 2}, PLANNER_NOW)
+        self.assertEqual([visit[0] for visit in visits], ["weighted", "short"])
+
+    def test_wide_phrase_priority_uses_its_actual_wait(self):
+        memory = {
+            "wide": {"cursor": PLANNER_END - timedelta(days=10), "length": 1, "wide": True, "cap": 3},
+            "narrow": {"cursor": PLANNER_END - timedelta(days=2), "length": 1, "wide": False, "cap": 1},
+        }
+        visits = M.plan_visits(["wide", "narrow"], memory, {}, PLANNER_NOW)
+        self.assertEqual([visit[0] for visit in visits], ["wide", "narrow"])
+        self.assertEqual(visits[0][1], PLANNER_END - timedelta(days=1.25))
+
+    def test_thirty_day_window_clamp_preserves_relative_queue_wait(self):
+        memory = {
+            "older": {"cursor": PLANNER_END - timedelta(days=60), "length": 1, "wide": False, "cap": 1},
+            "less_old": {"cursor": PLANNER_END - timedelta(days=40), "length": 1, "wide": False, "cap": 1},
+        }
+        visits = M.plan_visits(["older", "less_old"], memory, {}, PLANNER_NOW, random.Random(1))
+        self.assertEqual([visit[0] for visit in visits], ["older", "less_old"])
+        self.assertEqual([visit[1] for visit in visits], [PLANNER_END - timedelta(days=30)] * 2)
+
+
+class WalkSimulationTests(unittest.TestCase):
+    def test_280_videos_per_day_stays_short_and_keeps_moving(self):
+        for run_number, pause_hours in enumerate((36, 48)):
+            with self.subTest(pause_hours=pause_hours):
+                PLANNER_PUBLISHED_AT[:] = planner_seeded_world(
+                    280, PLANNER_NOW - timedelta(days=230), PLANNER_NOW + timedelta(days=30), run_number,
+                )
+                memory = {}
+                now = PLANNER_NOW
+                previous_regular = None
+                regular_days = []
+                for _ in range(10):
+                    result = planner_planned_visit("fast", memory, now, random.Random(7))
+                    self.assertIsNotNone(result)
+                    keyword, start, stop, probe, found, pages, exhausted, state = result
+                    days = (stop - start).total_seconds() / 86400
+                    self.assertLessEqual(pages, 2)
+                    self.assertGreater(stop, start)
+                    self.assertLessEqual(stop, now - timedelta(hours=48))
+                    self.assertLessEqual(state["cursor"], now - timedelta(hours=48))
+                    if probe:
+                        self.assertEqual(days, 30)
+                    else:
+                        self.assertLessEqual(days, 1.25)
+                        regular_days.append(days)
+                        if previous_regular is not None:
+                            self.assertNotEqual((start, stop), previous_regular)
+                        previous_regular = (start, stop)
+                    memory[keyword] = state
+                    now += timedelta(hours=pause_hours)
+                self.assertEqual(regular_days[0], 1)
+
+    def test_20_videos_per_day_every_three_days_catches_up_without_unexplained_gaps(self):
+        PLANNER_PUBLISHED_AT[:] = planner_seeded_world(20, PLANNER_NOW - timedelta(days=230), PLANNER_NOW + timedelta(days=100), 20)
+        memory = {}
+        now = PLANNER_NOW
+        completed_end = None
+        let_go_days = 0.0
+        unexplained_gaps = 0
+        regular_count = 0
+        for _ in range(25):
+            prior = memory.get("steady")
+            result = planner_planned_visit("steady", memory, now, random.Random(9))
+            self.assertIsNotNone(result)
+            keyword, start, stop, probe, found, pages, exhausted, state = result
+            end = now - timedelta(hours=48)
+            days = (stop - start).total_seconds() / 86400
+            self.assertLessEqual(pages, 5)
+            self.assertLessEqual(stop, end)
+            self.assertLessEqual(state["cursor"], end)
+            if not probe:
+                regular_count += 1
+                self.assertLessEqual(days, 7)
+                self.assertGreaterEqual(start, prior["cursor"])
+                lag_limit = end - timedelta(days=30)
+                if prior["cursor"] < lag_limit:
+                    let_go_days += (lag_limit - prior["cursor"]).total_seconds() / 86400
+                expected_start = max(prior["cursor"], lag_limit)
+                if prior["wide"]:
+                    expected_start = max(expected_start, end - timedelta(days=1.25))
+                self.assertEqual(start, expected_start)
+                if completed_end is not None:
+                    self.assertGreaterEqual(start, completed_end)
+                    gap_days = (start - completed_end).total_seconds() / 86400
+                    if gap_days:
+                        allowed_gap = max(0.0, (expected_start - completed_end).total_seconds() / 86400)
+                        if abs(gap_days - allowed_gap) > 1e-9:
+                            unexplained_gaps += 1
+                if exhausted:
+                    completed_end = stop
+            memory[keyword] = state
+            now += timedelta(days=3)
+        self.assertGreater(regular_count, 20)
+        self.assertEqual(let_go_days, 5)
+        self.assertEqual(unexplained_gaps, 0)
+        self.assertLessEqual((end - memory["steady"]["cursor"]).total_seconds(), 0)
+
+    def test_30_videos_per_day_every_three_days_catches_up_in_about_fifteen_runs(self):
+        PLANNER_PUBLISHED_AT[:] = planner_seeded_world(30, PLANNER_NOW - timedelta(days=230), PLANNER_NOW + timedelta(days=100), 30)
+        memory = {}
+        now = PLANNER_NOW
+        caught_up_by = None
+        regular_days = []
+        for run_number in range(20):
+            result = planner_planned_visit("catchup", memory, now, random.Random(12))
+            self.assertIsNotNone(result)
+            keyword, start, stop, probe, found, pages, exhausted, state = result
+            days = (stop - start).total_seconds() / 86400
+            self.assertLessEqual(pages, 5)
+            self.assertLessEqual(stop, now - timedelta(hours=48))
+            if probe:
+                self.assertEqual(days, 30)
+            else:
+                regular_days.append(days)
+                self.assertLessEqual(days, 5)
+            memory[keyword] = state
+            if state["cursor"] >= now - timedelta(hours=48) and caught_up_by is None:
+                caught_up_by = run_number + 1
+            now += timedelta(days=3)
+        self.assertEqual(regular_days[0], 1)
+        self.assertIsNotNone(caught_up_by)
+        self.assertLessEqual(caught_up_by, 16)
+
+    def test_40_videos_per_day_every_five_days_counts_let_go_days(self):
+        PLANNER_PUBLISHED_AT[:] = planner_seeded_world(40, PLANNER_NOW - timedelta(days=230), PLANNER_NOW + timedelta(days=150), 40)
+        memory = {}
+        now = PLANNER_NOW
+        let_go_days = 0.0
+        end = None
+        for _ in range(25):
+            prior = memory.get("lagging")
+            result = planner_planned_visit("lagging", memory, now, random.Random(13))
+            self.assertIsNotNone(result)
+            keyword, start, stop, probe, found, pages, exhausted, state = result
+            end = now - timedelta(hours=48)
+            self.assertLessEqual(pages, 5)
+            self.assertLessEqual(stop, end)
+            if not probe:
+                self.assertLessEqual((stop - start).total_seconds(), 8 * 86400)
+                self.assertGreaterEqual(start, prior["cursor"])
+                lag_limit = end - timedelta(days=30)
+                if prior["cursor"] < lag_limit:
+                    let_go_days += (lag_limit - prior["cursor"]).total_seconds() / 86400
+                self.assertEqual(start, max(prior["cursor"], lag_limit))
+            memory[keyword] = state
+            now += timedelta(days=5)
+        self.assertEqual(let_go_days, 53)
+        self.assertEqual((end - memory["lagging"]["cursor"]).total_seconds() / 86400, 27)
+
+    def test_incomplete_multiday_splits_then_one_day_incomplete_advances(self):
+        now = PLANNER_START + timedelta(days=8)
+        end = now - timedelta(hours=48)
+        first = M.plan_visits(["split"], {"split": {
+            "cursor": PLANNER_START, "length": 3, "wide": False, "cap": 3,
+        }}, {}, now)
+        self.assertEqual(first[0][1:3], (PLANNER_START, PLANNER_START + timedelta(days=3)))
+        split = M.cursor_after({
+            "from": first[0][1], "to": first[0][2], "found": 151,
+            "exhausted": False, "probe": False, "cut": False,
+        })
+        self.assertEqual(split, {"cursor": PLANNER_START, "length": 1, "wide": False, "cap": 1})
+
+        second = M.plan_visits(["split"], {"split": split}, {}, now)
+        self.assertEqual(second[0][1:3], (PLANNER_START, PLANNER_START + timedelta(days=1)))
+        advanced = M.cursor_after({
+            "from": second[0][1], "to": second[0][2], "found": 100,
+            "exhausted": False, "probe": False, "cut": False,
+        })
+        self.assertEqual(advanced["cursor"], second[0][2])
+        self.assertTrue(advanced["wide"])
+
+        third = M.plan_visits(["split"], {"split": advanced}, {}, now)
+        self.assertEqual(third[0][1], end - timedelta(days=M.SPLIT_DAYS))
+        self.assertNotEqual(third[0][1], second[0][1])
+
+    def test_forty_day_pause_starts_at_the_thirty_day_limit_and_counts_loss(self):
+        now = PLANNER_START + timedelta(days=42)
+        end = now - timedelta(hours=48)
+        memory = {"paused": {
+            "cursor": PLANNER_START, "length": 1, "wide": False, "cap": 8,
+        }}
+        visits = M.plan_visits(["paused"], memory, {}, now)
+        self.assertEqual(visits[0][1], end - timedelta(days=30))
+        let_go_days = (visits[0][1] - PLANNER_START).total_seconds() / 86400
+        self.assertEqual(let_go_days, 10)
+
+
+class PlannerInvariantTests(unittest.TestCase):
+    def test_seeded_random_walk_invariants_over_five_hundred_runs(self):
+        rng = random.Random(20261009)
+        rates = [0.2, 300.0] + [rng.uniform(0.2, 300.0) for _ in range(18)]
+        self.assertEqual(len(rates), 20)
+        self.assertGreaterEqual(min(rates), 0.2)
+        self.assertLessEqual(max(rates), 300.0)
+        world_start = PLANNER_NOW - timedelta(days=210)
+        world_stop = PLANNER_NOW + timedelta(days=160)
+        run_count = 0
+        let_go_days = 0.0
+        wide_skipped_days = 0.0
+
+        for phrase_number, rate in enumerate(rates):
+            PLANNER_PUBLISHED_AT[:] = planner_seeded_world(rate, world_start, world_stop, phrase_number)
+            keyword = f"p{phrase_number}"
+            memory = {}
+            now = PLANNER_NOW
+            previous_start = None
+            same_start_runs = 0
+            previous_complete_end = None
+            for run_number in range(25):
+                if run_number == 1:
+                    pause = timedelta(hours=20)
+                elif run_number == 2:
+                    pause = timedelta(days=6)
+                else:
+                    pause = timedelta(hours=rng.uniform(20, 144))
+                if run_number:
+                    now += pause
+                self.assertGreaterEqual(pause.total_seconds(), 20 * 3600)
+                self.assertLessEqual(pause.total_seconds(), 6 * 86400)
+                run_count += 1
+                prior = memory.get(keyword)
+                result = planner_planned_visit(keyword, memory, now, random.Random(phrase_number + run_number))
+                if result is None:
+                    continue
+                key, start, stop, probe, found, pages, exhausted, state = result
+                end = now - timedelta(hours=48)
+                days = (stop - start).total_seconds() / 86400
+                self.assertLessEqual(pages, 5)
+                self.assertGreater(stop, start)
+                self.assertLessEqual(stop, end)
+                self.assertLessEqual(state["cursor"], end)
+                same_start_runs = same_start_runs + 1 if start == previous_start else 1
+                self.assertLessEqual(same_start_runs, 2)
+                if probe:
+                    self.assertEqual((start, stop), (end - timedelta(days=30), end))
+                else:
+                    self.assertLessEqual(days, 8)
+                    self.assertGreaterEqual(start, end - timedelta(days=30))
+                    self.assertGreaterEqual(start, prior["cursor"])
+                    lag_limit = end - timedelta(days=30)
+                    if prior["wide"]:
+                        sample_start = end - timedelta(days=1.25)
+                        expected_start = max(prior["cursor"], lag_limit, sample_start)
+                        wide_skipped_days += (expected_start - prior["cursor"]).total_seconds() / 86400
+                    else:
+                        expected_start = max(prior["cursor"], lag_limit)
+                        if prior["cursor"] < lag_limit:
+                            let_go_days += (lag_limit - prior["cursor"]).total_seconds() / 86400
+                    self.assertEqual(start, expected_start)
+                    if previous_complete_end is not None:
+                        self.assertGreaterEqual(start, previous_complete_end)
+                        if start > previous_complete_end:
+                            gap_days = (start - previous_complete_end).total_seconds() / 86400
+                            accounted_gap = (expected_start - previous_complete_end).total_seconds() / 86400
+                            self.assertAlmostEqual(gap_days, accounted_gap, places=8)
+                    if exhausted:
+                        previous_complete_end = stop
+                self.assertLessEqual(state["cap"], 8)
+                memory[key] = state
+                previous_start = start
+        self.assertEqual(run_count, 500)
+        self.assertGreater(let_go_days, 0)
+        self.assertGreater(wide_skipped_days, 0)
+
+    def test_equal_ranks_follow_the_seeded_shuffle(self):
+        keywords = ["alpha", "beta", "gamma", "delta", "epsilon"]
+        visits = M.plan_visits(keywords, {}, {}, PLANNER_NOW, random.Random(41))
+        self.assertEqual([visit[0] for visit in visits], ["beta", "epsilon", "alpha", "gamma", "delta"])
+
+    def test_future_cursor_is_skipped_and_never_emits_a_future_window(self):
+        future = {"cursor": PLANNER_END + timedelta(days=4), "length": 1, "wide": False, "cap": 2}
+        visits = M.plan_visits(["future", "new"], {"future": future}, {}, PLANNER_NOW)
+        self.assertEqual([visit[0] for visit in visits], ["new"])
+        self.assertTrue(all(visit[2] <= PLANNER_END for visit in visits))
+
+class NormTests(unittest.TestCase):
+    def test_age_classes_start_at_the_specified_boundaries(self):
+        self.assertEqual([M.age_bucket(x) for x in (0, 2.99, 3, 4.99, 5, 8.99, 9, 15.99, 16)],
+                         [0, 0, 1, 1, 2, 2, 3, 3, 4])
+
+    def test_mean_ratio_in_a_normed_class_is_one(self):
+        rows = [(1, views) for views in range(1, 31)]
+        table = M.norms(rows)
+        ratios = [M.ratio(age, views, table) for age, views in rows]
+        self.assertAlmostEqual(sum(ratios) / len(ratios), 1.0)
+
+    def test_29_videos_do_not_create_a_norm(self):
+        rows = [(1, 100)] * 29
+        table = M.norms(rows)
+        self.assertEqual(table, {})
+        self.assertIsNone(M.ratio(1, 100, table))
+
+    def test_norms_do_not_mix_age_classes(self):
+        rows = [(1, 50)] * 30 + [(4, 500)] * 30 + [(6, 200)] * 29
+        table = M.norms(rows)
+        self.assertIn(0, table)
+        self.assertIn(1, table)
+        self.assertNotIn(2, table)
+        self.assertAlmostEqual(M.ratio(1, 50, table), 1.0)
+        self.assertAlmostEqual(M.ratio(4, 500, table), 1.0)
+        self.assertIsNone(M.ratio(6, 200, table))
+
+    def test_giant_is_capped_at_ten_times_the_class_median(self):
+        rows = [(1, 100)] * 29 + [(1, 1_000_000)]
+        cap, mean = M.norms(rows)[0]
+        self.assertEqual(cap, 1_000)
+        self.assertAlmostEqual(M.ratio(1, 1_000_000, {0: (cap, mean)}), cap / mean)
+
+    def test_zero_median_does_not_create_a_norm(self):
+        table = M.norms([(1, 0)] * 30)
+        self.assertEqual(table, {})
+        self.assertIsNone(M.ratio(1, 0, table))
+
+
+class KeyScoreTests(unittest.TestCase):
+    def test_spec_examples_and_small_sample(self):
+        hurdy = {"ratio_n": 9, "ratio_sum": 19.8, "ex_found": 11, "ex_days": 44, "best": 0}
+        noisy = {"ratio_n": 100, "ratio_sum": 150, "ex_found": 0, "ex_days": 0, "best": 50}
+        two_videos = {"ratio_n": 2, "ratio_sum": 2, "ex_found": 0, "ex_days": 0, "best": 0}
+        self.assertAlmostEqual(M.key_score(hurdy, 6), 3.14, places=2)
+        self.assertAlmostEqual(M.key_score(noisy, 6), 0.5038, places=3)
+        self.assertEqual(M.key_score(two_videos, 6), 1.0)
+
+    def test_no_typical_rate_leaves_score_at_one(self):
+        totals = {"ratio_n": 10, "ratio_sum": 50, "ex_found": 0, "ex_days": 0, "best": 0}
+        self.assertEqual(M.key_score(totals, 0), 1.0)
+
+    def test_score_clamps_at_point_one_and_ten(self):
+        low = {"ratio_n": 1_000, "ratio_sum": 0, "ex_found": 0, "ex_days": 0, "best": 0}
+        high = {"ratio_n": 3, "ratio_sum": 1_000_000, "ex_found": 0, "ex_days": 0, "best": 0}
+        self.assertEqual(M.key_score(low, 6), 0.1)
+        self.assertEqual(M.key_score(high, 6), 10.0)
+
+    def test_weight_stays_between_half_and_two(self):
+        self.assertEqual(M.weight_of(0.01), 0.5)
+        self.assertEqual(M.weight_of(100), 2.0)
+        self.assertEqual(M.weight_of(4), 2.0)
+        self.assertEqual(M.weight_of(2.25), 1.5)
+
+    def test_more_views_raise_score_and_more_videos_per_day_lower_it(self):
+        base = {"ratio_n": 10, "ratio_sum": 30, "ex_found": 100, "ex_days": 10, "best": 0}
+        more_views = {**base, "ratio_sum": 60}
+        more_videos = {**base, "ex_found": 300}
+        self.assertGreater(M.key_score(more_views, 6), M.key_score(base, 6))
+        self.assertGreater(M.key_score(base, 6), M.key_score(more_videos, 6))
+
+    def test_low_rate_effect_stops_at_twice_the_view_score(self):
+        slow = {"ratio_n": 10, "ratio_sum": 30, "ex_found": 0, "ex_days": 100_000, "best": 0}
+        self.assertLess(M.phrase_rate(slow, 6), 1.5)
+        self.assertEqual(M.key_score(slow, 6), 4.0)
+
+
+class ArchAnomalyTests(unittest.TestCase):
+    def test_binomial_chances_match_the_spec_examples(self):
+        self.assertAlmostEqual(M.chance(12, 2, 0.08), 0.25, delta=0.005)
+        self.assertAlmostEqual(M.chance(12, 3, 0.08), 0.065, delta=0.001)
+        self.assertAlmostEqual(M.chance(35, 3, 0.08), 0.54, delta=0.005)
+        self.assertAlmostEqual(M.chance(35, 6, 0.08), 0.06, delta=0.005)
+
+    def test_chance_stays_finite_and_between_zero_and_one_for_small_p(self):
+        for p in (0.01, 0.08, 0.5, 0.9, 0.97, 0.99, 1.0):
+            for n in range(1, 51):
+                for k in range(n + 1):
+                    result = M.chance(n, k, p)
+                    self.assertTrue(math.isfinite(result))
+                    self.assertGreaterEqual(result, 0.0)
+                    self.assertLessEqual(result, 1.0)
+
+    def test_probability_rounding_cannot_hide_a_default_arch_flag(self):
+        self.assertEqual(M.chance(18, 1, 0.97), 1.0)
+        self.assertTrue(M.is_archanomaly(18, 3.6, 1, 1, 0.97)[0])
+
+    def test_arch_base_includes_prior_and_respects_its_floor(self):
+        self.assertEqual(M.arch_base(0, 0), 0.05)
+        self.assertEqual(M.arch_base(0, 100), 0.025)
+        self.assertEqual(M.arch_base(0, 1_000_000), 0.01)
+
+    def test_default_flags_a_small_set_with_a_fresh_anomaly(self):
+        self.assertEqual(M.ARCH_CHANCE, 1.0)
+        flagged, luck = M.is_archanomaly(12, 3, 2, 1, 0.08)
+        self.assertTrue(flagged)
+        self.assertAlmostEqual(luck, 0.25, delta=0.005)
+
+    def test_chance_filter_keeps_only_the_unlikely_set(self):
+        old = M.ARCH_CHANCE
+        try:
+            M.ARCH_CHANCE = 0.2
+            self.assertFalse(M.is_archanomaly(12, 3, 2, 1, 0.08)[0])
+            self.assertTrue(M.is_archanomaly(12, 3, 3, 1, 0.08)[0])
+        finally:
+            M.ARCH_CHANCE = old
+
+    def test_known_unknown_and_size_boundaries_control_the_flag(self):
+        self.assertFalse(M.is_archanomaly(12, 3, 3, 0, 0.08)[0])
+        self.assertFalse(M.is_archanomaly(None, 3, 1, 1, 0.08)[0])
+        self.assertTrue(M.is_archanomaly(50, 10, 1, 1, 0.08)[0])
+        self.assertFalse(M.is_archanomaly(51, 10, 1, 1, 0.08)[0])
+        self.assertFalse(M.is_archanomaly(50, 9.99, 1, 1, 0.08)[0])
+        self.assertFalse(M.is_archanomaly(1, 0, 1, 1, 0.08)[0])
+
+
+class TopicEstimateTests(unittest.TestCase):
+    def test_real_hits_before_padding_give_on_topic_size(self):
+        hits = [True] * 6 + [False] * 34
+        self.assertEqual(M.topic_end(hits), 6)
+
+    def test_no_hit_or_hits_in_the_tail_leave_size_unknown(self):
+        self.assertIsNone(M.topic_end([False] * 40))
+        self.assertIsNone(M.topic_end([True] * 6 + [False] * 14 + [True] * 20))
+
+    def test_one_stray_tail_hit_is_allowed_but_two_are_not(self):
+        one_tail_hit = [True] * 6 + [False] * 19 + [True] + [False] * 14
+        two_tail_hits = [True] * 6 + [False] * 18 + [True, True] + [False] * 14
+        self.assertEqual(M.topic_end(one_tail_hit), 7)
+        self.assertIsNone(M.topic_end(two_tail_hits))
+
+    def test_fewer_than_forty_results_leave_size_unknown(self):
+        self.assertIsNone(M.topic_end([True] * 6 + [False] * 33))
+
+
+class PhraseWordTests(unittest.TestCase):
+    def test_all_content_words_are_required_and_substrings_match(self):
+        self.assertFalse(M.holds_words("acoustic guitar lesson", ["fingerstyle", "guitar"]))
+        self.assertTrue(M.holds_words("fingerstyle guitars", ["fingerstyle", "guitar"]))
+
+    def test_stop_words_and_short_tokens_are_removed_from_meaningful_phrases(self):
+        self.assertEqual(M.phrase_words("fingerstyle music and guitar playlist"), ["fingerstyle", "guitar"])
+        self.assertEqual(M.phrase_words("12 string guitar"), ["string", "guitar"])
+
+    def test_twelve_string_and_numeric_string_are_a_known_miss(self):
+        words = M.phrase_words("twelve string guitar")
+        self.assertFalse(M.holds_words("12 string guitar", words))
+
+    def test_all_stop_words_and_short_tokens_are_removed_safely(self):
+        words = M.phrase_words("music mix")
+        self.assertEqual(words, [])
+        self.assertEqual(M.phrase_words("a 12"), [])
+        self.assertTrue(M.holds_words("any title", words))
+        self.assertIsNone(M.topic_end([M.holds_words("any title", words)] * 40))
+
+
+class GrowthTests(unittest.TestCase):
+    def test_double_growth_and_growth_from_zero(self):
+        to = datetime(2026, 1, 29, tzinfo=timezone.utc)
+        history = [(to - timedelta(days=20), 20, 10), (to - timedelta(days=5), 40, 10)]
+        from_zero = [(to - timedelta(days=20), 0, 10), (to - timedelta(days=5), 30, 10)]
+        self.assertEqual(M.growth(history, to), 2.0)
+        self.assertEqual(M.growth(from_zero, to), 99.0)
+
+    def test_growth_needs_ten_days_in_each_period_and_thirty_videos(self):
+        to = datetime(2026, 1, 29, tzinfo=timezone.utc)
+        short_period = [(to - timedelta(days=20), 20, 9), (to - timedelta(days=5), 40, 10)]
+        few_videos = [(to - timedelta(days=20), 10, 10), (to - timedelta(days=5), 10, 10)]
+        self.assertEqual(M.growth(short_period, to), "")
+        self.assertEqual(M.growth(few_videos, to), "")
+
+
+FUNNEL_NOW = datetime(2026, 10, 9, tzinfo=timezone.utc)
+
+
+def funnel_inputs(videos, found_by, *, days=3, exhausted=None, cut=None, probes=None, heads=None,
+                  big_ids=None, anomaly_ids=None, known=None, stopped=None, tables=None, prior=(0, 0)):
+    keywords = found_by
+    heads = heads or {}
+    return {
+        "now": FUNNEL_NOW,
+        "found_by": found_by,
+        "windows": {keyword: (FUNNEL_NOW - timedelta(days=days), FUNNEL_NOW, keyword in (probes or set()))
+                    for keyword in keywords},
+        "stage": {
+            "exhausted": set(exhausted or ()),
+            "cut": set(cut or ()),
+            "head": {keyword: heads.get(keyword, len(ids)) for keyword, ids in found_by.items()},
+            "pages": {keyword: 1 for keyword in found_by},
+        },
+        "videos": videos,
+        "big_ids": set(big_ids or ()),
+        "anomaly_ids": set(anomaly_ids or ()),
+        "known": set(known or ()),
+        "stopped": set(stopped or ()),
+        "let_go": {},
+        "tables": tables if tables is not None else {0: {}, 1: {}},
+        "prior": prior,
+    }
+
+
+class FunnelRowsTests(unittest.TestCase):
+    def test_empty_found_by_returns_no_rows_views_or_flags(self):
+        self.assertEqual(M.funnel_rows(**funnel_inputs({}, {})), ([], [], {}))
+
+    def test_row_has_the_exact_32_columns_in_the_required_order(self):
+        expected = (
+            "run_at", "keyword", "found", "blacklisted", "ta", "live_or_bad", "too_short", "qualified", "channels", "anomalies",
+            "cut", "searches", "window_from", "window_to", "probe", "exhausted", "let_go", "on_topic", "views_n", "views_sum",
+            "ratio_n", "ratio_sum", "new_anomalies", "crawl_anomalies", "core", "core_anomalies", "core_fresh", "arch", "arch_luck",
+            "head_found", "head_new", "deep_new",
+        )
+        self.assertEqual(M.FUNNEL_COLUMNS, expected)
+        video = {"v": {"bucket": "qualified", "channel_id": "ch", "text": "hurdy gurdy", "views": 100,
+                       "published_at": FUNNEL_NOW - timedelta(days=1)}}
+        inputs = funnel_inputs(video, {"hurdy gurdy": ["v"]}, exhausted={"hurdy gurdy"}, big_ids={"ch"},
+                               tables={0: {}, 1: {0: (1_000, 100)}})
+        rows, _, _ = M.funnel_rows(**inputs)
+        self.assertEqual(len(rows[0]), len(M.FUNNEL_COLUMNS))
+        self.assertNotIn("total_est", M.FUNNEL_COLUMNS)
+        self.assertEqual(rows[0], (
+            "2026-10-09T00:00:00+00:00", "hurdy gurdy", 1, 0, 0, 0, 0, 1, 1, 0, 0, 1,
+            "2026-10-06T00:00:00+00:00", "2026-10-09T00:00:00+00:00", 0, 1, 0.0, 1,
+            1, 100, 1, 1.0, 0.0, 0.0, 1, 0, 0, 0, None, 1, 0, 0,
+        ))
+
+    def test_one_new_anomaly_found_by_two_phrases_is_shared_equally(self):
+        videos = {"v": {"bucket": "qualified", "channel_id": "new", "text": "hurdy gurdy", "views": None, "published_at": None}}
+        inputs = funnel_inputs(videos, {"hurdy gurdy": ["v"], "hurdy music": ["v"]},
+                               big_ids={"new"}, anomaly_ids={"new"})
+        rows, _, _ = M.funnel_rows(**inputs)
+        credits = [dict(zip(M.FUNNEL_COLUMNS, row))["new_anomalies"] for row in rows]
+        self.assertEqual(credits, [0.5, 0.5])
+
+    def test_previously_known_anomaly_is_not_new_and_does_not_flag(self):
+        video = {"v": {"bucket": "qualified", "channel_id": "known", "text": "hurdy gurdy", "views": None, "published_at": None}}
+        inputs = funnel_inputs(video, {"hurdy gurdy": ["v"]}, exhausted={"hurdy gurdy"},
+                               big_ids={"known"}, anomaly_ids={"known"}, known={"known"})
+        rows, _, flagged = M.funnel_rows(**inputs)
+        row = dict(zip(M.FUNNEL_COLUMNS, rows[0]))
+        self.assertEqual(row["new_anomalies"], 0.0)
+        self.assertEqual(row["core_fresh"], 0)
+        self.assertEqual(row["arch"], 0)
+        self.assertEqual(flagged, {})
+
+    def test_stopped_channel_rolls_back_window_and_excludes_views(self):
+        video = {"v": {"bucket": "qualified", "channel_id": "stopped", "text": "hurdy gurdy", "views": 10,
+                        "published_at": FUNNEL_NOW - timedelta(days=1)}}
+        inputs = funnel_inputs(video, {"hurdy gurdy": ["v"]}, big_ids={"stopped"}, stopped={"stopped"})
+        rows, views, _ = M.funnel_rows(**inputs)
+        row = dict(zip(M.FUNNEL_COLUMNS, rows[0]))
+        self.assertEqual(row["window_to"], row["window_from"])
+        self.assertEqual(row["exhausted"], 0)
+        self.assertEqual(views, [])
+
+    def test_stopped_probe_leaves_no_row(self):
+        video = {"v": {"bucket": "qualified", "channel_id": "stopped", "text": "hurdy gurdy", "views": None,
+                        "published_at": None}}
+        inputs = funnel_inputs(video, {"hurdy gurdy": ["v"]}, probes={"hurdy gurdy"}, big_ids={"stopped"},
+                               stopped={"stopped"})
+        self.assertEqual(M.funnel_rows(**inputs), ([], [], {}))
+
+    def test_full_and_sampled_rows_use_their_own_norm_tables(self):
+        video = {"v": {"bucket": "qualified", "channel_id": "ch", "text": "hurdy gurdy", "views": 100,
+                        "published_at": FUNNEL_NOW - timedelta(days=1)}}
+        tables = {0: {0: (1_000, 100)}, 1: {0: (1_000, 200)}}
+        sample = funnel_inputs(video, {"hurdy gurdy": ["v"]}, tables=tables)
+        full = funnel_inputs(video, {"hurdy gurdy": ["v"]}, exhausted={"hurdy gurdy"}, tables=tables)
+        sample_row = dict(zip(M.FUNNEL_COLUMNS, M.funnel_rows(**sample)[0][0]))
+        full_row = dict(zip(M.FUNNEL_COLUMNS, M.funnel_rows(**full)[0][0]))
+        self.assertEqual(sample_row["ratio_sum"], 1.0)
+        self.assertEqual(full_row["ratio_sum"], 0.5)
+
+    def test_raw_views_count_without_publish_date_but_age_data_does_not(self):
+        video = {"v": {"bucket": "qualified", "channel_id": "ch", "text": "hurdy gurdy", "views": 1_234,
+                        "published_at": None}}
+        inputs = funnel_inputs(video, {"hurdy gurdy": ["v"]}, exhausted={"hurdy gurdy"},
+                               tables={0: {}, 1: {}})
+        rows, views, _ = M.funnel_rows(**inputs)
+        row = dict(zip(M.FUNNEL_COLUMNS, rows[0]))
+        self.assertEqual(row["views_n"], 1)
+        self.assertEqual(row["views_sum"], 1_234)
+        self.assertEqual(row["ratio_n"], 0)
+        self.assertEqual(views, [])
+
+    def test_padding_estimates_six_on_topic_videos_and_flags_two_fresh_anomalies(self):
+        anomaly_channels = {"anomaly-1", "anomaly-2", "padding-anomaly"}
+        videos = {
+            f"v{i}": {
+                "bucket": "qualified", "channel_id": ("anomaly-1" if i == 0 else "anomaly-2" if i == 1 else
+                                                           "padding-anomaly" if i == 6 else f"channel-{i}"),
+                "text": "hurdy gurdy" if i < 6 else "unrelated result", "views": None, "published_at": None,
+            }
+            for i in range(40)
+        }
+        inputs = funnel_inputs(videos, {"hurdy gurdy": list(videos)}, big_ids=anomaly_channels, anomaly_ids=anomaly_channels)
+        rows, _, flagged = M.funnel_rows(**inputs)
+        row = dict(zip(M.FUNNEL_COLUMNS, rows[0]))
+        self.assertEqual(row["on_topic"], 6)
+        self.assertEqual(row["core"], 6)
+        self.assertEqual(row["core_anomalies"], 2)
+        self.assertEqual(row["core_fresh"], 2)
+        self.assertEqual(row["arch"], 1)
+        self.assertIn("hurdy gurdy", flagged)
+        self.assertIsNotNone(row["arch_luck"])
+        self.assertAlmostEqual(row["arch_luck"], flagged["hurdy gurdy"], places=4)
+
+    def test_no_on_topic_videos_and_cut_windows_have_unknown_size(self):
+        videos = {f"v{i}": {"bucket": "qualified", "channel_id": f"ch{i}", "text": "unrelated result",
+                             "views": None, "published_at": None} for i in range(40)}
+        no_hits = funnel_inputs(videos, {"hurdy gurdy": list(videos)})
+        cut = funnel_inputs({"v": {"bucket": "qualified", "channel_id": "ch", "text": "hurdy gurdy",
+                                   "views": None, "published_at": None}}, {"hurdy gurdy": ["v"]}, cut={"hurdy gurdy"})
+        no_hits_row = dict(zip(M.FUNNEL_COLUMNS, M.funnel_rows(**no_hits)[0][0]))
+        cut_row = dict(zip(M.FUNNEL_COLUMNS, M.funnel_rows(**cut)[0][0]))
+        self.assertIsNone(no_hits_row["core"])
+        self.assertIsNone(cut_row["core"])
+
+    def test_missing_video_id_is_counted_as_bad_without_crashing(self):
+        inputs = funnel_inputs({}, {"hurdy gurdy": ["missing"]})
+        rows, _, _ = M.funnel_rows(**inputs)
+        row = dict(zip(M.FUNNEL_COLUMNS, rows[0]))
+        self.assertEqual(row["found"], 1)
+        self.assertEqual(row["live_or_bad"], 1)
+        self.assertEqual(row["qualified"], 0)
+
+    def test_channel_seen_on_first_page_is_not_new_on_later_pages(self):
+        videos = {
+            "head": {"bucket": "qualified", "channel_id": "new-head", "text": "hurdy gurdy", "views": None, "published_at": None},
+            "deep-duplicate": {"bucket": "qualified", "channel_id": "new-head", "text": "hurdy gurdy", "views": None,
+                               "published_at": None},
+            "deep-new": {"bucket": "qualified", "channel_id": "new-deep", "text": "hurdy gurdy", "views": None,
+                         "published_at": None},
+        }
+        inputs = funnel_inputs(videos, {"hurdy gurdy": ["head", "deep-duplicate", "deep-new"]}, heads={"hurdy gurdy": 1},
+                               big_ids={"new-head", "new-deep"}, anomaly_ids={"new-head", "new-deep"})
+        rows, _, _ = M.funnel_rows(**inputs)
+        row = dict(zip(M.FUNNEL_COLUMNS, rows[0]))
+        self.assertEqual(row["head_new"], 1)
+        self.assertEqual(row["deep_new"], 1)
+
+    def test_video_view_rows_keep_full_flag_and_deduplicate_repeated_video(self):
+        video = {"v": {"bucket": "qualified", "channel_id": "ch", "text": "hurdy gurdy", "views": 100,
+                        "published_at": FUNNEL_NOW - timedelta(days=1)}}
+        sample = funnel_inputs(video, {"hurdy gurdy": ["v"]})
+        full = funnel_inputs(video, {"hurdy gurdy": ["v"]}, exhausted={"hurdy gurdy"})
+        duplicate = funnel_inputs(video, {"hurdy gurdy": ["v"], "hurdy country": ["v"]},
+                                  exhausted={"hurdy country"})
+        sample_views = M.funnel_rows(**sample)[1]
+        full_views = M.funnel_rows(**full)[1]
+        duplicate_views = M.funnel_rows(**duplicate)[1]
+        self.assertEqual(sample_views[0][4], 0)
+        self.assertEqual(full_views[0][4], 1)
+        self.assertEqual(len(duplicate_views), 1)
+        self.assertEqual(duplicate_views[0][4], 1)
+
+    def test_empty_phrase_words_do_not_create_a_topic_size_from_missing_videos(self):
+        ids = [f"v{i}" for i in range(40)]
+        videos = {"v0": {"bucket": "qualified", "channel_id": "c", "text": "unrelated", "views": 10,
+                          "published_at": FUNNEL_NOW - timedelta(days=3)}}
+        inputs = funnel_inputs(videos, {"music mix": ids}, days=14, big_ids={"c"}, anomaly_ids={"c"})
+        rows, _, flagged = M.funnel_rows(**inputs)
+        row = dict(zip(M.FUNNEL_COLUMNS, rows[0]))
+        self.assertIsNone(row["core"])
+        self.assertEqual(row["arch"], 0)
+        self.assertEqual(flagged, {})
+
+    def test_missing_video_text_prevents_sampled_topic_size_estimate(self):
+        ids = [f"v{i}" for i in range(40)]
+        videos = {
+            f"v{i}": {"bucket": "qualified", "channel_id": f"anomaly-{i}" if i < 2 else f"ch-{i}",
+                       "text": "hurdy gurdy", "views": None, "published_at": None}
+            for i in range(6)
+        }
+        anomalies = {"anomaly-0", "anomaly-1"}
+        inputs = funnel_inputs(videos, {"hurdy gurdy": ids}, big_ids=anomalies, anomaly_ids=anomalies)
+        rows, _, flagged = M.funnel_rows(**inputs)
+        row = dict(zip(M.FUNNEL_COLUMNS, rows[0]))
+        self.assertIsNone(row["core"])
+        self.assertEqual(row["arch"], 0)
+        self.assertEqual(flagged, {})
+
+BOOK_NOW = datetime(2026, 10, 9, 12, tzinfo=timezone.utc)
+
+
+def book_add_row(con, run_at, keyword, **cells):
+    row = dict(run_at=finder.stamp(run_at), keyword=keyword, found=0,
+               blacklisted=0, ta=0, live_or_bad=0, too_short=0,
+               qualified=0, channels=0, anomalies=0, cut=0)
+    if "window_from" in cells:
+        row.update(searches=1, probe=0, exhausted=1, let_go=0, on_topic=0,
+                   views_n=0, views_sum=0, ratio_n=0, ratio_sum=0,
+                   new_anomalies=0, crawl_anomalies=0, core=None,
+                   core_anomalies=0, core_fresh=0, arch=0,
+                   arch_luck=None, head_found=0, head_new=0, deep_new=0)
+    row.update(cells)
+    for key in ("window_from", "window_to"):
+        if isinstance(row.get(key), datetime):
+            row[key] = finder.stamp(row[key])
+    con.execute("INSERT INTO funnel (%s) VALUES (%s)" %
+                (", ".join(row), ", ".join("?" for _ in row)), tuple(row.values()))
+
+
+class MigrationTest(unittest.TestCase):
+    def test_old_rows_survive_idempotent_migration_with_empty_new_cells(self):
+        con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
+        finder.prepare(con)
+        book_add_row(con, BOOK_NOW, "old phrase", found=12, qualified=8, cut=1)
+        M.prepare(con)
+        M.prepare(con)
+        columns = {r[1] for r in con.execute("PRAGMA table_info(funnel)")}
+        self.assertEqual(len(columns), 32)
+        self.assertNotIn("total_est", columns)
+        self.assertTrue({name for name, _ in M.FUNNEL_V5} <= columns)
+        values = con.execute("SELECT %s FROM funnel" % ", ".join(n for n, _ in M.FUNNEL_V5)).fetchone()
+        self.assertTrue(all(v is None for v in values))
+        self.assertEqual(M.phrase_rows(con), ([], {}))
+        name, widths, rows = M.phrase_sheet_of(con)
+        self.assertEqual((name, len(widths), rows[0]), ("Фразы", 27, M.PHRASE_HEAD))
+        self.assertEqual(len(rows[1]), 27)
+        self.assertEqual(rows[1][:3], [finder.label(finder.stamp(BOOK_NOW)), "old phrase", finder.label(finder.stamp(BOOK_NOW))[:10]])
+        self.assertEqual(rows[1][3:9], [None] * 6)
+        self.assertEqual(rows[1][9:18], [12, 0, 0, 0, 0, 8, 0, 0, "да"])
+        self.assertEqual(rows[1][18:], [None] * 9)
+        con.execute("INSERT INTO video_views VALUES (?, ?, ?, ?, ?)", (finder.stamp(BOOK_NOW), "v", 2.5, 100, 1))
+        M.prepare(con)
+        self.assertEqual(tuple(con.execute("SELECT age, views, full FROM video_views").fetchone()), (2.5, 100, 1))
+
+
+class BookTest(unittest.TestCase):
+    def setUp(self):
+        self.con = sqlite3.connect(":memory:")
+        self.addCleanup(self.con.close)
+        M.prepare(self.con)
+
+    def test_running_totals_keep_per_visit_copies_and_count_only_known_sizes(self):
+        old = BOOK_NOW - timedelta(days=5)
+        book_add_row(self.con, BOOK_NOW, "a", window_from=BOOK_NOW - timedelta(days=2), window_to=BOOK_NOW,
+                searches=2, found=100, exhausted=0, views_n=1, views_sum=900,
+                ratio_n=1, ratio_sum=3)
+        book_add_row(self.con, old, "b", window_from=old - timedelta(days=1), window_to=old,
+                found=7, core=7)
+        book_add_row(self.con, old, "a", window_from=old - timedelta(days=3), window_to=old,
+                found=12, core=6, views_n=2, views_sum=301, ratio_n=2, ratio_sum=3)
+        rows, last = M.phrase_rows(self.con)
+        self.assertEqual([(r["run_at"], r["keyword"]) for r in rows],
+                         [(finder.stamp(old), "a"), (finder.stamp(old), "b"), (finder.stamp(BOOK_NOW), "a")])
+        self.assertEqual(rows[0]["t"], dict(run_at=finder.stamp(old), searches=1, found=12,
+                         views_n=2, views_sum=301, ratio_n=2, ratio_sum=3,
+                         ex_found=6, ex_days=3, best=4))
+        self.assertEqual(last["a"], dict(run_at=finder.stamp(BOOK_NOW), searches=3, found=112,
+                         views_n=3, views_sum=1201, ratio_n=3, ratio_sum=6,
+                         ex_found=6, ex_days=3, best=50))
+        self.assertEqual(last["b"]["found"], 7)
+        self.assertEqual(M.phrase_rows(self.con, until=finder.stamp(old))[1]["a"], rows[0]["t"])
+        last["a"]["found"] = 999
+        self.assertEqual(rows[-1]["t"]["found"], 112)
+
+    def test_typical_rate_uses_active_known_phrase_median_including_boundary(self):
+        last = {
+            "a": dict(run_at=finder.stamp(BOOK_NOW), ex_found=2, ex_days=1),
+            "b": dict(run_at=finder.stamp(BOOK_NOW - timedelta(days=30)), ex_found=12, ex_days=2),
+            "stale": dict(run_at=finder.stamp(BOOK_NOW - timedelta(days=30, seconds=1)), ex_found=999, ex_days=1),
+            "unknown": dict(run_at=finder.stamp(BOOK_NOW), ex_found=0, ex_days=0),
+        }
+        self.assertEqual(M.typical_rate(last), 4)
+        self.assertEqual(M.typical_rate({}), 0.0)
+        self.assertEqual(M.typical_rate({"unknown": last["unknown"]}), 0.0)
+
+    def test_memory_uses_newest_visit_and_cumulative_score_weights(self):
+        for run, end, found, core, exhausted, probe, cut in [
+            (BOOK_NOW - timedelta(days=3), BOOK_NOW - timedelta(days=5), 20, 20, 1, 0, 0),
+            (BOOK_NOW, BOOK_NOW - timedelta(days=2), 45, None, 0, 0, 1),
+        ]:
+            book_add_row(self.con, run, "a", window_from=end - timedelta(days=1), window_to=end,
+                    found=found, core=core, exhausted=exhausted, probe=probe, cut=cut,
+                    ratio_n=5, ratio_sum=10)
+        book_add_row(self.con, BOOK_NOW, "b", window_from=BOOK_NOW - timedelta(days=32),
+                window_to=BOOK_NOW - timedelta(days=2), found=3, core=3, probe=1)
+        book_add_row(self.con, BOOK_NOW, "legacy")
+        rows, last = M.phrase_rows(self.con)
+        memory, weights = M.search_memory(self.con)
+        self.assertEqual(set(memory), {"a", "b"})
+        self.assertEqual(M.visit_of(rows[-2]), {
+            "from": BOOK_NOW - timedelta(days=3), "to": BOOK_NOW - timedelta(days=2),
+            "found": 45, "exhausted": False, "probe": False, "cut": True})
+        for keyword in ("a", "b"):
+            row = next(r for r in reversed(rows) if r["keyword"] == keyword)
+            self.assertEqual(memory[keyword], M.cursor_after(M.visit_of(row)))
+            self.assertAlmostEqual(weights[keyword], M.weight_of(M.key_score(last[keyword], M.typical_rate(last))))
+        self.assertEqual(memory["a"]["cursor"], BOOK_NOW - timedelta(days=3))
+        self.assertFalse(memory["a"]["wide"])
+        self.assertEqual(memory["b"]["length"], 7)
+
+    def test_sheet_keeps_first_added_date_and_active_unsearched_totals(self):
+        old = BOOK_NOW - timedelta(days=40)
+        previous = BOOK_NOW - timedelta(days=30)
+        book_add_row(self.con, old, "quiet")
+        book_add_row(self.con, previous, "quiet", window_from=previous - timedelta(days=7),
+                window_to=previous, found=9, core=9, views_n=2, views_sum=301)
+        stale = previous - timedelta(seconds=1)
+        book_add_row(self.con, stale, "stale", window_from=stale - timedelta(days=1), window_to=stale)
+        book_add_row(self.con, BOOK_NOW, "current", window_from=BOOK_NOW - timedelta(days=1), window_to=BOOK_NOW, found=1, core=1)
+        name, widths, table = M.phrase_sheet_of(self.con)
+        self.assertEqual((name, widths, table[0]), ("Фразы", M.PHRASE_WIDTHS, M.PHRASE_HEAD))
+        self.assertTrue(all(len(r) == 27 for r in table))
+        latest = {r[1]: r for r in table[1:] if r[0] == finder.label(finder.stamp(BOOK_NOW))}
+        self.assertEqual(set(latest), {"current", "quiet"})
+        quiet = latest["quiet"]
+        self.assertEqual(quiet[2], finder.label(finder.stamp(old))[:10])
+        self.assertEqual(quiet[3:8], [1, 9, 2, 150, None])
+        self.assertEqual(quiet[9:19], [None] * 9 + [0])
+        self.assertEqual({r[2] for r in table[1:] if r[1] == "quiet"}, {quiet[2]})
+        self.assertIsNone(latest["current"][6])
+
+    def test_latest_sheet_includes_active_legacy_only_phrases(self):
+        first = BOOK_NOW - timedelta(days=30)
+        book_add_row(self.con, first, "legacy", found=17)
+        book_add_row(self.con, first - timedelta(seconds=1), "stale legacy", found=99)
+        book_add_row(self.con, BOOK_NOW, "new", window_from=BOOK_NOW - timedelta(days=1), window_to=BOOK_NOW)
+        latest = {r[1]: r for r in M.phrase_sheet_of(self.con)[2][1:]
+                  if r[0] == finder.label(finder.stamp(BOOK_NOW))}
+        self.assertEqual(set(latest), {"new", "legacy"})
+        row = latest["legacy"]
+        self.assertEqual(len(row), 27)
+        self.assertEqual(row[2], finder.label(finder.stamp(first))[:10])
+        # Totals start at v5, so no v5 visits mean zero, not 17 old videos.
+        self.assertEqual(row[3:9], [0, 0, 0, None, None, 1.0])
+        self.assertEqual(row[18], 0)
+        self.assertEqual(row[-1], "")
+
+    def test_sheet_sorts_raw_run_time_then_arch_luck_score_and_phrase(self):
+        common = dict(window_from=BOOK_NOW - timedelta(days=1), window_to=BOOK_NOW, found=4,
+                      core=4, ratio_n=10, ratio_sum=10)
+        for phrase, fields in [
+            ("plain-b", {}), ("arch-b", dict(arch=1, arch_luck=.1)),
+            ("strong", dict(ratio_sum=30)), ("arch-a", dict(arch=1, arch_luck=.01)),
+            ("plain-a", {}),
+        ]:
+            book_add_row(self.con, BOOK_NOW, phrase, **(common | fields))
+        book_add_row(self.con, BOOK_NOW - timedelta(days=1), "old", **(common | dict(arch=1, arch_luck=0)))
+        # Equal display labels cannot collapse runs or change their chronological order.
+        with patch.object(M, "label", return_value="2026-10-09 00.00"):
+            table = M.phrase_sheet_of(self.con)[2]
+        self.assertEqual([r[1] for r in table[1:]],
+                         ["arch-a", "arch-b", "strong", "old", "plain-a", "plain-b", "old"])
+        self.assertEqual([table[1][25], table[2][25]], ["да (случайно в 1%)", "да (случайно в 10%)"])
+
+    def test_sheet_reports_completeness_and_renamed_growth(self):
+        for i in range(4):
+            end = BOOK_NOW - timedelta(days=21 - 7 * i)
+            book_add_row(self.con, end, "growing", window_from=end - timedelta(days=7), window_to=end,
+                    found=14 if i < 2 else 28, core=14 if i < 2 else 28)
+        book_add_row(self.con, BOOK_NOW, "topic", window_from=BOOK_NOW - timedelta(days=2), window_to=BOOK_NOW,
+                found=50, core=6, exhausted=0)
+        book_add_row(self.con, BOOK_NOW, "sample", window_from=BOOK_NOW - timedelta(days=1), window_to=BOOK_NOW,
+                found=50, exhausted=0)
+        table = M.phrase_sheet_of(self.con)[2]
+        latest = {r[1]: r for r in table[1:] if r[0] == finder.label(finder.stamp(BOOK_NOW))}
+        self.assertEqual(table[0][-1], "Рост числа новых видео")
+        self.assertEqual(latest["growing"][21:23], ["да", 4.0])
+        self.assertEqual(latest["growing"][-1], 2.0)
+        self.assertEqual(latest["topic"][21:23], ["по теме", 3.0])
+        self.assertEqual(latest["sample"][21:23], ["нет", None])
+        self.assertEqual(latest["sample"][-1], "")
+
+    def test_old_cumulative_cells_stay_fixed_when_typical_rate_changes(self):
+        old = BOOK_NOW - timedelta(days=1)
+        book_add_row(self.con, old, "a", window_from=old - timedelta(days=1), window_to=old,
+                found=2, core=2, views_n=3, views_sum=601, ratio_n=3, ratio_sum=9)
+        before = M.phrase_sheet_of(self.con)[2][1]
+        book_add_row(self.con, BOOK_NOW, "b", window_from=BOOK_NOW - timedelta(days=1), window_to=BOOK_NOW,
+                found=100, core=100)
+        after = next(r for r in M.phrase_sheet_of(self.con)[2][1:]
+                     if r[:2] == before[:2])
+        self.assertEqual(after[:8], before[:8])
+        self.assertEqual(after[9:], before[9:])
+        self.assertNotEqual(after[8], before[8])
+
+    def test_scorecard_empty_and_legacy_only_are_silent(self):
+        self.assertEqual(M.scorecard(self.con), [])
+        self.assertEqual(M.channel_lines(self.con, BOOK_NOW), (None, None))
+        book_add_row(self.con, BOOK_NOW, "legacy")
+        self.assertEqual(M.scorecard(self.con), [])
+
+    def test_scorecard_uses_only_rows_with_known_topic_counts(self):
+        for keyword, found, on_topic in [("known", 10, 8), ("unknown", 5, None)]:
+            book_add_row(self.con, BOOK_NOW, keyword, window_from=BOOK_NOW - timedelta(days=1), window_to=BOOK_NOW,
+                    found=found, on_topic=on_topic)
+        line = next(s for s in M.scorecard(self.con) if s.startswith("Итоги 5."))
+        self.assertEqual(line, "Итоги 5. В этом запуске все слова фразы есть у 80% найденных видео; меньше всего у: known (80%)")
+
+    def test_nullable_v5_metrics_do_not_break_scorecard_or_sheet(self):
+        cells = {key: None for key, _ in M.FUNNEL_V5}
+        cells.update(window_from=BOOK_NOW - timedelta(days=1), window_to=BOOK_NOW)
+        book_add_row(self.con, BOOK_NOW, "nullable", found=5, **cells)
+        lines = M.scorecard(self.con)
+        self.assertEqual([int(s.split('.')[0].split()[-1]) for s in lines], [1, 2, 3, 4])
+        self.assertIn("последние 7 суток 0, на 100 поисков 0.0 (поисков 0)", lines[0])
+        self.assertEqual(M.phrase_rows(self.con)[1]["nullable"]["searches"], 0)
+        row = M.phrase_sheet_of(self.con)[2][1]
+        self.assertEqual(len(row), 27)
+        self.assertEqual(row[18], 0)
+
+    def test_incomplete_window_is_displayed_as_legacy_and_not_scored(self):
+        book_add_row(self.con, BOOK_NOW, "partial", window_from=BOOK_NOW - timedelta(days=1), window_to=None)
+        self.assertEqual(M.phrase_rows(self.con), ([], {}))
+        self.assertEqual(M.scorecard(self.con), [])
+        row = M.phrase_sheet_of(self.con)[2][1]
+        self.assertEqual(len(row), 27)
+        self.assertEqual(row[3:9], [None] * 6)
+        self.assertEqual(row[18:], [None] * 9)
+    def test_scorecard_reports_numeric_week_month_windows_flags_and_pages(self):
+        end = BOOK_NOW - timedelta(days=2)
+        for phrase, days, cells in [
+            ("narrow", 2, dict(found=10, core=10, new_anomalies=2, crawl_anomalies=1,
+                               core_fresh=1, arch=1, arch_luck=.1, on_topic=8)),
+            ("topic", 3, dict(found=60, core=6, searches=2, exhausted=0, new_anomalies=1,
+                              crawl_anomalies=1, let_go=2.5, core_fresh=1, on_topic=6,
+                              head_found=50, head_new=1, deep_new=1)),
+            ("sample", 1, dict(found=100, searches=2, exhausted=0, new_anomalies=4,
+                               on_topic=20, head_found=50, head_new=3, deep_new=1)),
+            ("retry", 4, dict(found=40, exhausted=0, let_go=1)),
+            ("probe", 30, dict(found=1, core=1, probe=1, new_anomalies=99, on_topic=1)),
+        ]:
+            book_add_row(self.con, BOOK_NOW, phrase, window_from=end - timedelta(days=days), window_to=end, **cells)
+        prior = BOOK_NOW - timedelta(days=8)
+        book_add_row(self.con, prior, "prior", window_from=prior - timedelta(days=4),
+                window_to=prior - timedelta(days=2), found=10, core=10, searches=2, new_anomalies=2)
+        stale = BOOK_NOW - timedelta(days=31)
+        book_add_row(self.con, stale, "stale", window_from=stale - timedelta(days=1), window_to=stale,
+                found=999, new_anomalies=999)
+        lines = M.scorecard(self.con)
+        self.assertEqual([int(s.split('.')[0].split()[-1]) for s in lines], [1, 2, 3, 4, 5, 9])
+        self.assertIn("последние 7 суток 9, на 100 поисков 150.0 (поисков 6)", lines[0])
+        self.assertIn("7 суток до них 2, на 100 поисков 100.0 (поисков 2)", lines[0])
+        self.assertIn("87.5 против 28.6; на 100 поисков 140.0 против 133.3; находок всего 7 против 4", lines[1])
+        self.assertIn("Окна за 7 суток (5): кончились по словам Google 2; по теме, оценка 1; выборка (окно в сутки не дочитано) 1; недочитано и взято заново 1", lines[2])
+        self.assertIn("пропущено суток (пауза дольше 30 суток) 3.5; отстают больше чем на сутки: 3 фраз; больше всех retry, на 3", lines[2])
+        self.assertIn("Малых выдач за 28 суток 4, из них со свежей аномалией 2, архианомалий 1 (25% малых)", lines[3])
+        self.assertIn("у 17% найденных видео; меньше всего у: retry (0%), topic (10%), sample (20%)", lines[4])
+        self.assertIn("(2 окон): первая страница: видео 100, новых аномалий 4 (40.0 на 1000); вторая и дальше: видео 60, новых аномалий 2 (33.3 на 1000)", lines[5])
+
+    def test_scorecard_compares_thirds_only_after_nine_historical_phrases(self):
+        old = BOOK_NOW - timedelta(days=14)
+        for i in range(8):
+            book_add_row(self.con, old, "p%d" % i, window_from=old - timedelta(days=1), window_to=old,
+                    found=10, core=10)
+        book_add_row(self.con, BOOK_NOW, "p0", window_from=BOOK_NOW - timedelta(days=1), window_to=BOOK_NOW,
+                found=100, core=100, new_anomalies=1)
+        self.assertFalse(any(s.startswith("Итоги 6.") for s in M.scorecard(self.con)))
+        book_add_row(self.con, old, "p8", window_from=old - timedelta(days=1), window_to=old,
+                found=10, core=10)
+        for i in range(1, 9):
+            book_add_row(self.con, BOOK_NOW, "p%d" % i, window_from=BOOK_NOW - timedelta(days=1), window_to=BOOK_NOW,
+                    found=100, core=100, new_anomalies=3 if i == 8 else 0)
+        line = next(s for s in M.scorecard(self.con) if s.startswith("Итоги 6."))
+        self.assertIn("верхняя треть фраз (3) дала 10.0, нижняя (3) 3.3", line)
+        self.assertIn("находок в обеих третях 4", line)
+
+    def test_channel_lines_use_first_source_latest_subscribers_and_age_bounds(self):
+        for channel, age, first_subs, latest_subs, top, source in [
+            ("grown", 28, 1000, 1300, 1000, finder.FROM_SEARCH),
+            ("star", 14, 1000, 1299, 999, "https://example.test/seed"),
+            ("unknown_top", 20, 1000, 1500, None, None),
+            ("not_revisited", 20, 1000, None, 1000, finder.FROM_SEARCH),
+            ("too_old", 29, 1000, 2000, 1000, finder.FROM_SEARCH),
+            ("too_young", 13, 1000, 2000, 1000, "https://example.test/seed"),
+        ]:
+            first = finder.stamp(BOOK_NOW - timedelta(days=age))
+            self.con.execute("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                             (first, channel, "https://example.test/" + channel, first_subs, first, top, source))
+            if latest_subs is not None:
+                self.con.execute("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                 (finder.stamp(BOOK_NOW), channel, "https://example.test/" + channel, latest_subs, first, 9999, finder.FROM_SEARCH))
+        self.assertEqual(M.channel_lines(self.con, BOOK_NOW), ((3, 2, 2), (3, 2, 40.0)))
+        book_add_row(self.con, BOOK_NOW, "current", window_from=BOOK_NOW - timedelta(days=1), window_to=BOOK_NOW)
+        lines = M.scorecard(self.con)
+        self.assertIn("Итоги 7. Каналы-находки, впервые увиденные 14-28 суток назад: 3; у 2 подписчиков стало больше на 30% и более; без «*» при первой встрече 2", lines)
+        self.assertIn("Итоги 8. Каналы-находки за 28 суток, впервые увиденные: поиском 3, обходом 2 (доля обхода 40%)", lines)
+
+def database():
+    con = sqlite3.connect(":memory:")
+    con.execute(M.SUGGEST_SQL)
+    con.execute("""CREATE TABLE snapshots (
+        run_at TEXT NOT NULL, channel_id TEXT NOT NULL, url TEXT NOT NULL,
+        PRIMARY KEY (run_at, channel_id))""")
+    return con
+
+
+def hit(con, run_at, term, channel_id, anomaly):
+    con.execute("INSERT INTO suggest_hits VALUES (?, ?, ?, ?)", (run_at, term, channel_id, anomaly))
+
+
+class CandidateTermsTests(unittest.TestCase):
+    def test_normalizes_valid_tags_and_drops_noise(self):
+        got = M.candidate_terms({
+            "channel_title": "My Channel",
+            "tags": [
+                "“#WESTERN   Gothic!”", "dark americana", "тёмная америка", "country music", "abc",
+                "x" * 40, "dark outlaw country ambient",
+                "my   channel", "ab", "x" * 41, "dark outlaw country ambient music",
+                "music mix", "the and", "123456", "2024",
+            ],
+        })
+
+        self.assertEqual(got, {"western gothic", "dark americana", "тёмная америка", "country music", "abc",
+                               "x" * 40, "dark outlaw country ambient"})
+        self.assertEqual(M.candidate_terms({"channel_title": "My Channel"}), set())
+
+
+class SuggestRowsTests(unittest.TestCase):
+    def test_keeps_only_qualified_channels_for_terms_seeded_by_anomalies(self):
+        videos = {
+            **{f"a{i}": {"channel_id": "anomaly", "bucket": "qualified", "tags": ["#Western Gothic"]}
+               for i in range(5)},
+            "ordinary": {"channel_id": "ordinary", "bucket": "qualified", "tags": ["western gothic"]},
+            "ordinary_only": {"channel_id": "ordinary_only", "bucket": "qualified", "tags": ["country music"]},
+            "too_short": {"channel_id": "too_short", "bucket": "too_short", "tags": ["western gothic"]},
+        }
+        run_at = "2026-10-01T12:00:00+00:00"
+
+        got = M.suggest_rows(videos, {"anomaly"}, run_at)
+
+        self.assertEqual(got, [
+            (run_at, "western gothic", "anomaly", 1),
+            (run_at, "western gothic", "ordinary", 0),
+        ])
+
+
+class SuggestionsTests(unittest.TestCase):
+    def test_counts_distinct_channels_in_the_inclusive_14_day_window(self):
+        con = database()
+        self.addCleanup(con.close)
+        for row in (
+            ("2026-09-25T12:00:00+00:00", "western gothic", "a1", 1),
+            ("2026-10-01T12:00:00+00:00", "western gothic", "a1", 0),
+            ("2026-10-02T12:00:00+00:00", "western gothic", "a2", 1),
+            ("2026-10-02T12:00:00+00:00", "western gothic", "o1", 0),
+            ("2026-10-03T12:00:00+00:00", "western gothic", "o1", 0),
+            ("2026-10-02T12:00:00+00:00", "single anomaly", "a3", 1),
+            ("2026-10-10T12:00:00+00:00", "future term", "a4", 1),
+            ("2026-10-10T12:00:00+00:00", "future term", "a5", 1),
+            ("2026-09-24T12:00:00+00:00", "old term", "a6", 1),
+            ("2026-09-24T12:00:00+00:00", "old term", "a7", 1),
+        ):
+            hit(con, *row)
+
+        got = M.suggestions(con, datetime.fromisoformat("2026-10-09T12:00:00+00:00"), [], lambda term: False)
+
+        self.assertEqual([(r["term"], r["anomaly_channels"], r["channels"], r["share"]) for r in got], [
+            ("western gothic", 2, 3, 2 / 3),
+        ])
+
+    def test_filters_existing_phrase_substrings_and_blocked_terms_directionally(self):
+        con = database()
+        self.addCleanup(con.close)
+        for term in ("country", "outlaw country", "dark outlaw country", "blocked style"):
+            hit(con, "2026-10-09T12:00:00+00:00", term, "a1", 1)
+            hit(con, "2026-10-09T12:00:00+00:00", term, "a2", 1)
+
+        got = M.suggestions(con, datetime.fromisoformat("2026-10-09T12:00:00+00:00"), ["OUTLAW COUNTRY"],
+                          lambda term: term == "blocked style")
+
+        self.assertEqual({r["term"] for r in got}, {"dark outlaw country"})
+
+    def test_ranks_counts_then_share_then_term_and_limits_to_twenty(self):
+        con = database()
+        self.addCleanup(con.close)
+        run_at = "2026-10-09T12:00:00+00:00"
+        for channel_id in ("a1", "a2", "a3"):
+            hit(con, run_at, "high", channel_id, 1)
+        hit(con, run_at, "high", "ordinary", 0)
+        for term in ("full", "alpha", "beta", *(f"term {i:02d}" for i in range(18))):
+            hit(con, run_at, term, "a1", 1)
+            hit(con, run_at, term, "a2", 1)
+        for channel_id in ("a1", "a2"):
+            hit(con, run_at, "lower", channel_id, 1)
+        hit(con, run_at, "lower", "o1", 0)
+        hit(con, run_at, "lower", "o2", 0)
+
+        got = M.suggestions(con, datetime.fromisoformat(run_at), [], lambda term: False)
+
+        self.assertEqual(len(got), 20)
+        self.assertEqual([r["term"] for r in got[:4]], ["high", "alpha", "beta", "full"])
+        self.assertEqual(got[-1]["term"], "term 15")
+
+    def test_sorts_same_anomaly_count_by_share_then_term(self):
+        con = database()
+        self.addCleanup(con.close)
+        run_at = "2026-10-09T12:00:00+00:00"
+        for term in ("z more share", "alpha", "beta", "z less share"):
+            hit(con, run_at, term, "a1", 1)
+            hit(con, run_at, term, "a2", 1)
+        for term in ("alpha", "beta", "z less share"):
+            hit(con, run_at, term, "o1", 0)
+            hit(con, run_at, term, "o2", 0)
+
+        got = M.suggestions(con, datetime.fromisoformat(run_at), [], lambda term: False)
+
+        self.assertEqual([r["term"] for r in got], ["z more share", "alpha", "beta", "z less share"])
+
+    def test_added_uses_oldest_hit_on_the_retained_30_day_boundary(self):
+        con = database()
+        self.addCleanup(con.close)
+        for row in (
+            ("2026-09-08T12:00:00+00:00", "western gothic", "stale", 1),
+            ("2026-09-09T12:00:00+00:00", "western gothic", "first", 0),
+            ("2026-10-08T12:00:00+00:00", "western gothic", "a1", 1),
+            ("2026-10-09T12:00:00+00:00", "western gothic", "a2", 1),
+            ("2026-10-10T12:00:00+00:00", "western gothic", "future", 1),
+        ):
+            hit(con, *row)
+
+        with patch("finder.label", side_effect=lambda run_at: datetime.fromisoformat(run_at)
+                   .astimezone(timezone(timedelta(hours=14))).strftime("%Y-%m-%d %H.%M")):
+            got = M.suggestions(con, datetime.fromisoformat("2026-10-09T12:00:00+00:00"), [], lambda term: False)
+
+        self.assertEqual(got[0]["added"], "2026-09-10")
+
+    def test_added_stays_the_same_on_a_later_day_while_the_hit_is_retained(self):
+        con = database()
+        self.addCleanup(con.close)
+        for row in (
+            ("2026-09-19T12:00:00+00:00", "western gothic", "first", 0),
+            ("2026-10-08T12:00:00+00:00", "western gothic", "a1", 1),
+            ("2026-10-09T12:00:00+00:00", "western gothic", "a2", 1),
+        ):
+            hit(con, *row)
+
+        with patch("finder.label", side_effect=lambda run_at: datetime.fromisoformat(run_at)
+                   .astimezone(timezone(timedelta(hours=14))).strftime("%Y-%m-%d %H.%M")):
+            first = M.suggestions(con, datetime.fromisoformat("2026-10-09T12:00:00+00:00"), [], lambda term: False)
+            later = M.suggestions(con, datetime.fromisoformat("2026-10-10T12:00:00+00:00"), [], lambda term: False)
+
+        self.assertEqual(first[0]["added"], "2026-09-20")
+        self.assertEqual(later[0]["added"], "2026-09-20")
+
+    def test_example_uses_latest_snapshot_for_a_recent_anomaly_channel(self):
+        con = database()
+        self.addCleanup(con.close)
+        hit(con, "2026-10-08T12:00:00+00:00", "western gothic", "a1", 1)
+        hit(con, "2026-10-09T12:00:00+00:00", "western gothic", "a2", 1)
+        con.executemany("INSERT INTO snapshots VALUES (?, ?, ?)", [
+            ("2026-10-04T12:00:00+00:00", "a1", "https://example.test/a1-old"),
+            ("2026-10-05T12:00:00+00:00", "a1", "https://example.test/a1-new"),
+            ("2026-10-05T12:00:00+00:00", "a2", "https://example.test/a2-new"),
+            ("2026-10-10T12:00:00+00:00", "a2", "https://example.test/future"),
+            ("2026-10-08T12:00:00+00:00", "other", "https://example.test/other"),
+        ])
+
+        got = M.suggestions(con, datetime.fromisoformat("2026-10-09T12:00:00+00:00"), [], lambda term: False)
+
+        self.assertEqual(got[0]["example_url"], "https://example.test/a1-new")
+
+
+class SuggestSheetTests(unittest.TestCase):
+    def test_writes_date_after_term_and_formats_share_as_percent(self):
+        con = database()
+        self.addCleanup(con.close)
+        run_at = "2026-10-09T12:00:00+00:00"
+        hit(con, run_at, "western gothic", "a1", 1)
+        hit(con, run_at, "western gothic", "a2", 1)
+        hit(con, run_at, "western gothic", "ordinary", 0)
+
+        with patch("finder.label", side_effect=lambda value: datetime.fromisoformat(value)
+                   .astimezone(timezone(timedelta(hours=14))).strftime("%Y-%m-%d %H.%M")):
+            got = M.suggest_sheet_of(con, datetime.fromisoformat(run_at), [], lambda term: False)
+
+        self.assertEqual(got, (
+            "Подсказки",
+            [32, 14, 18, 13, 15, 45],
+            [
+                ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных",
+                 "Пример канала"],
+                ["western gothic", "2026-10-10", 2, 3, "67%", ""],
+            ],
+        ))
+        self.assertLessEqual(len(got[2]) - 1, 20)
+
+    def test_empty_hits_return_only_the_header(self):
+        con = database()
+        self.addCleanup(con.close)
+
+        got = M.suggest_sheet_of(con, datetime.fromisoformat("2026-10-09T12:00:00+00:00"), [], lambda term: False)
+
+        self.assertEqual(got, (
+            "Подсказки",
+            [32, 14, 18, 13, 15, 45],
+            [["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных",
+              "Пример канала"]],
+        ))
+
+
+class RealisticSuggestionsTests(unittest.TestCase):
+    def test_suggests_only_shared_anomaly_tags_in_a_realistic_run(self):
+        run_at = "2026-10-09T12:00:00+00:00"
+        videos = {
+            **{f"anomaly_video_{i}": {
+                "channel_id": f"anomaly_{i}", "bucket": "qualified", "tags": ["western gothic", "dark americana"],
+                "channel_title": f"Anomaly {i}",
+            } for i in range(3)},
+            **{f"ordinary_video_{i}": {
+                "channel_id": f"ordinary_{i}", "bucket": "qualified", "tags": ["relaxing music", "country music"],
+                "channel_title": f"Ordinary {i}",
+            } for i in range(20)},
+        }
+        qualified = [video for video in videos.values() if video["bucket"] == "qualified"]
+        without_tags = [video for video in qualified if not video.get("tags")]
+        self.assertEqual((len(qualified), len(without_tags)), (23, 0))
+        con = database()
+        self.addCleanup(con.close)
+        con.executemany("INSERT INTO suggest_hits VALUES (?, ?, ?, ?)",
+                        M.suggest_rows(videos, {f"anomaly_{i}" for i in range(3)}, run_at))
+
+        with patch("finder.label", side_effect=lambda value: datetime.fromisoformat(value)
+                   .astimezone(timezone(timedelta(hours=14))).strftime("%Y-%m-%d %H.%M")):
+            got = M.suggestions(con, datetime.fromisoformat(run_at), [], lambda term: False)
+
+        self.assertEqual([row["term"] for row in got], ["dark americana", "western gothic"])
+        self.assertEqual([(row["anomaly_channels"], row["channels"], row["share"]) for row in got],
+                         [(3, 3, 1.0), (3, 3, 1.0)])
+
+    def test_qualified_videos_with_missing_or_empty_tags_add_no_rows(self):
+        videos = {
+            "missing": {"channel_id": "a1", "bucket": "qualified"},
+            "empty": {"channel_id": "a2", "bucket": "qualified", "tags": []},
+        }
+        no_tag_count = sum(not video.get("tags") for video in videos.values())
+
+        got = M.suggest_rows(videos, {"a1", "a2"}, "2026-10-09T12:00:00+00:00")
+
+        self.assertEqual((len(videos), no_tag_count), (2, 2))
+        self.assertEqual(got, [])
 
 if __name__ == "__main__":
     unittest.main()
