@@ -38,14 +38,13 @@ def load_api_key():
             name, _, value = line.partition("=")
             if name.strip() == "YT_API_KEY":
                 finder.API_KEY = value.strip(" '\"")
-                break
     except OSError:
         return False
     return bool(finder.API_KEY)
 
 
 def read_query(keyword, start, stop, state):
-    ids, token, total, ended, attempted = set(), None, None, False, False
+    ids, token, total, status, attempted = set(), None, None, "unknown", False
     for page_number in range(finder.MAX_SEARCH_PAGES):
         if state["stop"]:
             break
@@ -72,7 +71,7 @@ def read_query(keyword, start, stop, state):
             if isinstance(err, HTTPError):
                 err.close()
             state["stop"] = "quota" if refused else "error"
-            return {"ids": ids, "total": total, "ended": False, "attempted": attempted,
+            return {"ids": ids, "total": total, "status": status, "attempted": attempted,
                     "error": state["stop"]}
         if page_number == 0:
             page_info = response.get("pageInfo")
@@ -88,16 +87,20 @@ def read_query(keyword, start, stop, state):
                 ids.add(video_id)
         token = response.get("nextPageToken")
         if not token:
-            ended = True
+            status = "ended"
             break
-    return {"ids": ids, "total": total, "ended": ended, "attempted": attempted}
+    else:
+        if attempted and token:
+            status = "more"
+    return {"ids": ids, "total": total, "status": status, "attempted": attempted}
 
 
 def query_note(name, result):
     if not result["attempted"]:
         return "%s — не запускался" % name
     total = "неизвестно" if result["total"] is None else str(result["total"])
-    ended = "закончился сам" if result["ended"] else "не закончился сам"
+    ended = {"ended": "закончился сам", "more": "не закончился сам (после 5 страниц есть продолжение)",
+             "unknown": "статус неизвестен (запрос прерван)"}[result["status"]]
     error = {"quota": "; отказ по квоте", "error": "; ошибка API"}.get(result.get("error"), "")
     return "%s: totalResults %s, фактически %d ID, %s%s" % (
         name, total, len(result["ids"]), ended, error)
@@ -105,9 +108,14 @@ def query_note(name, result):
 
 def report(phrase, start, end, window, daily):
     daily_ids = set().union(*(query["ids"] for query in daily)) if daily else set()
-    complete = window["ended"] and len(daily) == (end - start).days and all(query["ended"] for query in daily)
+    days = (end - start).days
+    unstarted = days - sum(query["attempted"] for query in daily)
+    complete = (window["status"] == "ended" and len(daily) == days
+                and all(query["status"] == "ended" for query in daily))
     detail = [query_note("окно", window)]
     detail.extend(query_note("сутки %d" % (index + 1), query) for index, query in enumerate(daily))
+    if unstarted:
+        detail.append("суточных запросов не запущено %d/%d" % (unstarted, days))
     if complete:
         missed, extra = len(daily_ids - window["ids"]), len(window["ids"] - daily_ids)
         comparison = "окно потеряло %d, нашло лишних %d" % (missed, extra)
@@ -157,8 +165,8 @@ def main(argv=None, now=None):
             break
 
     for phrase in args.phrase[len(comparisons):]:
-        print("%s: %s .. %s UTC; запросы не запускались из-за остановки; сравнение неполное." % (
-            phrase, start.date(), end.date()))
+        print("%s: %s .. %s UTC; запросы не запускались из-за остановки; суточных запросов не запущено %d/%d; "
+              "сравнение неполное." % (phrase, start.date(), end.date(), args.days, args.days))
 
     if state["stop"] == "limit":
         print("Достигнут лимит поиска (%d попыток); отчёт частичный." % state["used"])
@@ -193,9 +201,12 @@ def main(argv=None, now=None):
             print("Вердикт: потери больше 20%; поставьте MAX_WINDOW_DAYS = 1.")
     small = [query for item in comparisons for query in item[3]
              if isinstance(query["total"], int) and query["total"] < 50]
-    ended_small = sum(query["ended"] for query in small)
+    known_small = [query for query in small if query["status"] != "unknown"]
+    unknown_small = len(small) - len(known_small)
     if small:
-        print("Малые запросы по оценке totalResults < 50: %d/%d закончились сами." % (ended_small, len(small)))
+        ended_small = sum(query["status"] == "ended" for query in known_small)
+        print("Малые запросы по оценке totalResults < 50: %d/%d закончились сами; неизвестен статус у %d "
+              "(исключены)." % (ended_small, len(known_small), unknown_small))
     else:
         print("Малых запросов по оценке totalResults < 50 нет данных.")
     return 1 if state["stop"] in ("quota", "error") else 0

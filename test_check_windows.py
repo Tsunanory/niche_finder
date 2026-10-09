@@ -1,3 +1,4 @@
+import importlib
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
@@ -52,11 +53,11 @@ def fake_search(videos, drop_multiday=0, always_next=False, reported_total=None)
     return api, calls
 
 
-def run_check(args, fake_api):
+def run_check(args, fake_api, env_text="YT_API_KEY='test-key-do-not-print'\n"):
     out, err = StringIO(), StringIO()
     with TemporaryDirectory() as folder:
         base = Path(folder)
-        (base / ".env").write_text("YT_API_KEY='test-key-do-not-print'\n", encoding="utf-8-sig")
+        (base / ".env").write_text(env_text, encoding="utf-8-sig")
         with patch.object(finder, "BASE", base), patch.object(finder, "API_KEY", ""), \
                 patch.object(finder, "PAUSE", 0), patch.object(finder, "api", fake_api), \
                 redirect_stdout(out), redirect_stderr(err):
@@ -116,15 +117,44 @@ class CheckWindowsTest(TestCase):
         self.assertIn("потеряло 25 из 100 видео (25.0%)", out)
         self.assertIn("MAX_WINDOW_DAYS = 1", out)
 
+    def test_exact_loss_thresholds_use_the_lower_recommendation(self):
+        cases = [(10, "нормально"), (20, "MAX_WINDOW_DAYS = 3")]
+        for missed, expected in cases:
+            with self.subTest(missed=missed):
+                api, _ = fake_search(videos_by_day(4, 25), drop_multiday=missed)
+                _, out, _ = run_check(
+                    ["--phrase", "hurdy gurdy", "--days", "4", "--end-days-ago", "2", "--yes"], api)
+
+                self.assertIn("потеряло %d из 100 видео (%d.0%%)" % (missed, missed), out)
+                self.assertIn(expected, out)
+
     def test_padded_queries_that_do_not_end_cannot_give_a_verdict(self):
         api, calls = fake_search(videos_by_day(4, 25), always_next=True, reported_total=25)
         _, out, _ = run_check(
             ["--phrase", "hurdy gurdy", "--days", "4", "--end-days-ago", "2", "--yes"], api)
 
         self.assertIn("не закончился сам", out)
+        self.assertIn("после 5 страниц есть продолжение", out)
         self.assertIn("сравнение неполное", out.casefold())
         self.assertNotIn("Вердикт:", out)
         self.assertEqual(len(calls), 25)
+
+    def test_interrupted_small_query_has_unknown_status_and_is_excluded_from_denominator(self):
+        calls = []
+
+        def api(endpoint, **params):
+            calls.append((endpoint, params.copy()))
+            if len(calls) == 1:
+                return {"items": [], "pageInfo": {"totalResults": 20}, "nextPageToken": "next"}
+            raise HTTPError("fake", 429, "quota", {}, BytesIO(b""))
+
+        _, out, _ = run_check(["--phrase", "hurdy gurdy", "--days", "1", "--yes"], api)
+
+        self.assertEqual(len(calls), 2)
+        self.assertIn("статус неизвестен", out)
+        self.assertIn("Малые запросы по оценке totalResults < 50: 0/0 закончились сами; неизвестен статус у 1",
+                      out)
+        self.assertNotIn("0/1 закончились сами", out)
 
     def test_max_searches_stops_on_the_exact_attempt_and_reports_partial_results(self):
         api, calls = fake_search(videos_by_day(4, 25))
@@ -136,6 +166,17 @@ class CheckWindowsTest(TestCase):
         self.assertIn("hurdy gurdy", out)
         self.assertIn("сравнение неполное", out.casefold())
         self.assertIn("лимит", out.casefold())
+
+    def test_attempt_cap_interrupts_a_paged_query_with_unknown_status(self):
+        api, calls = fake_search(videos_by_day(4, 25))
+
+        _, out, _ = run_check(
+            ["--phrase", "hurdy gurdy", "--days", "4", "--end-days-ago", "2",
+             "--yes", "--max-searches", "1"], api)
+
+        self.assertEqual(len(calls), 1)
+        self.assertIn("статус неизвестен", out)
+        self.assertIn("суточных запросов не запущено 4/4", out)
 
     def test_429_stops_cleanly_and_prints_partial_report(self):
         base_api, calls = fake_search(videos_by_day(4, 25))
@@ -156,7 +197,47 @@ class CheckWindowsTest(TestCase):
         self.assertIn("квота", out.casefold())
         self.assertIn("частичный", out.casefold())
         self.assertIn("hurdy gurdy", out)
+        self.assertIn("статус неизвестен", out)
+        self.assertIn("суточных запросов не запущено 4/4", out)
+        self.assertNotIn("не закончился сам", out)
         self.assertNotIn("Traceback", out + err)
+
+    def test_403_quota_refusal_stops_without_calling_other_queries(self):
+        calls = []
+
+        def api(endpoint, **params):
+            calls.append((endpoint, params.copy()))
+            body = b'{"error":{"errors":[{"reason":"quotaExceeded"}]}}'
+            raise HTTPError("fake", 403, "forbidden", {}, BytesIO(body))
+
+        status, out, _ = run_check(["--phrase", "hurdy gurdy", "--days", "2", "--yes"], api)
+
+        self.assertEqual(status, 1)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("квота", out.casefold())
+        self.assertIn("статус неизвестен", out)
+        self.assertIn("суточных запросов не запущено 2/2", out)
+
+    def test_zero_results_do_not_divide_by_zero_or_give_verdict(self):
+        api, _ = fake_search([])
+
+        status, out, _ = run_check(["--phrase", "hurdy gurdy", "--days", "1", "--yes"], api)
+
+        self.assertEqual(status, 0)
+        self.assertIn("доля не считается при нуле видео", out)
+        self.assertIn("Мало данных", out)
+        self.assertNotIn("Вердикт:", out)
+
+    def test_import_has_no_output_or_search_side_effect(self):
+        out, err = StringIO(), StringIO()
+        with TemporaryDirectory() as folder, patch.object(finder, "BASE", Path(folder)), \
+                patch.object(finder, "read_lines", side_effect=AssertionError("unexpected file read")), \
+                patch.object(finder, "api", side_effect=AssertionError("unexpected API call")), \
+                redirect_stdout(out), redirect_stderr(err):
+            self.assertIs(importlib.reload(check_windows), check_windows)
+
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(err.getvalue(), "")
 
     def test_api_key_from_env_never_appears_in_output(self):
         secret = "test-key-do-not-print"
@@ -172,6 +253,32 @@ class CheckWindowsTest(TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(seen_keys, [secret, secret])
         self.assertNotIn(secret, out + err)
+
+    def test_last_duplicate_api_key_in_env_is_used(self):
+        seen_keys = []
+
+        def api(endpoint, **params):
+            seen_keys.append(finder.API_KEY)
+            return {"items": [], "pageInfo": {"totalResults": 0}}
+
+        run_check(["--phrase", "hurdy gurdy", "--days", "1", "--yes"], api,
+                  "YT_API_KEY=old-key\nYT_API_KEY='final-key'\n")
+
+        self.assertEqual(seen_keys, ["final-key", "final-key"])
+
+    def test_empty_last_api_key_prevents_calls(self):
+        calls = []
+
+        def api(endpoint, **params):
+            calls.append((endpoint, params))
+            return {"items": [], "pageInfo": {"totalResults": 0}}
+
+        status, out, _ = run_check(["--phrase", "hurdy gurdy", "--days", "1", "--yes"], api,
+                                   "YT_API_KEY=valid-key\nYT_API_KEY=\n")
+
+        self.assertEqual(status, 1)
+        self.assertEqual(calls, [])
+        self.assertIn("ключ YT_API_KEY", out)
 
     def test_under_one_hundred_reports_loss_but_withholds_verdict(self):
         api, _ = fake_search(videos_by_day(2, 25, datetime(2026, 10, 5, 12, tzinfo=timezone.utc)),
@@ -234,5 +341,6 @@ class CheckWindowsTest(TestCase):
         self.assertEqual(len(calls), 5)
         self.assertIn("Сводка по завершённым сравнениям: окно потеряло 0 из 100 видео", out)
         self.assertIn("\ngamma: 2026-10-06 .. 2026-10-07", out)
+        self.assertIn("суточных запросов не запущено 1/1", out)
         self.assertIn("Вердикт не делаю", out)
         self.assertNotIn("MAX_WINDOW_DAYS =", out)
