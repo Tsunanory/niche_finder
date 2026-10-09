@@ -19,6 +19,66 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
+def load_api_key():
+    finder.API_KEY = ""
+    try:
+        for line in finder.read_lines(finder.BASE / ".env"):
+            name, _, value = line.partition("=")
+            if name.strip() == "YT_API_KEY":
+                finder.API_KEY = value.strip(" '\"")
+                break
+    except OSError:
+        return False
+    return bool(finder.API_KEY)
+
+
+def read_query(keyword, start, stop, state):
+    ids, token, total, ended = set(), None, None, False
+    for page_number in range(finder.MAX_SEARCH_PAGES):
+        params = {
+            "part": "id", "type": "video", "videoDuration": "long", "order": "relevance",
+            "maxResults": 50, "publishedAfter": start.isoformat(timespec="seconds"),
+            "publishedBefore": stop.isoformat(timespec="seconds"), "q": keyword,
+            "videoCategoryId": finder.MUSIC_CATEGORY, "regionCode": "US", "relevanceLanguage": "en",
+        }
+        if token:
+            params["pageToken"] = token
+        state["used"] += 1
+        response = finder.api("search", **params)
+        if page_number == 0:
+            total = response.get("pageInfo", {}).get("totalResults")
+        for item in response.get("items", []):
+            try:
+                video_id = item["id"]["videoId"]
+            except finder.BAD_ITEM:
+                continue
+            if isinstance(video_id, str) and video_id:
+                ids.add(video_id)
+        token = response.get("nextPageToken")
+        if not token:
+            ended = True
+            break
+    return {"ids": ids, "total": total, "ended": ended, "attempted": True}
+
+
+def query_note(name, result):
+    if not result["attempted"]:
+        return "%s — не запускался" % name
+    total = "неизвестно" if result["total"] is None else str(result["total"])
+    ended = "закончился сам" if result["ended"] else "не закончился сам"
+    return "%s: totalResults %s, фактически %d ID, %s" % (name, total, len(result["ids"]), ended)
+
+
+def report(phrase, start, end, window, daily):
+    daily_ids = set().union(*(query["ids"] for query in daily)) if daily else set()
+    missed, extra = len(daily_ids - window["ids"]), len(window["ids"] - daily_ids)
+    detail = [query_note("окно", window)]
+    detail.extend(query_note("сутки %d" % (index + 1), query) for index, query in enumerate(daily))
+    print("%s: %s .. %s; по суткам %d видео, целым окном %d; окно потеряло %d, нашло лишних %d; %s" % (
+        phrase, start.date(), end.date(), len(daily_ids), len(window["ids"]), missed, extra, "; ".join(detail)))
+    return daily_ids, missed, extra, [window, *daily]
+
+
 def main(argv=None, now=None):
     args = parse_args(argv)
     if now is None:
@@ -38,6 +98,35 @@ def main(argv=None, now=None):
     if not args.yes:
         print("Без --yes API не вызываю.")
         return 0
+    if not load_api_key():
+        print("В .env не найден ключ YT_API_KEY; запросы не запущены.")
+        return 1
+
+    state = {"used": 0}
+    comparisons = []
+    for phrase in args.phrase:
+        window = read_query(phrase, start, end, state)
+        daily = [read_query(phrase, start + timedelta(days=day),
+                            start + timedelta(days=day + 1), state) for day in range(args.days)]
+        comparisons.append(report(phrase, start, end, window, daily))
+
+    total = sum(len(item[0]) for item in comparisons)
+    missed = sum(item[1] for item in comparisons)
+    extra = sum(item[2] for item in comparisons)
+    if total < 100:
+        print("Мало данных: по суткам набрано %d видео, нужно хотя бы 100." % total)
+    else:
+        print("Сводка: окно потеряло %d из %d видео (%.1f%%); лишних нашло %d." % (
+            missed, total, 100 * missed / total, extra))
+        if missed == 0:
+            print("Результат: потерь нет, нормально.")
+    small = [query for item in comparisons for query in item[3]
+             if isinstance(query["total"], int) and query["total"] < 50]
+    ended_small = sum(query["ended"] for query in small)
+    if small:
+        print("Малые запросы по оценке totalResults < 50: %d/%d закончились сами." % (ended_small, len(small)))
+    else:
+        print("Малых запросов по оценке totalResults < 50 нет данных.")
     return 0
 
 

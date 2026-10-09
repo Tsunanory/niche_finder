@@ -1,6 +1,7 @@
-from contextlib import redirect_stdout
-from datetime import datetime, timezone
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
 from io import StringIO
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
@@ -10,6 +11,48 @@ import finder
 
 
 NOW = datetime(2026, 10, 9, 12, tzinfo=timezone.utc)
+
+
+def videos_by_day(days, per_day):
+    start = datetime(2026, 10, 3, 12, tzinfo=timezone.utc)
+    return [
+        {"id": "v%d" % (day * per_day + n), "published_at": start + timedelta(days=day)}
+        for day in range(days)
+        for n in range(per_day)
+    ]
+
+
+def fake_search(videos):
+    calls = []
+
+    def api(endpoint, **params):
+        calls.append((endpoint, params.copy()))
+        if endpoint != "search":
+            raise AssertionError("unexpected endpoint")
+        after = datetime.fromisoformat(params["publishedAfter"])
+        before = datetime.fromisoformat(params["publishedBefore"])
+        matches = [v for v in videos if after <= v["published_at"] < before]
+        offset = int(params.get("pageToken", "0"))
+        page = matches[offset:offset + 50]
+        return {
+            "items": [{"id": {"kind": "youtube#video", "videoId": v["id"]}} for v in page],
+            "pageInfo": {"totalResults": len(matches) if offset == 0 else 999},
+            "nextPageToken": str(offset + 50) if offset + 50 < len(matches) else None,
+        }
+
+    return api, calls
+
+
+def run_check(args, fake_api):
+    out, err = StringIO(), StringIO()
+    with TemporaryDirectory() as folder:
+        base = Path(folder)
+        (base / ".env").write_text("YT_API_KEY=test-key-do-not-print\n", encoding="utf-8")
+        with patch.object(finder, "BASE", base), patch.object(finder, "API_KEY", ""), \
+                patch.object(finder, "PAUSE", 0), patch.object(finder, "api", fake_api), \
+                redirect_stdout(out), redirect_stderr(err):
+            status = check_windows.main(args, now=NOW)
+    return status, out.getvalue(), err.getvalue()
 
 
 class CheckWindowsTest(TestCase):
@@ -36,3 +79,22 @@ class CheckWindowsTest(TestCase):
         self.assertIn("План", out.getvalue())
         self.assertEqual(calls, [])
         self.assertEqual(reads, [])
+
+    def test_complete_window_matching_daily_union_reports_zero_loss(self):
+        api, calls = fake_search(videos_by_day(4, 25))
+        status, out, _ = run_check(
+            ["--phrase", "hurdy gurdy", "--days", "4", "--end-days-ago", "2", "--yes"], api)
+
+        self.assertEqual(status, 0)
+        self.assertIn("потеряло 0 из 100 видео (0.0%)", out)
+        self.assertIn("нормально", out.casefold())
+        self.assertEqual(len(calls), 6)
+        self.assertEqual(calls[0][0], "search")
+        self.assertEqual(calls[0][1], {
+            "part": "id", "type": "video", "videoDuration": "long", "order": "relevance",
+            "maxResults": 50, "publishedAfter": "2026-10-03T00:00:00+00:00",
+            "publishedBefore": "2026-10-07T00:00:00+00:00", "q": "hurdy gurdy",
+            "videoCategoryId": "10", "regionCode": "US", "relevanceLanguage": "en",
+        })
+        self.assertIn("totalResults 100", out)
+        self.assertNotIn("999", out)
