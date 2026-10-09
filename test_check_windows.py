@@ -1,10 +1,12 @@
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 import check_windows
 import finder
@@ -132,3 +134,24 @@ class CheckWindowsTest(TestCase):
         self.assertIn("hurdy gurdy", out)
         self.assertIn("сравнение неполное", out.casefold())
         self.assertIn("лимит", out.casefold())
+
+    def test_429_stops_cleanly_and_prints_partial_report(self):
+        base_api, calls = fake_search(videos_by_day(4, 25))
+
+        def api(endpoint, **params):
+            if len(calls) == 1:
+                calls.append((endpoint, params.copy()))
+                raise HTTPError("fake", 429, "quota", {}, BytesIO(b""))
+            return base_api(endpoint, **params)
+
+        try:
+            _, out, err = run_check(
+                ["--phrase", "hurdy gurdy", "--days", "4", "--end-days-ago", "2", "--yes"], api)
+        except HTTPError:
+            self.fail("HTTP 429 escaped instead of producing a partial report")
+
+        self.assertEqual(len(calls), 2)
+        self.assertIn("квота", out.casefold())
+        self.assertIn("частичный", out.casefold())
+        self.assertIn("hurdy gurdy", out)
+        self.assertNotIn("Traceback", out + err)

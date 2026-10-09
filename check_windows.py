@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import datetime, timedelta, timezone
+from urllib.error import HTTPError
 
 import finder
 
@@ -50,7 +51,18 @@ def read_query(keyword, start, stop, state):
             params["pageToken"] = token
         state["used"] += 1
         attempted = True
-        response = finder.api("search", **params)
+        try:
+            response = finder.api("search", **params)
+        except Exception as err:
+            try:
+                refused = finder.is_refusal(err)
+            except Exception:
+                refused = False
+            if isinstance(err, HTTPError):
+                err.close()
+            state["stop"] = "quota" if refused else "error"
+            return {"ids": ids, "total": total, "ended": False, "attempted": attempted,
+                    "error": state["stop"]}
         if page_number == 0:
             total = response.get("pageInfo", {}).get("totalResults")
         for item in response.get("items", []):
@@ -72,7 +84,9 @@ def query_note(name, result):
         return "%s — не запускался" % name
     total = "неизвестно" if result["total"] is None else str(result["total"])
     ended = "закончился сам" if result["ended"] else "не закончился сам"
-    return "%s: totalResults %s, фактически %d ID, %s" % (name, total, len(result["ids"]), ended)
+    error = {"quota": "; отказ по квоте", "error": "; ошибка API"}.get(result.get("error"), "")
+    return "%s: totalResults %s, фактически %d ID, %s%s" % (
+        name, total, len(result["ids"]), ended, error)
 
 
 def report(phrase, start, end, window, daily):
@@ -130,6 +144,10 @@ def main(argv=None, now=None):
 
     if state["stop"] == "limit":
         print("Достигнут лимит поиска (%d попыток); отчёт частичный." % state["used"])
+    elif state["stop"] == "quota":
+        print("Квота поиска на сегодня израсходована; остановка, отчёт частичный.")
+    elif state["stop"] == "error":
+        print("Ошибка API; остановка, отчёт частичный.")
 
     complete = [item for item in comparisons if item[4]]
     total = sum(len(item[0]) for item in complete)
@@ -156,7 +174,7 @@ def main(argv=None, now=None):
         print("Малые запросы по оценке totalResults < 50: %d/%d закончились сами." % (ended_small, len(small)))
     else:
         print("Малых запросов по оценке totalResults < 50 нет данных.")
-    return 0
+    return 1 if state["stop"] in ("quota", "error") else 0
 
 
 if __name__ == "__main__":
