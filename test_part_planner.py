@@ -1,6 +1,11 @@
 import part_planner as M
 
+from datetime import datetime, timedelta, timezone
+import random
 import unittest
+
+UTC = timezone.utc
+START = datetime(2026, 10, 1, tzinfo=UTC)
 
 
 class NextWindowTests(unittest.TestCase):
@@ -14,6 +19,86 @@ class NextWindowTests(unittest.TestCase):
         self.assertEqual(M.next_window(20, 4, False), 1)
         self.assertEqual(M.next_window(45, 1, True), 1)
         self.assertEqual(M.next_window(0, 0, True), 1)
+
+
+class CursorAfterTests(unittest.TestCase):
+    def test_completed_window_moves_cursor_to_its_end(self):
+        result = M.cursor_after({
+            "from": START, "to": START + timedelta(days=1), "found": 30,
+            "exhausted": True, "probe": False, "cut": False,
+        })
+        self.assertEqual(result["cursor"], START + timedelta(days=1))
+
+    def test_sampled_and_cut_probes_return_to_their_start(self):
+        for cut in (False, True):
+            with self.subTest(cut=cut):
+                result = M.cursor_after({
+                    "from": START, "to": START + timedelta(days=30), "found": 100,
+                    "exhausted": False, "probe": True, "cut": cut,
+                })
+                self.assertEqual(result, {"cursor": START, "length": 1, "wide": False, "cap": 1})
+
+    def test_completed_probe_moves_cursor_to_its_end(self):
+        end = START + timedelta(days=30)
+        result = M.cursor_after({
+            "from": START, "to": end, "found": 10,
+            "exhausted": True, "probe": True, "cut": False,
+        })
+        self.assertEqual(result["cursor"], end)
+
+    def test_incomplete_multiday_window_restarts_one_day_at_a_time(self):
+        result = M.cursor_after({
+            "from": START, "to": START + timedelta(days=3), "found": 200,
+            "exhausted": False, "probe": False, "cut": False,
+        })
+        self.assertEqual(result, {"cursor": START, "length": 1, "wide": False, "cap": 1})
+
+    def test_cut_retries_the_same_positive_span(self):
+        end = START + timedelta(days=2)
+        result = M.cursor_after({
+            "from": START, "to": end, "found": 10,
+            "exhausted": False, "probe": False, "cut": True,
+        })
+        self.assertEqual(result, {"cursor": START, "length": 2, "wide": False, "cap": 2})
+
+    def test_catch_up_cap_targets_about_one_hundred_fifty_videos(self):
+        result = M.cursor_after({
+            "from": START, "to": START + timedelta(days=4), "found": 100,
+            "exhausted": True, "probe": False, "cut": False,
+        })
+        self.assertEqual(result["cap"], 6)
+        self.assertGreaterEqual(result["cap"], 2)
+        self.assertLessEqual(result["cap"], 8)
+
+    def test_empty_window_uses_a_week_and_eight_day_cap(self):
+        result = M.cursor_after({
+            "from": START, "to": START + timedelta(days=7), "found": 0,
+            "exhausted": True, "probe": False, "cut": False,
+        })
+        self.assertEqual(result["length"], 7)
+        self.assertEqual(result["cap"], 8)
+
+    def test_full_one_day_window_is_wide_but_zero_day_window_is_not(self):
+        full = M.cursor_after({
+            "from": START, "to": START + timedelta(days=1), "found": 45,
+            "exhausted": True, "probe": False, "cut": False,
+        })
+        empty = M.cursor_after({
+            "from": START, "to": START, "found": 45,
+            "exhausted": False, "probe": False, "cut": False,
+        })
+        self.assertTrue(full["wide"])
+        self.assertFalse(empty["wide"])
+
+    def test_one_day_rates_44_and_45_split_narrow_from_wide(self):
+        def wide_for(found):
+            return M.cursor_after({
+                "from": START, "to": START + timedelta(days=1), "found": found,
+                "exhausted": True, "probe": False, "cut": False,
+            })["wide"]
+
+        self.assertFalse(wide_for(44))
+        self.assertTrue(wide_for(45))
 
 
 if __name__ == "__main__":
