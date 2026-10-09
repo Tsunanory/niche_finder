@@ -83,4 +83,4 @@ def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
             continue
         out.append({"term": term, "added": "", "anomaly_channels": anomaly_channels, "channels": channels,
                     "share": anomaly_channels / channels, "example_url": ""})
-    return out
+    return sorted(out, key=lambda row: (-row["anomaly_channels"], -row["share"], row["term"]))[:SUGGEST_TOP]

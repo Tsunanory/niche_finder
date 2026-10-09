@@ -116,6 +116,49 @@ class SuggestionsTests(unittest.TestCase):
 
         self.assertEqual({r["term"] for r in got}, {"dark outlaw country"})
 
+    def test_ranks_counts_then_share_then_term_and_limits_to_twenty(self):
+        suggestions = function("suggestions")
+        self.assertIsNotNone(suggestions, "suggestions must exist")
+        if suggestions is None:
+            return
+        con = database()
+        self.addCleanup(con.close)
+        run_at = "2026-10-09T12:00:00+00:00"
+        for channel_id in ("a1", "a2", "a3"):
+            hit(con, run_at, "high", channel_id, 1)
+        hit(con, run_at, "high", "ordinary", 0)
+        for term in ("full", "alpha", "beta", *(f"term {i:02d}" for i in range(18))):
+            hit(con, run_at, term, "a1", 1)
+            hit(con, run_at, term, "a2", 1)
+        for channel_id in ("a1", "a2"):
+            hit(con, run_at, "lower", channel_id, 1)
+        hit(con, run_at, "lower", "o1", 0)
+        hit(con, run_at, "lower", "o2", 0)
+
+        got = suggestions(con, datetime.fromisoformat(run_at), [], lambda term: False)
+
+        self.assertEqual(len(got), 20)
+        self.assertEqual([r["term"] for r in got[:4]], ["high", "alpha", "beta", "full"])
+        self.assertEqual(got[-1]["term"], "term 15")
+
+    def test_sorts_same_anomaly_count_by_share_then_term(self):
+        suggestions = function("suggestions")
+        self.assertIsNotNone(suggestions, "suggestions must exist")
+        if suggestions is None:
+            return
+        con = database()
+        self.addCleanup(con.close)
+        run_at = "2026-10-09T12:00:00+00:00"
+        for term in ("z more share", "alpha", "beta", "z less share"):
+            hit(con, run_at, term, "a1", 1)
+            hit(con, run_at, term, "a2", 1)
+        for term in ("alpha", "beta", "z less share"):
+            hit(con, run_at, term, "o1", 0)
+            hit(con, run_at, term, "o2", 0)
+
+        got = suggestions(con, datetime.fromisoformat(run_at), [], lambda term: False)
+
+        self.assertEqual([r["term"] for r in got], ["z more share", "alpha", "beta", "z less share"])
 
 if __name__ == "__main__":
     unittest.main()
