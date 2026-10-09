@@ -160,5 +160,25 @@ class SuggestionsTests(unittest.TestCase):
 
         self.assertEqual([r["term"] for r in got], ["z more share", "alpha", "beta", "z less share"])
 
+    def test_added_uses_oldest_hit_on_the_retained_30_day_boundary(self):
+        suggestions = function("suggestions")
+        self.assertIsNotNone(suggestions, "suggestions must exist")
+        if suggestions is None:
+            return
+        con = database()
+        self.addCleanup(con.close)
+        for row in (
+            ("2026-09-08T12:00:00+00:00", "western gothic", "stale", 1),
+            ("2026-09-09T12:00:00+00:00", "western gothic", "first", 0),
+            ("2026-10-08T12:00:00+00:00", "western gothic", "a1", 1),
+            ("2026-10-09T12:00:00+00:00", "western gothic", "a2", 1),
+            ("2026-10-10T12:00:00+00:00", "western gothic", "future", 1),
+        ):
+            hit(con, *row)
+
+        got = suggestions(con, datetime.fromisoformat("2026-10-09T12:00:00+00:00"), [], lambda term: False)
+
+        self.assertEqual(got[0]["added"], "2026-09-09")
+
 if __name__ == "__main__":
     unittest.main()

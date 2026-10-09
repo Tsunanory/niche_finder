@@ -64,9 +64,10 @@ def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
     """Summarize terms by distinct channels in the recent run window."""
     from datetime import timedelta
 
-    from finder import stamp
+    from finder import label, stamp
 
     start = stamp(now - timedelta(days=SUGGEST_DAYS))
+    keep_start = stamp(now - timedelta(days=SUGGEST_KEEP_DAYS))
     end = stamp(now)
     phrase_keys = [phrase.casefold() for phrase in phrases]
     rows = con.execute(
@@ -83,4 +84,11 @@ def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
             continue
         out.append({"term": term, "added": "", "anomaly_channels": anomaly_channels, "channels": channels,
                     "share": anomaly_channels / channels, "example_url": ""})
-    return sorted(out, key=lambda row: (-row["anomaly_channels"], -row["share"], row["term"]))[:SUGGEST_TOP]
+    out = sorted(out, key=lambda row: (-row["anomaly_channels"], -row["share"], row["term"]))[:SUGGEST_TOP]
+    for row in out:
+        first_run = con.execute(
+            "SELECT MIN(run_at) FROM suggest_hits WHERE term = ? AND run_at >= ? AND run_at <= ?",
+            (row["term"], keep_start, end),
+        ).fetchone()[0]
+        row["added"] = label(first_run)[:10] if first_run else ""
+    return out
