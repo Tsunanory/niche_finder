@@ -56,22 +56,3 @@ relaxante
 apaisante
 sommeil
 chansons
-
-[South Korea]
-страна: KR
-язык: ko
-korea
-korean
-한국
-한국어
-한국의
-
-[Japan]
-страна: JP
-язык: ja
-japan
-japanese
-nihon
-日本
-日本語
-日本の

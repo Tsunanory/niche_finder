@@ -5027,24 +5027,23 @@ class ShippedFilesTest(unittest.TestCase):
         found = classify([video("v", "C", "PT2H", title="ASMR music")], ["asmr"])
         self.assertEqual(found["v"]["bucket"], "blacklisted")
 
-    def test_the_white_list_is_five_blocks_in_priority_order(self):
+    def test_the_white_list_is_three_blocks_in_priority_order(self):
         library = finder.read_tags(REPO / finder.WHITE_TAGS_FILE)
-        self.assertEqual([title for title, _ in library.values()], ["США", "Германия", "Франция", "South Korea", "Japan"])
+        self.assertEqual([title for title, _ in library.values()], ["США", "Германия", "Франция"])
         white = white_list(*library.values())
         self.assertEqual([(rules["countries"], rules["languages"]) for _, rules in white],
-                         [({"us"}, {"en"}), ({"de"}, {"de"}), ({"fr"}, {"fr"}), ({"kr"}, {"ko"}), ({"jp"}, {"ja"})])
+                         [({"us"}, {"en"}), ({"de"}, {"de"}), ({"fr"}, {"fr"})])
         self.assertEqual(finder.read_tags(REPO / finder.WHITE_TAGS_FILE)["сша"][1][:2], ["страна: US", "язык: en"])
         cases = [("America the Beautiful, Piano Americana", 0), ("Entspannungsmusik zum Einschlafen", 1),
                  ("Schlager und Volksmusik Deutschland", 1), ("Musique relaxante pour dormir", 2),
-                 ("Chansons Françaises", 2), ("Détente et sommeil", 2), ("한국 노래 모음", 3), ("日本 音楽 BGM", 4), ("Japanese lofi", 4), ("Relaxing Piano", 5)]
+                 ("Chansons Françaises", 2), ("Détente et sommeil", 2), ("한국 노래 모음", 3), ("日本 音楽 BGM", 3),
+                 ("Japanese lofi", 3), ("Relaxing Piano", 3)]
         for title, rank in cases:
             self.assertEqual(finder.white_rank(white, title), rank, title)
         self.assertEqual(finder.white_rank(white, "Piano", ["de-AT"]), 1)
         self.assertEqual(finder.white_rank(white, "Piano", country="FR"), 2)
-        self.assertEqual(finder.white_rank(white, "Piano", ["ko"]), 3)
-        self.assertEqual(finder.white_rank(white, "Piano", country="KR"), 3)
-        self.assertEqual(finder.white_rank(white, "Piano", ["ja"]), 4)
-        self.assertEqual(finder.white_rank(white, "Piano", country="JP"), 4)
+        self.assertEqual(finder.white_rank(white, "Piano", ["ko"]), 3)  # South Korea and Japan are no target audience
+        self.assertEqual(finder.white_rank(white, "Piano", country="JP"), 3)
 
     def test_the_ta_blacklist_names_the_five_countries_and_their_languages(self):
         ta = self.shipped_ta()
