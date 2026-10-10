@@ -625,6 +625,35 @@ test('new rows go right below the data, not below a formula people filled down t
   assert.equal(anomaly.rows[2][12], '=IF(C3="","",D3/F3)');  // people's formula stays and now counts the new channel
 });
 
+test('a row holding only people\'s note is not taken for a new channel', () => {
+  const anomaly = oldAnomalies();
+  anomaly.rows.push([...Array(12).fill(''), 'НЕ БРАТЬ: накрутка']);  // row 5: a note under the table
+  const ss = makeSpreadsheet([anomaly]);
+  post(ss, {sheets: [anomalyPush([newRow('fresh', 18.1, 2500, '2026-10-10')])]});
+  assert.equal(shown(anomaly.rows[4][12]), 'НЕ БРАТЬ: накрутка');
+  assert.equal(anomaly.rows[4][2] ?? '', '');
+  assert.equal(anomaly.rows[5][2], link('fresh'));
+});
+
+test('keys that differ in case, sign or decimal comma stay two rows', () => {
+  const head = ['Дата поиска', 'Фраза', 'Дата добавления', 'Найдено видео'];
+  const phrases = makeSheet('Фразы', 20, [head, ['2026-10-09 22.46', 'Lofi', '2026-10-01', 40], ['2026-10-09 22.46', new String('+7'), '2026-10-01', 9]]);
+  const ss = makeSpreadsheet([phrases]);
+  post(ss, {sheets: [{key: 'phrases', name: 'Фразы', mode: 'merge', widths: [], keys: ['Дата поиска', 'Фраза'], rows: [head,
+    ['2026-10-09 22.46', 'lofi', '2026-10-05', 41], ['2026-10-09 22.46', 7, '2026-10-05', 3], ['2026-10-09 22.46', "'+7", '2026-10-01', 10],
+    ['2026-10-09 22.46', '1,5', '2026-10-05', 1], ['2026-10-09 22.46', '1.5', '2026-10-05', 2]]}]});
+  assert.deepEqual(phrases.rows.map(row => row.map(shown)), [head, ['2026-10-09 22.46', 'Lofi', '2026-10-01', 40],
+    ['2026-10-09 22.46', '+7', '2026-10-01', 10], ['2026-10-09 22.46', 'lofi', '2026-10-05', 41],
+    ['2026-10-09 22.46', 7, '2026-10-05', 3], ['2026-10-09 22.46', '1,5', '2026-10-05', 1], ['2026-10-09 22.46', '1.5', '2026-10-05', 2]]);
+});
+
+test('the probe names the newest run «Фразы» holds', () => {
+  const head = ['Дата поиска', 'Фраза', 'Найдено видео'];
+  const phrases = makeSheet('Фразы', 20, [head, ['2026-10-09 22.46', 'lofi', 40], ['2026-10-10 17.29', 'jazz', 3], ['', 'note', '']]);
+  assert.equal(post(makeSpreadsheet([phrases]), {probe: true}), 'merge 1 2026-10-10 17.29');
+  assert.equal(post(makeSpreadsheet([makeSheet('Фразы', 20, [head])]), {probe: true}), 'merge 1');
+});
+
 test('a renamed tab is still found by its key and merged', () => {
   const anomaly = oldAnomalies();
   const ss = makeSpreadsheet([anomaly]);

@@ -221,7 +221,7 @@ ROW_KEYS = {"anomalies": ["Ссылка на канал"], "phrases": ["Дата
 SHEET_CLEARS = ["*", "Белый список ЦА", "Heat", "Разгон", "Охват", "Просмотры за сутки", "Стабильность",  # anomaly columns whose
                 "Score по просмотрам", "Лайков на 1000 просмотров"]  # empty cell means "none now": the Sheet clears them; other empties keep its value
 PUSH_PHRASE_DAYS = 7  # «Фразы» goes to the Sheet from the last run it took, and at least for this many days before the newest
-SHEET_STATE = "sheet_pushed.txt"  # the newest «Фразы» run ("Дата поиска") the Sheet took; without it the next push sends them all
+SHEET_STATE = "sheet_pushed.txt"  # the newest run (its label) the Sheet took; the next push sends what came after it
 SUGGEST_PRIOR = 10         # a tag starts with this many pseudo-channels at the usual anomaly share, so 2 of 2 does not outrank 4 of 7
 SUGGEST_BY_LIFT = True     # rank by "Чаще обычного ×"; False: by the number of anomaly channels, then their share (as before)
 SUGGEST_SQUASH = True  # a tag that spells a phrase without spaces or in another Unicode form is not offered; False = the plain substring test
@@ -505,22 +505,23 @@ def sheets_call(body: dict, failed: str) -> str | None:
         return None
 
 
-def sheets_merge() -> bool:
-    """True when the Sheet's script merges a push into the tabs (sheets_webhook.gs of 2026-10-11 or later answers the
-    probe "merge 1"): it never clears a tab, matches columns by title and rows by key, and removes nothing. An older
-    script clears every tab it writes and fills it from this computer's database alone, so a fresh or another
-    computer's database wipes the Sheet's history (it did on 2026-10-10): with it, nothing is pushed."""
+def sheets_merge() -> str | None:
+    """What the Sheet's script says to the probe, when it merges a push into the tabs (sheets_webhook.gs of 2026-10-11
+    or later answers "merge 1 <the newest 'Дата поиска' in «Фразы»>"): that run label, '' when «Фразы» holds none.
+    Such a script never clears a tab, matches columns by title and rows by key, and removes nothing. An older script
+    clears every tab it writes and fills it from this computer's database alone, so a fresh or another computer's
+    database wipes the Sheet's history (it did on 2026-10-10): with it, None, and nothing is pushed."""
     answer = sheets_call({"probe": True}, "Google-таблица не ответила (%s): выгрузку пропускаю, данные сохранены")
     if answer is None:
-        return False
+        return None
     if answer.startswith("merge"):
-        return True
+        return " ".join(answer.split()[2:])
     if answer.startswith("forbidden"):
         log.warning("Google-таблица не обновилась (ответ: forbidden): проверьте токен и адрес в .env")
     else:
         log.error("Google-таблица не обновлена: её скрипт старый и при выгрузке стирает вкладки (ответ: %s). "
                   "Вставьте новый sheets_webhook.gs и разверните новую версию, данные сохранены", answer[:40] or "пусто")
-    return False
+    return None
 
 
 def pushed_phrases(sheet: tuple[str, list[float], list[list]], taken: str | None = None) -> tuple[str, list[float], list[list]]:
@@ -545,17 +546,24 @@ def pushed_phrases(sheet: tuple[str, list[float], list[list]], taken: str | None
 def push_sheets(sheets: list[tuple[str, list[float], list[list]]], folder: Path | None = None) -> None:
     """Mirror the workbook into the shared Google Sheet through its Apps Script web app; never fatal.
 
-    `sheets` is the workbook's: "Фразы", then the four anomaly tabs of the newest run, then the older runs, which stay
-    in the workbook only. The tabs go: the four anomaly tabs (a visitor opens the first and wants the channels),
-    "Списки" (people edit it, so the script only sets its place), "Фразы". Every tab carries a stable key besides its
-    name, and the script finds a tab by it, so people may rename a tab, and the titles of the columns that name a row
-    ("keys"). The script merges each tab into what the Sheet holds (rows by those keys, columns by title, nothing
-    removed), so a push that failed, or that ran twice, is repaired by the next one, and another computer's database
-    only adds to the Sheet. An empty cell keeps the Sheet's value, except in the anomaly columns SHEET_CLEARS (a star, a
-    white-list tag or a trend that is gone). «Фразы» goes as pushed_phrases has it, from the run SHEET_STATE in `folder`
-    names, which a push the script took moves on. Only a script that says it merges gets the push (sheets_merge).
+    `sheets` is the workbook's: "Фразы", then the four anomaly tabs of the newest run, then one sheet per run, newest
+    first, which stays in the workbook only. The tabs go: the four anomaly tabs (a visitor opens the first and wants
+    the channels), "Списки" (people edit it, so the script only sets its place), "Фразы", "Подсказки". Every tab
+    carries a stable key besides its name, and the script finds a tab by it, so people may rename a tab, and the
+    titles of the columns that name a row ("keys"). The script merges each tab into what the Sheet holds (rows by
+    those keys, columns by title, nothing removed), so another computer's database only adds to the Sheet. An empty
+    cell keeps the Sheet's value, except in the anomaly columns SHEET_CLEARS (a star, a white-list tag or a trend that
+    is gone). Only a script that says it merges gets the push (sheets_merge).
+
+    What the Sheet lacks goes along: the runs after the one it took last (the earlier of SHEET_STATE in `folder`, which
+    a push the script took moves on, and the newest run «Фразы» holds, which the script tells) send their «Фразы» rows
+    (pushed_phrases), and their channels go to the anomaly tabs before the newest run's, so a push that failed, a
+    run that died before its push, or a «Фразы» tab restored or deleted, is made good by the next push.
     """
-    if not (SHEETS_URL and SHEETS_TOKEN) or not sheets_merge():
+    if not (SHEETS_URL and SHEETS_TOKEN):
+        return
+    held = sheets_merge()
+    if held is None:
         return
 
     def tab(key, sheet, mode, keys, clear=()):
@@ -564,15 +572,25 @@ def push_sheets(sheets: list[tuple[str, list[float], list[list]]], folder: Path 
                 "rows": [[sheets_cell(v) for v in row] for row in rows]}
 
     state = folder / SHEET_STATE if folder else None
-    taken = None
+    local = None
     if state:
         try:
-            taken = state.read_text(encoding="utf-8").strip() or None
+            local = state.read_text(encoding="utf-8").strip() or None
         except OSError:
             pass
+    taken = (min(local, held) if local else held) if held else None
     phrases, suggestion, *rest = sheets
+    newest_tabs, run_sheets = rest[:len(ANOMALY_TABS)], rest[len(ANOMALY_TABS):]
+    missed = [] if taken is None else [r for r in reversed(run_sheets[1:]) if r[0] > taken]  # oldest first
+
+    def with_missed(n, sheet):  # the missed runs' channels of tab n, then the newest run's, which win on a repeat
+        name, widths, (head, *rows) = sheet
+        extra = [row[:-1] for _, _, (_, *lines) in missed for row in lines if str(n + 1) in str(row[-1]).split(", ")]
+        return name, widths, [head, *extra, *rows]
+
     phrases = pushed_phrases(phrases, taken)
-    tabs = [*(tab(key, sheet, "merge", ROW_KEYS["anomalies"], SHEET_CLEARS) for (key, *_), sheet in zip(ANOMALY_TABS, rest)),
+    tabs = [*(tab(key, with_missed(n, sheet), "merge", ROW_KEYS["anomalies"], SHEET_CLEARS)
+              for n, ((key, *_), sheet) in enumerate(zip(ANOMALY_TABS, newest_tabs))),
             {"key": "lists", "name": LISTS_TAB, "mode": "keep"},
             tab("phrases", phrases, "merge", ROW_KEYS["phrases"]),
             tab("suggest", suggestion, "merge", ROW_KEYS["suggest"])]
@@ -581,12 +599,13 @@ def push_sheets(sheets: list[tuple[str, list[float], list[list]]], folder: Path 
     if answer is None:
         return
     if answer.startswith("ok"):
-        newest = max((row[0] for row in phrases[2][1:] if row[0]), default="")
+        newest = run_sheets[0][0] if run_sheets else max((row[0] for row in phrases[2][1:] if row[0]), default="")
         if state and newest:
             try:
                 state.write_text(newest, encoding="utf-8")
             except OSError as err:
-                log.warning("Не удалось записать %s (%s): следующая выгрузка пошлёт «Фразы» целиком", SHEET_STATE, error_reason(err))
+                log.warning("Не удалось записать %s (%s): следующая выгрузка пошлёт больше, чем нужно", SHEET_STATE,
+                            error_reason(err))
         return
     if answer.startswith("error"):  # the script took the push and failed in the middle: the tabs merged before stay
         log.warning("Google-таблица обновилась не вся: скрипт таблицы ответил «%s». Данные сохранены, следующий запуск "

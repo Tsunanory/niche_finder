@@ -67,12 +67,13 @@ const LISTS_HINT = [  // column K
 //   cell does erase (a flag the finder knows to be off). Mode "keep" never touches the content, only the place; every
 //   other mode ("replace" and "once" of older finders included) merges the rows into the tab (mergeTab). Answers
 //   "ok <tabs written>", or "error <reason>" when the script fails (the tabs merged before it stay merged).
-// {probe: true}: answers "merge 1", so a finder can tell this script from one that clears a tab on every push.
+// {probe: true}: answers "merge 1 <the newest 'Дата поиска' in «Фразы», if any>", so a finder can tell this script
+//   from one that clears a tab on every push, and knows from which run on the Sheet lacks its data.
 // A wrong token answers "forbidden".
 function doPost(e) {
   const d = JSON.parse(e.postData.contents);
   if (d.token !== TOKEN) return ContentService.createTextOutput('forbidden');
-  if (d.probe) return ContentService.createTextOutput('merge 1');
+  if (d.probe) return ContentService.createTextOutput(('merge 1 ' + newestRun()).trim());
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(LOCK_MS);
@@ -114,8 +115,8 @@ function doPost(e) {
 //   its right end (bold, with the pushed width); the sheet's other columns and their widths and formats stay;
 // - a pushed row whose key cells (keysOf) match a row of the sheet updates only the cells that differ: an empty pushed
 //   cell erases nothing unless its title is in `clear`; any other pushed row is added below the last row that holds
-//   data in the pushed columns (a formula people filled down their own column does not count), its cells written
-//   into the pushed columns only;
+//   data (a formula people filled down their own column does not count), its cells written into the pushed columns
+//   only;
 // - FIRST_SEEN is the earliest day known for the row's entity (its last key column: the channel, the phrase, the
 //   tag), here, in the push and in `seen`, so a later day from a fresh database never wins;
 // - in a STAMPED tab every row the push brings gets the day of the push in the column UPDATED;
@@ -188,11 +189,11 @@ function mergeTab(sh, s, key, seen) {
   const formats = body ? body.getNumberFormats() : [];
   const shown = body ? body.getDisplayValues() : [];
   const keyAt = keyFrom.map(j => target[j]);
-  const pushedAt = target.filter(c => c && c <= lastCol);
+  const pushedAt = new Set(target.filter(c => c && c <= lastCol));
   const rowOf = new Map();  // row key -> sheet row of its first occurrence
-  let lastUsed = 1;          // the last sheet row with data in a pushed column
+  let lastUsed = 1;          // the last sheet row with data: in a pushed column, or typed into any other
   shown.forEach((cells, i) => {
-    if (pushedAt.some(c => cells[c - 1] !== '')) lastUsed = i + 2;
+    if (cells.some((v, c) => v !== '' && (pushedAt.has(c + 1) || !formulas[i][c]))) lastUsed = i + 2;
     const k = rowKey(keyAt.map(c => (c <= lastCol ? cells[c - 1] : '')));
     if (k && !rowOf.has(k)) rowOf.set(k, i + 2);
     const firstAt = firstFrom >= 0 ? target[firstFrom] : 0;
@@ -280,6 +281,23 @@ function mergeTab(sh, s, key, seen) {
   return added.length > 0 || fresh.length > 0 || rows.length > 0;
 }
 
+// The newest run label ("yyyy-MM-dd HH.mm") in the column 'Дата поиска' of «Фразы»; '' when there is none or the
+// sheet cannot be read (the push that follows then reports the failure).
+function newestRun() {
+  try {
+    const sh = findTab(SpreadsheetApp.openById(SPREADSHEET_ID), 'phrases', 'Фразы');
+    if (!sh || sh.getLastRow() < 2) return '';
+    const titles = sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getDisplayValues()[0].map(t => String(t).trim());
+    const at = titles.indexOf('Дата поиска');
+    if (at < 0) return '';
+    return sh.getRange(2, at + 1, sh.getLastRow() - 1, 1).getDisplayValues()
+      .map(([text]) => String(text).trim()).filter(text => /^\d{4}-\d{2}-\d{2} \d{2}\.\d{2}$/.test(text))
+      .reduce((a, b) => (b > a ? b : a), '');
+  } catch (err) {
+    return '';
+  }
+}
+
 // The earliest FIRST_SEEN day the anomaly tabs give each channel, so a channel that moves to another tab keeps it.
 function earliestDays(ss) {
   const tz = ss.getSpreadsheetTimeZone();
@@ -337,11 +355,12 @@ function rowKey(cells) {
 
 // A key cell as one text, the same whether pushed or read back from the sheet: a link formula =HYPERLINK("url")
 // reads as its url (the way the sheet shows it), a leading apostrophe (text kept from running as a formula) is
-// dropped, case does not matter (the sheet shows a pushed "true" as TRUE), and a number reads as its value (the sheet
-// keeps a pushed "007" as 7).
+// dropped, true and false in any case are one (the sheet shows a pushed "true" as TRUE), and plain digits read as
+// their number (the sheet keeps a pushed "007" as 7). Any other text keeps its case: "Lofi" and "lofi" are two rows.
 function entityKey(value) {
-  const text = keyText(value).toLowerCase();
-  return /^[+-]?\d+(?:[.,]\d+)?$/.test(text) ? String(Number(text.replace(',', '.'))) : text;
+  const text = keyText(value);
+  if (/^(true|false)$/i.test(text)) return text.toLowerCase();
+  return /^\d+(?:\.\d+)?$/.test(text) ? String(Number(text)) : text;
 }
 
 function keyText(value) {

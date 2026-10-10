@@ -5282,20 +5282,47 @@ class SheetsPushTest(RunCase):
         for t in tabs[:4]:  # every title to clear is a pushed column
             self.assertTrue(set(t["clear"]) <= set(t["rows"][0]))
 
-    def test_the_sheet_remembers_the_last_phrases_run_it_took_and_gets_the_runs_since(self):
+    def test_the_sheet_remembers_the_newest_run_it_took(self):
         self.run_finder(["a"], NOW)
         state = self.folder / finder.SHEET_STATE
-        first = state.read_text(encoding="utf-8")
-        self.assertEqual(first, finder.label(finder.stamp(NOW)))
+        self.assertEqual(state.read_text(encoding="utf-8"), finder.label(finder.stamp(NOW)))
         self.answer = b"error boom"  # a push the script did not take leaves the record where it was
         with self.assertLogs("finder", level="WARNING"):
             self.run_finder(["a"], NOW + timedelta(days=1))
-        self.assertEqual(state.read_text(encoding="utf-8"), first)
+        self.assertEqual(state.read_text(encoding="utf-8"), finder.label(finder.stamp(NOW)))
         self.answer = b"ok 2"
         self.run_finder(["a"], NOW + timedelta(days=2))
-        phrases = json.loads(self.sent[-1][0].data)["sheets"][5]
-        self.assertEqual({r[0] for r in phrases["rows"][1:]}, {first})  # the run the Sheet took last is sent again
-        self.assertEqual(state.read_text(encoding="utf-8"), first)
+        self.assertEqual(state.read_text(encoding="utf-8"), finder.label(finder.stamp(NOW + timedelta(days=2))))
+
+    def test_the_runs_after_the_one_the_sheet_holds_reach_its_tabs(self):
+        head = with_heat(ANOMALY_HEADER)
+        link_at = head.index("Ссылка на канал")
+
+        def channel(handle):
+            row = [None] * len(head)
+            row[link_at] = "https://www.youtube.com/@" + handle
+            return row
+
+        def run_sheet(label, *rows):  # (handle, "1, 2")
+            return label, [], [[*head, "Вкладки"], *([*channel(h), tabs] for h, tabs in rows)]
+
+        phrase_rows = [[label, "a", *[None] * 7, 5, *[None] * 21] for label in ("2026-10-10 17.29", "2026-10-11 17.29", "2026-10-12 17.29")]
+        sheets = [("Фразы", [], [PHRASE_HEADER, *phrase_rows]), ("Подсказки", [], [SUGGEST_HEADER]),
+                  *[(name, [], [head, *([channel("new")] if n < 2 else [])]) for n, name in enumerate(TAB_NAMES)],
+                  run_sheet("2026-10-12 17.29", ("new", "1, 2")), run_sheet("2026-10-11 17.29", ("missed", "1, 2"), ("old", "3, 4")),
+                  run_sheet("2026-10-10 17.29", ("taken", "1, 2"))]
+        self.probe_answer = b"merge 1 2026-10-10 17.29"  # the Sheet holds the runs up to the first one
+        finder.push_sheets(sheets, self.folder)
+        tabs = json.loads(self.sent[-1][0].data)["sheets"]
+        self.assertEqual([[r[link_at] for r in t["rows"][1:]] for t in tabs[:4]],
+                         [['=HYPERLINK("https://www.youtube.com/@missed")', '=HYPERLINK("https://www.youtube.com/@new")']] * 2
+                         + [['=HYPERLINK("https://www.youtube.com/@old")']] * 2)
+        self.assertEqual(sorted({r[0] for r in tabs[5]["rows"][1:]}), ["2026-10-10 17.29", "2026-10-11 17.29", "2026-10-12 17.29"])
+        self.assertEqual((self.folder / finder.SHEET_STATE).read_text(encoding="utf-8"), "2026-10-12 17.29")
+        self.probe_answer = b"merge 1 2026-10-12 17.29"  # caught up: only the newest run's channels, «Фразы» of the last week
+        finder.push_sheets(sheets, self.folder)
+        tabs = json.loads(self.sent[-1][0].data)["sheets"]
+        self.assertEqual([len(t["rows"]) - 1 for t in tabs[:4]], [1, 1, 0, 0])
 
     def test_a_probe_without_an_answer_skips_the_push(self):
         self.probe_answer = TimeoutError("timed out")
