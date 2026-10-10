@@ -14,7 +14,8 @@
 // title in row 1, so they never move; a column the tab lacks is added at its right end, and columns the push lacks
 // (older ones, or ones people added) are left alone. Rows are matched by their key columns (ROW_KEYS): a known row
 // gets the pushed values, a new one is added at the bottom, and no row is ever removed; the column "Обновлено" of
-// the anomaly tabs and «Подсказки» says when a push last brought the row. A computer with a fresh or older database,
+// the anomaly tabs and «Подсказки» says on which day a push last brought the row, and "Дата добавления" keeps the
+// earliest day any push gave the channel, phrase or tag. A computer with a fresh or older database,
 // or an older or newer finder, therefore only adds to the tab. Before, every push cleared the tab and
 // wrote it again from the pushing computer's database, which on 2026-10-10 wiped the history.
 const TOKEN = 'PASTE_THE_VALUE_OF_SHEETS_WEBHOOK_TOKEN';
@@ -28,8 +29,10 @@ const ROW_KEYS = {
   phrases: ['Дата поиска', 'Фраза'], suggest: ['Подсказка'],
 };
 const KEY_SETS = [[LINK], ['Дата поиска', 'Фраза'], ['Подсказка']];
-const FIRST_SEEN = ['Дата добавления'];  // a filled day here only moves earlier: the day the row first came
-// The script stamps every row a push brings into these tabs with the push's time, so a row no push has brought for a
+const ANOMALY_KEYS = ['anomalies_1', 'anomalies_2', 'anomalies_3', 'anomalies_4'];
+const FIRST_SEEN = ['Дата добавления'];  // the earliest day known for the channel, phrase or tag: the day it first came
+const STAND_IN = 'Найдено видео';  // a «Фразы» row with this cell empty stands in for a phrase the run did not search
+// The script stamps every row a push brings into these tabs with the push's day, so a row no push has brought for a
 // while (a channel that left the tab, a suggestion taken into the phrases) shows as old instead of current.
 const UPDATED = 'Обновлено';
 const STAMPED = ['anomalies_1', 'anomalies_2', 'anomalies_3', 'anomalies_4', 'suggest'];
@@ -79,11 +82,12 @@ function doPost(e) {
       return ContentService.createTextOutput(answer === 'layout' ? answer : JSON.stringify(answer));
     }
     const sheets = d.sheets || [];
+    const seen = sheets.some(s => ANOMALY_KEYS.includes(s.key)) ? earliestDays(ss) : null;
     let written = 0;
     sheets.forEach(s => {
       if (s.mode === 'keep' || !Array.isArray(s.rows) || !s.rows.length) return;
       const key = s.key || s.name;
-      if (mergeTab(tabFor(ss, key, s.name), s, key)) written++;
+      if (mergeTab(tabFor(ss, key, s.name), s, key, ANOMALY_KEYS.includes(key) ? seen : null)) written++;
     });
     let place = 0;
     sheets.forEach(s => {  // the order of the body is the order of the tabs; a missing "keep" tab is skipped
@@ -104,38 +108,55 @@ function doPost(e) {
 }
 
 // Merges a pushed tab `s` ({rows: [head, ...], widths, keys?, clear?}) into the sheet `sh`; true when anything was
-// written. An empty sheet gets the rows as they are. Otherwise nothing is cleared, moved or removed:
+// written. `seen` holds the earliest FIRST_SEEN day the other anomaly tabs give each channel (earliestDays). An empty
+// sheet gets the rows as they are. Otherwise nothing is cleared, moved or removed:
 // - a pushed column goes to the column of the same title in row 1; a title the sheet lacks becomes a new column at
 //   its right end (bold, with the pushed width); the sheet's other columns and their widths and formats stay;
-// - a pushed row whose key cells (keysOf) match a row of the sheet updates that row: an empty pushed cell erases
-//   nothing unless its title is in `clear`, a filled FIRST_SEEN day only moves earlier; any other pushed row is
-//   added at the bottom;
-// - in a STAMPED tab every row the push brings gets the push's time in the column UPDATED;
+// - a pushed row whose key cells (keysOf) match a row of the sheet updates only the cells that differ: an empty pushed
+//   cell erases nothing unless its title is in `clear`; any other pushed row is added below the last row that holds
+//   data in the pushed columns (a formula people filled down their own column does not count), its cells written
+//   into the pushed columns only;
+// - FIRST_SEEN is the earliest day known for the row's entity (its last key column: the channel, the phrase, the
+//   tag), here, in the push and in `seen`, so a later day from a fresh database never wins;
+// - in a STAMPED tab every row the push brings gets the day of the push in the column UPDATED;
+// - a «Фразы» row whose STAND_IN cell is empty (a phrase the run did not search) is not taken;
 // - a push whose titles hold no key, or hold a title twice, changes nothing.
 // The changed rows are written in blocks (a run of neighbouring rows by a run of neighbouring pushed columns), so the
-// work stays small for tabs of thousands of rows; a cell of such a block that the push leaves alone is written back
-// as it was (its formula, or its value; text with a leading apostrophe, so the sheet keeps it text).
-function mergeTab(sh, s, key) {
-  const ss = sh.getParent();
-  const tz = ss.getSpreadsheetTimeZone();
+// work stays small for tabs of thousands of rows; a cell of such a block that does not change is written back as it
+// was: its formula, or its value, text behind an apostrophe so the sheet keeps it text (bare in a Plain text cell).
+function mergeTab(sh, s, key, seen) {
+  const tz = sh.getParent().getSpreadsheetTimeZone();
   let head = s.rows[0].map(title => String(title == null ? '' : title).trim());
   let lines = s.rows.slice(1);
   let widths = (s.widths || []).slice();
   const named = head.filter(Boolean);
   if (new Set(named).size !== named.length) return false;
   if (STAMPED.includes(key) && !head.includes(UPDATED)) {
-    const stamp = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm');
+    const stamp = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
     head = [...head, UPDATED];
     lines = lines.map(line => [...line, stamp]);
-    widths = [...widths, 16];
+    widths = [...widths, 12];
   }
   const keyTitles = keysOf(s, key, head);
   if (!keyTitles) return false;
+  const standIn = head.indexOf(STAND_IN);
+  if (keyTitles.includes('Фраза') && standIn >= 0) lines = lines.filter(line => line[standIn] !== '' && line[standIn] != null);
   const clear = Array.isArray(s.clear) ? s.clear : [];
+  const keyFrom = keyTitles.map(title => head.indexOf(title));
+  const entityFrom = keyFrom[keyFrom.length - 1];
+  const firstFrom = head.findIndex(title => FIRST_SEEN.includes(title));
+  const earliest = new Map(seen || []);  // entity -> earliest day
+  const note = (entity, day) => {
+    if (entity && day && (!earliest.has(entity) || day < earliest.get(entity))) earliest.set(entity, day);
+  };
+  if (firstFrom >= 0) lines.forEach(line => note(entityKey(line[entityFrom]), dayOf(line[firstFrom], tz)));
 
   const lastRow = sh.getLastRow();
   if (lastRow === 0) {
-    const rows = [head, ...lines.map(line => head.map((_, j) => (line[j] == null ? '' : line[j])))];
+    const rows = [head, ...lines.map(line => head.map((_, j) => {
+      const value = line[j] == null ? '' : line[j];
+      return j === firstFrom ? earliestOf(value, earliest.get(entityKey(line[entityFrom])), tz) : value;
+    }))];
     grow(sh, rows.length, head.length);
     sh.getRange(1, 1, rows.length, head.length).setValues(rows);
     widths.forEach((w, c) => { if (w) sh.setColumnWidth(c + 1, w * 7); });  // widths are in Excel characters
@@ -164,13 +185,18 @@ function mergeTab(sh, s, key) {
   const body = lastRow > 1 ? sh.getRange(2, 1, lastRow - 1, lastCol) : null;
   const old = body ? body.getValues() : [];
   const formulas = body ? body.getFormulas() : [];
+  const formats = body ? body.getNumberFormats() : [];
   const shown = body ? body.getDisplayValues() : [];
-  const keyFrom = keyTitles.map(title => head.indexOf(title));
   const keyAt = keyFrom.map(j => target[j]);
+  const pushedAt = target.filter(c => c && c <= lastCol);
   const rowOf = new Map();  // row key -> sheet row of its first occurrence
+  let lastUsed = 1;          // the last sheet row with data in a pushed column
   shown.forEach((cells, i) => {
+    if (pushedAt.some(c => cells[c - 1] !== '')) lastUsed = i + 2;
     const k = rowKey(keyAt.map(c => (c <= lastCol ? cells[c - 1] : '')));
     if (k && !rowOf.has(k)) rowOf.set(k, i + 2);
+    const firstAt = firstFrom >= 0 ? target[firstFrom] : 0;
+    if (firstAt && firstAt <= lastCol) note(entityKey(cells[target[entityFrom] - 1]), dayOf(old[i][firstAt - 1], tz));
   });
   const was = (row, c) => (row <= lastRow && c <= lastCol ? old[row - 2][c - 1] : '');
   const asWas = (row, c) => {  // the cell as it is, in a form that writes it back unchanged
@@ -178,7 +204,8 @@ function mergeTab(sh, s, key) {
     const formula = formulas[row - 2][c - 1];
     if (formula) return formula;
     const value = old[row - 2][c - 1];
-    return typeof value === 'string' && value !== '' ? "'" + value : value;
+    if (typeof value !== 'string' || value === '' || formats[row - 2][c - 1] === '@') return value;
+    return "'" + value;
   };
 
   const changed = new Map();  // sheet row -> its `next` (sheet column -> value to write, undefined = leave)
@@ -186,6 +213,7 @@ function mergeTab(sh, s, key) {
   const freshOf = new Map();  // row key -> index in fresh, so a push that repeats a row adds it once
   lines.forEach(line => {
     const k = rowKey(keyFrom.map(j => line[j]));
+    const first = earliest.get(entityKey(line[entityFrom]));
     const at = k ? rowOf.get(k) : undefined;
     if (at) {
       const next = changed.get(at) || new Array(width + 1).fill(undefined);
@@ -193,49 +221,87 @@ function mergeTab(sh, s, key) {
       head.forEach((title, j) => {
         const c = target[j];
         if (!c) return;
-        const value = line[j] == null ? '' : line[j];
+        let value = line[j] == null ? '' : line[j];
         const before = was(at, c);
         const filled = before !== '' && before != null;
-        if (value === '' && !(filled && clear.includes(title))) return;
-        if (filled && FIRST_SEEN.includes(title) && !earlier(value, before, tz)) return;
+        if (j === firstFrom) {
+          value = earliestOf(value, first, tz);
+          if (filled && !earlier(value, before, tz)) return;
+        }
+        if (value === '') {
+          if (!filled || !clear.includes(title)) return;
+        } else if (filled && sameCell(before, value, tz)) {
+          return;
+        }
         next[c] = value;
-        if (!filled || value === '' || !sameCell(before, value, tz)) differs = true;
+        differs = true;
       });
-      if (differs || changed.has(at)) changed.set(at, next);
+      if (differs) changed.set(at, next);
       return;
     }
-    const cells = new Array(width).fill('');
-    head.forEach((_, j) => { if (target[j]) cells[target[j] - 1] = line[j] == null ? '' : line[j]; });
-    if (k && freshOf.has(k)) {  // a row the push repeats: its later cells win, the earlier first-seen day stays
+    const cells = new Array(width + 1).fill(undefined);
+    head.forEach((_, j) => {
+      if (!target[j]) return;
+      const value = line[j] == null ? '' : line[j];
+      cells[target[j]] = j === firstFrom ? earliestOf(value, first, tz) : value;
+    });
+    if (k && freshOf.has(k)) {  // a row the push repeats: its later non-empty cells win
       const row = fresh[freshOf.get(k)];
-      cells.forEach((value, c) => {
-        if (value === '' || (FIRST_SEEN.includes(titles[c]) && row[c] !== '' && !earlier(value, row[c], tz))) return;
-        row[c] = value;
-      });
+      cells.forEach((value, c) => { if (value !== undefined && value !== '' && titles[c - 1] !== FIRST_SEEN[0]) row[c] = value; });
       return;
     }
     if (k) freshOf.set(k, fresh.length);
     fresh.push(cells);
   });
 
-  const appendAt = lastRow + 1;
-  if (fresh.length) {  // new rows first: whatever happens to the updates after, the run's new rows are in
-    grow(sh, appendAt + fresh.length - 1, width);
-    sh.getRange(appendAt, 1, fresh.length, width).setValues(fresh);
-  }
   const columns = [...new Set(target.filter(Boolean))].sort((a, b) => a - b);
+  if (fresh.length) {  // new rows first: whatever happens to the updates after, the run's new rows are in
+    grow(sh, lastUsed + fresh.length, width);
+    runs(columns).forEach(([c1, c2]) => {
+      const block = fresh.map(cells => cells.slice(c1, c2 + 1).map(v => (v === undefined ? '' : v)));
+      sh.getRange(lastUsed + 1, c1, block.length, c2 - c1 + 1).setValues(block);
+    });
+  }
   const rows = [...changed.keys()].sort((a, b) => a - b);
   runs(columns).forEach(([c1, c2]) => runs(rows).forEach(([r1, r2]) => {
     const block = [];
+    let any = false;
     for (let r = r1; r <= r2; r++) {
       const next = changed.get(r);
       const line = [];
-      for (let c = c1; c <= c2; c++) line.push(next[c] !== undefined ? next[c] : asWas(r, c));
+      for (let c = c1; c <= c2; c++) {
+        if (next[c] !== undefined) any = true;
+        line.push(next[c] !== undefined ? next[c] : asWas(r, c));
+      }
       block.push(line);
     }
-    sh.getRange(r1, c1, block.length, c2 - c1 + 1).setValues(block);
+    if (any) sh.getRange(r1, c1, block.length, c2 - c1 + 1).setValues(block);
   }));
   return added.length > 0 || fresh.length > 0 || rows.length > 0;
+}
+
+// The earliest FIRST_SEEN day the anomaly tabs give each channel, so a channel that moves to another tab keeps it.
+function earliestDays(ss) {
+  const tz = ss.getSpreadsheetTimeZone();
+  const days = new Map();
+  ANOMALY_KEYS.forEach((key, i) => {
+    const sh = findTab(ss, key, 'Аномалии ' + (i + 1));
+    if (!sh || sh.getLastRow() < 2) return;
+    const lastCol = Math.max(sh.getLastColumn(), 1);
+    const titles = sh.getRange(1, 1, 1, lastCol).getDisplayValues()[0].map(t => String(t).trim());
+    const link = titles.indexOf(LINK);
+    const first = titles.findIndex(title => FIRST_SEEN.includes(title));
+    if (link < 0 || first < 0) return;
+    const rows = sh.getLastRow() - 1;
+    const links = sh.getRange(2, link + 1, rows, 1).getDisplayValues();
+    const dates = sh.getRange(2, first + 1, rows, 1).getValues();
+    links.forEach(([text], r) => {
+      const entity = entityKey(text);
+      const day = dayOf(dates[r][0], tz);
+      if (entity && day && (!days.has(entity) || day < days.get(entity))) days.set(entity, day);
+    });
+  });
+  return days;
 }
 
 // The titles of the columns that name a row of the push: its own `keys`, else ROW_KEYS of its tab key, else the
@@ -263,12 +329,19 @@ function runs(list) {
   return out;
 }
 
-// One text for a row's key cells ('' when all are empty): a pushed link formula =HYPERLINK("url") reads as its url,
-// the way the sheet shows it, a leading apostrophe (text that would run as a formula) is dropped, and case does not
-// matter (the sheet shows a pushed "true" as TRUE).
+// One text for a row's key cells ('' when all are empty), see entityKey.
 function rowKey(cells) {
-  const parts = cells.map(cell => keyText(cell).toLowerCase());
+  const parts = cells.map(entityKey);
   return parts.some(Boolean) ? parts.join('\u0001') : '';
+}
+
+// A key cell as one text, the same whether pushed or read back from the sheet: a link formula =HYPERLINK("url")
+// reads as its url (the way the sheet shows it), a leading apostrophe (text kept from running as a formula) is
+// dropped, case does not matter (the sheet shows a pushed "true" as TRUE), and a number reads as its value (the sheet
+// keeps a pushed "007" as 7).
+function entityKey(value) {
+  const text = keyText(value).toLowerCase();
+  return /^[+-]?\d+(?:[.,]\d+)?$/.test(text) ? String(Number(text.replace(',', '.'))) : text;
 }
 
 function keyText(value) {
@@ -284,6 +357,12 @@ function dayOf(value, tz) {
   if (Object.prototype.toString.call(value) === '[object Date]') return Utilities.formatDate(value, tz, 'yyyy-MM-dd');
   const day = String(value == null ? '' : value).match(/^\d{4}-\d{2}-\d{2}/);
   return day ? day[0] : '';
+}
+
+// The pushed first-seen `value`, or the `known` day (yyyy-MM-dd) when that is earlier.
+function earliestOf(value, known, tz) {
+  const day = dayOf(value, tz);
+  return known && (!day || known < day) ? known : value;
 }
 
 // True when the pushed `value` names an earlier day than the sheet's `was`.

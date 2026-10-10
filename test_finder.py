@@ -3789,7 +3789,7 @@ class CrawlTest(RunCase):
         self.add("kid")
         self.feature("seed", "kid")
         pushed = []
-        def capture(sheets):
+        def capture(sheets, folder=None):
             pushed.append(([row[URL] for row in sheets[2][2][1:]], sheets[1]))
 
         with mock.patch.object(finder, "push_sheets", capture):
@@ -5095,25 +5095,36 @@ def sheet_script(sent):
 
 
 class PushedPhrasesTest(unittest.TestCase):
-    """«Фразы» goes to the Sheet for the last week of runs and without the stand-in rows of phrases a run did not search."""
+    """«Фразы» goes to the Sheet from the last run it took (at least the last week), without stand-in rows."""
+    head = PHRASE_HEADER
+    day, found = PHRASE_HEADER.index("Дата поиска"), PHRASE_HEADER.index("Найдено видео")
 
-    def test_only_the_last_week_of_runs_and_no_stand_ins(self):
-        head = PHRASE_HEADER
-        day, found = head.index("Дата поиска"), head.index("Найдено видео")
-
+    def rows(self):
         def row(label, phrase, videos):
-            cells = [None] * len(head)
-            cells[day], cells[head.index("Фраза")], cells[found] = label, phrase, videos
+            cells = [None] * len(self.head)
+            cells[self.day], cells[self.head.index("Фраза")], cells[self.found] = label, phrase, videos
             return cells
 
-        rows = [row("2026-10-10 17.29", "a", 30), row("2026-10-10 17.29", "b", None),  # b is a stand-in of the newest run
+        return [row("2026-10-10 17.29", "a", 30), row("2026-10-10 17.29", "b", None),  # b is a stand-in of the newest run
                 row("2026-10-03 17.29", "a", 0), row("2026-10-03 17.28", "a", 12), row("2026-09-20 08.00", "c", 5)]
-        name, widths, (got_head, *got) = finder.pushed_phrases(("Фразы", [1] * len(head), [head, *rows]))
-        self.assertEqual((name, got_head), ("Фразы", head))
-        self.assertEqual([(r[day], r[head.index("Фраза")]) for r in got], [("2026-10-10 17.29", "a"), ("2026-10-03 17.29", "a")])
+
+    def pushed(self, taken):
+        name, widths, (head, *got) = finder.pushed_phrases(("Фразы", [1] * len(self.head), [self.head, *self.rows()]), taken)
+        self.assertEqual((name, head), ("Фразы", self.head))
+        return [(r[self.day], r[self.head.index("Фраза")]) for r in got]
+
+    def test_the_last_week_when_the_sheet_took_the_last_run(self):
+        self.assertEqual(self.pushed("2026-10-10 17.29"), [("2026-10-10 17.29", "a"), ("2026-10-03 17.29", "a")])
+
+    def test_everything_since_the_last_run_the_sheet_took_after_a_gap(self):
+        self.assertEqual(self.pushed("2026-09-20 08.00"), [("2026-10-10 17.29", "a"), ("2026-10-03 17.29", "a"),
+                                                            ("2026-10-03 17.28", "a"), ("2026-09-20 08.00", "c")])
+
+    def test_every_run_when_nothing_is_known(self):
+        self.assertEqual(len(self.pushed(None)), 4)  # all but the stand-in
 
     def test_an_empty_tab_stays_empty(self):
-        self.assertEqual(finder.pushed_phrases(("Фразы", [], [PHRASE_HEADER]))[2], [PHRASE_HEADER])
+        self.assertEqual(finder.pushed_phrases(("Фразы", [], [PHRASE_HEADER]), "2026-10-10 17.29")[2], [PHRASE_HEADER])
 
 
 class SheetsCellTest(unittest.TestCase):
@@ -5266,9 +5277,25 @@ class SheetsPushTest(RunCase):
         self.run_finder(["a"], NOW)
         tabs = json.loads(self.sent[-1][0].data)["sheets"]
         self.assertEqual([(t["key"], t.get("clear")) for t in tabs],
-                         [*[(key, ["*", "Белый список ЦА"]) for key in TAB_KEYS], ("lists", None), ("phrases", []), ("suggest", [])])
+                         [*[(key, ["*", "Белый список ЦА", *HEAT_HEADER, "Score по просмотрам", "Лайков на 1000 просмотров"])
+                            for key in TAB_KEYS], ("lists", None), ("phrases", []), ("suggest", [])])
         for t in tabs[:4]:  # every title to clear is a pushed column
             self.assertTrue(set(t["clear"]) <= set(t["rows"][0]))
+
+    def test_the_sheet_remembers_the_last_phrases_run_it_took_and_gets_the_runs_since(self):
+        self.run_finder(["a"], NOW)
+        state = self.folder / finder.SHEET_STATE
+        first = state.read_text(encoding="utf-8")
+        self.assertEqual(first, finder.label(finder.stamp(NOW)))
+        self.answer = b"error boom"  # a push the script did not take leaves the record where it was
+        with self.assertLogs("finder", level="WARNING"):
+            self.run_finder(["a"], NOW + timedelta(days=1))
+        self.assertEqual(state.read_text(encoding="utf-8"), first)
+        self.answer = b"ok 2"
+        self.run_finder(["a"], NOW + timedelta(days=2))
+        phrases = json.loads(self.sent[-1][0].data)["sheets"][5]
+        self.assertEqual({r[0] for r in phrases["rows"][1:]}, {first})  # the run the Sheet took last is sent again
+        self.assertEqual(state.read_text(encoding="utf-8"), first)
 
     def test_a_probe_without_an_answer_skips_the_push(self):
         self.probe_answer = TimeoutError("timed out")

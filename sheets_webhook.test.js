@@ -60,6 +60,9 @@ function makeRange(sheet, row, col, rows, cols) {
       return this.getValues().map(line => line.map(v => Object.prototype.toString.call(v) === '[object Date]'
         ? v.toISOString().slice(0, 10) : typeof v === 'boolean' ? String(v).toUpperCase() : String(v)));
     },
+    getNumberFormats() {
+      return Array.from({length: rows}, (_, r) => Array.from({length: cols}, (_, c) => sheet.formats[col + c] || 'General'));
+    },
     getFormulas() {
       return Array.from({length: rows}, (_, r) => Array.from({length: cols}, (_, c) => {
         const value = sheet.rows[row + r - 1]?.[col + c - 1];
@@ -75,7 +78,8 @@ function makeRange(sheet, row, col, rows, cols) {
       values.forEach((line, r) => {
         sheet.rows[row + r - 1] ||= [];
         line.forEach((value, c) => {
-          sheet.rows[row + r - 1][col + c - 1] = typeof value === 'string' && value.startsWith("'") ? new String(value.slice(1)) : value;
+          const text = sheet.formats[col + c] === '@';  // a Plain text cell keeps what is typed, apostrophe included
+          sheet.rows[row + r - 1][col + c - 1] = typeof value === 'string' && value.startsWith("'") && !text ? new String(value.slice(1)) : value;
         });
       });
       return this;
@@ -323,7 +327,7 @@ const NEW_HEAD = ['Score', '*', 'Heat', 'Разгон', 'Охват', 'Прос�
   'Возраст (дни)', 'Всего видео', 'Просмотры топ-видео', 'Название топ-видео', 'Дата топ-видео', 'Белый список ЦА', 'Найден через',
   'Дата добавления', 'Найден фразами', 'Score по просмотрам', 'Лайков на 1000 просмотров'];
 const NEW_WIDTHS = [9, 3, 8, 9, 9, 12, 12, 45, 13, 14, 12, 20, 60, 15, 16, 45, 14, 50, 14, 14];
-const STAMP = '2026-10-09 03:30';  // FIXED_NOW in the default Asia/Tokyo sheet
+const STAMP = '2026-10-09';  // the day of FIXED_NOW in the default Asia/Tokyo sheet
 const link = handle => `=HYPERLINK("https://www.youtube.com/@${handle}")`;
 const anomalyPush = (rows, extra = {}) => ({key: 'anomalies_1', name: 'Аномалии 1', mode: 'merge', widths: NEW_WIDTHS,
   keys: ['Ссылка на канал'], clear: ['*', 'Белый список ЦА'], rows: [NEW_HEAD, ...rows], ...extra});
@@ -378,7 +382,7 @@ test('a push merges into the tab: columns by title, rows by link, nothing remove
   const fresh = cellsOf(anomaly, 5);
   assert.equal(anomaly.rows[4][col('Ссылка на канал')], link('fresh'));
   assert.equal(fresh[col('Дата добавления')], '2026-10-10');
-  assert.equal(fresh[col('Заметки')], '');
+  assert.equal(fresh[col('Заметки')] ?? '', '');  // a new row leaves the people's column alone
   assert.equal(fresh[col('Обновлено')], STAMP);
   assert.equal(cellsOf(anomaly, 2)[col('Обновлено')] ?? '', '');  // a row the push did not bring shows no new stamp
   assert.equal(anomaly.rows.length, 5);
@@ -458,7 +462,7 @@ test('phrases merge by run and phrase; a row the push repeats is added once', ()
     ['2026-10-10 17.29', 'lofi', '2026-10-10', 41], ['2026-10-10 17.29', 'lofi', '2026-10-10', 41],
     ['2026-10-09 22.46', 'jazz', '2026-10-10', 31]]}]});  // no "keys": an older finder; ROW_KEYS names them
   assert.deepEqual(phrases.rows.map(row => row.map(shown)), [head, ['2026-10-09 22.46', 'lofi', '2026-10-01', 40],
-    ['2026-10-09 22.46', 'jazz', '2026-10-02', 31], ['2026-10-10 17.29', 'lofi', '2026-10-10', 41]]);
+    ['2026-10-09 22.46', 'jazz', '2026-10-02', 31], ['2026-10-10 17.29', 'lofi', '2026-10-01', 41]]);  // the phrase's earliest day
 });
 
 test('a push named only by its tab name is matched by the key columns its titles hold, never by its first column', () => {
@@ -557,6 +561,68 @@ test('a key the sheet turned into another type still matches its row', () => {
   post(ss, {sheets: [{key: 'suggest', name: 'Подсказки', mode: 'merge', widths: [], keys: ['Подсказка'], rows: [head, ['true', '2026-10-10', 5]]}]});
   assert.equal(suggest.rows.length, 2);
   assert.deepEqual(suggest.rows[1].map(shown).map(v => (typeof v === 'boolean' ? String(v) : v)), ['true', '2026-10-01', 5, STAMP]);
+});
+
+test('a Plain text cell a push leaves alone keeps its text, with no apostrophe added', () => {
+  const anomaly = oldAnomalies();
+  anomaly.formats[12] = '@';  // people set Plain text on "Дата добавления"
+  anomaly.formats[11] = '@';  // and on "Найден через"
+  const ss = makeSpreadsheet([anomaly]);
+  for (let day = 1; day <= 3; day++) {
+    post(ss, {sheets: [anomalyPush([newRow('both', 40 + day, 1000 + day, '2026-10-10', {'Найден через': ''})])]});
+  }
+  const head = anomaly.rows[0].map(shown);
+  assert.equal(shown(anomaly.rows[2][head.indexOf('Дата добавления')]), '2026-09-25');
+  assert.equal(shown(anomaly.rows[2][head.indexOf('Найден через')]), 'поиск');
+  assert.equal(shown(anomaly.rows[2][head.indexOf('Score')]), 43);
+});
+
+test('a cell that already shows the pushed value is not written again, so text people fixed stays text', () => {
+  const anomaly = oldAnomalies();
+  anomaly.rows[2][7] = new String('1/2');  // a title people kept as text ('1/2)
+  const ss = makeSpreadsheet([anomaly]);
+  post(ss, {sheets: [anomalyPush([newRow('both', 47, 4720, '2026-10-10', {'Название топ-видео': '1/2'})])]});
+  assert.ok(anomaly.rows[2][7] instanceof String && anomaly.rows[2][7].toString() === '1/2');
+  assert.equal(shown(anomaly.rows[2][0]), 47);
+});
+
+test('stand-in rows of phrases a run did not search are not taken into «Фразы»', () => {
+  const head = ['Дата поиска', 'Фраза', 'Дата добавления', 'Найдено видео', 'Поисков в запуске'];
+  const phrases = makeSheet('Фразы', 20, [head, ['2026-10-09 22.46', 'lofi', '2026-10-01', 40, 1]]);
+  const ss = makeSpreadsheet([phrases]);
+  post(ss, {sheets: [{name: 'Фразы', mode: 'replace', widths: [], rows: [head,  // an older finder pushes its stand-ins too
+    ['2026-10-10 17.29', 'lofi', '2026-10-01', 41, 1], ['2026-10-10 17.29', 'jazz', '2026-10-02', '', 0]]}]});
+  assert.deepEqual(phrases.rows.map(row => row.map(shown)), [head, ['2026-10-09 22.46', 'lofi', '2026-10-01', 40, 1],
+    ['2026-10-10 17.29', 'lofi', '2026-10-01', 41, 1]]);
+});
+
+test('a channel that moves to another tab keeps the earliest first-seen day of all the anomaly tabs', () => {
+  const young = makeSheet('Аномалии 1', 10, [OLD_HEAD, [12, '', link('mover'), 3000, 85, 5, 1200, 'mix', '2026-09-01', '', 'поиск', '2026-10-02']]);
+  const old = makeSheet('Аномалии 3', 12, []);
+  const ss = makeSpreadsheet([young, old]);
+  post(ss, {sheets: [{key: 'anomalies_3', name: 'Аномалии 3', mode: 'merge', widths: NEW_WIDTHS, keys: ['Ссылка на канал'],
+    rows: [NEW_HEAD, newRow('mover', 4, 3100, '2026-10-10')]}]});
+  assert.equal(shown(old.rows[1][NEW_HEAD.indexOf('Дата добавления')]), '2026-10-02');
+});
+
+test('a key the sheet keeps as a number still matches the pushed text', () => {
+  const head = ['Подсказка', 'Дата добавления', 'Аномальных каналов'];
+  const suggest = makeSheet('Подсказки', 40, [[...head, 'Обновлено'], [7, '2026-10-01', 3, '2026-10-01']]);  // the tag "007"
+  const ss = makeSpreadsheet([suggest]);
+  post(ss, {sheets: [{key: 'suggest', name: 'Подсказки', mode: 'merge', widths: [], keys: ['Подсказка'], rows: [head, ['007', '2026-10-10', 5]]}]});
+  assert.equal(suggest.rows.length, 2);
+  assert.equal(shown(suggest.rows[1][2]), 5);
+});
+
+test('new rows go right below the data, not below a formula people filled down their own column', () => {
+  const rows = [[...OLD_HEAD, 'Подп. на видео'], [12, '', link('kept'), 3000, 50, 5, 1200, 'kept mix', '2026-09-01', 'США', 'поиск', '2026-09-20', '=D2/F2']];
+  for (let r = 3; r <= 60; r++) rows.push([...Array(12).fill(''), `=IF(C${r}="","",D${r}/F${r})`]);
+  const anomaly = makeSheet('Аномалии 1', 10, rows);
+  const ss = makeSpreadsheet([anomaly]);
+  post(ss, {sheets: [{key: 'anomalies_1', name: 'Аномалии 1', mode: 'replace', widths: [], rows: [OLD_HEAD,
+    [5, '', link('fresh'), 1500, 10, 2, 300, 'fresh mix', '2026-10-01', '', 'поиск', '2026-10-10']]}]});
+  assert.equal(anomaly.rows[2][2], link('fresh'));
+  assert.equal(anomaly.rows[2][12], '=IF(C3="","",D3/F3)');  // people's formula stays and now counts the new channel
 });
 
 test('a renamed tab is still found by its key and merged', () => {
