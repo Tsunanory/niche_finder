@@ -1,0 +1,247 @@
+{
+  "arena_champ/dispatch/FINAL.json": {
+    "mtime": 1791548813.3892596,
+    "ast_hash": "e78f0e1fd0656afd574cd706a5efb4d4",
+    "semantic_hash": "e78f0e1fd0656afd574cd706a5efb4d4"
+  },
+  "arena_champ/dispatch/T0.json": {
+    "mtime": 1791545460.2901108,
+    "ast_hash": "aa3bbb7f1706056938262c2c27006d77",
+    "semantic_hash": "aa3bbb7f1706056938262c2c27006d77"
+  },
+  "arena_champ/dispatch/T1.json": {
+    "mtime": 1791542481.8208306,
+    "ast_hash": "931fcffb58908845859ee3132db828e1",
+    "semantic_hash": "931fcffb58908845859ee3132db828e1"
+  },
+  "arena_champ/dispatch/T2.json": {
+    "mtime": 1791541847.6321652,
+    "ast_hash": "ac1326c97057055a169a8850853e3054",
+    "semantic_hash": "ac1326c97057055a169a8850853e3054"
+  },
+  "arena_champ/dispatch/T3.json": {
+    "mtime": 1791541858.6809447,
+    "ast_hash": "d00cdbeacd0bf2ee5ceca8c4318be3cc",
+    "semantic_hash": "d00cdbeacd0bf2ee5ceca8c4318be3cc"
+  },
+  "arena_champ/dispatch/T4.json": {
+    "mtime": 1791542264.8668444,
+    "ast_hash": "4c65c2a88a981b4aa4f508a2595ad64a",
+    "semantic_hash": "4c65c2a88a981b4aa4f508a2595ad64a"
+  },
+  "arena_champ/dispatch/T5.json": {
+    "mtime": 1791542426.090179,
+    "ast_hash": "ae80e4d0e3fd82d9f360b1e24ca02471",
+    "semantic_hash": "ae80e4d0e3fd82d9f360b1e24ca02471"
+  },
+  "arena_champ/dispatch/T6.json": {
+    "mtime": 1791543335.588889,
+    "ast_hash": "7b9f8b58df8c83cfd4a3a3f5b2aafe6a",
+    "semantic_hash": "7b9f8b58df8c83cfd4a3a3f5b2aafe6a"
+  },
+  "arena_champ/dispatch/T7.json": {
+    "mtime": 1791547685.3351893,
+    "ast_hash": "21a6318be78f1465ee013bfc3da7d428",
+    "semantic_hash": "21a6318be78f1465ee013bfc3da7d428"
+  },
+  "arena_champ/dispatch/T8.json": {
+    "mtime": 1791542037.072077,
+    "ast_hash": "dd7f85c34adfe4e648441a7c06163684",
+    "semantic_hash": "dd7f85c34adfe4e648441a7c06163684"
+  },
+  "arena_champ/dispatch/gate-state.json": {
+    "mtime": 1791545780.670088,
+    "ast_hash": "c6b2f0e8c33928cce13b27403aaa60ba",
+    "semantic_hash": "c6b2f0e8c33928cce13b27403aaa60ba"
+  },
+  "arena_champ/dispatch/registry.json": {
+    "mtime": 1791548813.3896368,
+    "ast_hash": "77e1ca403e7e1fc47ba84412b6ae5734",
+    "semantic_hash": "77e1ca403e7e1fc47ba84412b6ae5734"
+  },
+  "arena_champ/spec_reference.py": {
+    "mtime": 1791539242.260403,
+    "ast_hash": "7a395583eae2c9f075b886c9c0904c61",
+    "semantic_hash": "7a395583eae2c9f075b886c9c0904c61"
+  },
+  "check_windows.py": {
+    "mtime": 1791549356.9893053,
+    "ast_hash": "ccd5431d4d99a382e4d5e2402c931688",
+    "semantic_hash": "ccd5431d4d99a382e4d5e2402c931688"
+  },
+  "finder.py": {
+    "mtime": 1791551996.2891452,
+    "ast_hash": "15837bb136c7ab7077989d6e59b65fe1",
+    "semantic_hash": "15837bb136c7ab7077989d6e59b65fe1"
+  },
+  "sheets_webhook.test.js": {
+    "mtime": 1791549356.9906921,
+    "ast_hash": "60db7915da15fe0dfb96629daf6bc4ca",
+    "semantic_hash": "60db7915da15fe0dfb96629daf6bc4ca"
+  },
+  "test_check_windows.py": {
+    "mtime": 1791549356.9908962,
+    "ast_hash": "a0e79b89df8ff81361dd2146fd141448",
+    "semantic_hash": "a0e79b89df8ff81361dd2146fd141448"
+  },
+  "test_e2e_cursor.py": {
+    "mtime": 1791551996.2895536,
+    "ast_hash": "e2fae17f93e1a0c5466612a08adc91b4",
+    "semantic_hash": "e2fae17f93e1a0c5466612a08adc91b4"
+  },
+  "test_finder.py": {
+    "mtime": 1791551996.3384175,
+    "ast_hash": "30a184a4e3b43d0c073313d08c5450b4",
+    "semantic_hash": "30a184a4e3b43d0c073313d08c5450b4"
+  },
+  "watch.ps1": {
+    "mtime": 1791488265.3964744,
+    "ast_hash": "94a49b39f460bb89c35b4f37f26ddad4",
+    "semantic_hash": "94a49b39f460bb89c35b4f37f26ddad4"
+  },
+  "arena_champ/00-CONTEXT.md": {
+    "mtime": 1791539278.176106,
+    "ast_hash": "69cd14d5764fd6e98095eaa532e58cf9",
+    "semantic_hash": "69cd14d5764fd6e98095eaa532e58cf9"
+  },
+  "arena_champ/README.md": {
+    "mtime": 1791539393.9212096,
+    "ast_hash": "ade1062ece5e9d9e7d1dd4bffd96c6f2",
+    "semantic_hash": "ade1062ece5e9d9e7d1dd4bffd96c6f2"
+  },
+  "arena_champ/T0-finder-core.md": {
+    "mtime": 1791539406.6260092,
+    "ast_hash": "1a5ad6d0f7b5391c5f4eafab70eaea7c",
+    "semantic_hash": "1a5ad6d0f7b5391c5f4eafab70eaea7c"
+  },
+  "arena_champ/T1-planner.md": {
+    "mtime": 1791537891.5869722,
+    "ast_hash": "00edc82db9fd6aedcacb532d943d69a7",
+    "semantic_hash": "00edc82db9fd6aedcacb532d943d69a7"
+  },
+  "arena_champ/T2-scores-and-funnel-rows.md": {
+    "mtime": 1791539311.6879559,
+    "ast_hash": "56431f2e0462610dcb89c518c99ecf09",
+    "semantic_hash": "56431f2e0462610dcb89c518c99ecf09"
+  },
+  "arena_champ/T3-phrase-book-and-scorecard.md": {
+    "mtime": 1791539406.6263447,
+    "ast_hash": "735fdeabc289aed152d8ff72e654e94b",
+    "semantic_hash": "735fdeabc289aed152d8ff72e654e94b"
+  },
+  "arena_champ/T4-phrase-suggestions.md": {
+    "mtime": 1791539320.092997,
+    "ast_hash": "aa689dc93550b4b50288c0bd7e1ffd72",
+    "semantic_hash": "aa689dc93550b4b50288c0bd7e1ffd72"
+  },
+  "arena_champ/T5-check-windows.md": {
+    "mtime": 1791537963.6485813,
+    "ast_hash": "3216075f51c5228cdee30b9fc62119ed",
+    "semantic_hash": "3216075f51c5228cdee30b9fc62119ed"
+  },
+  "arena_champ/T6-e2e-fake-youtube.md": {
+    "mtime": 1791537986.642645,
+    "ast_hash": "73f1df5b4fb9dc6152cd36d89e09a38d",
+    "semantic_hash": "73f1df5b4fb9dc6152cd36d89e09a38d"
+  },
+  "arena_champ/T7-FINAL-integration.md": {
+    "mtime": 1791539393.9208152,
+    "ast_hash": "421e5f4a58c1ce46c3fb336c253a1e4f",
+    "semantic_hash": "421e5f4a58c1ce46c3fb336c253a1e4f"
+  },
+  "arena_champ/T8-lists-dates-apps-script.md": {
+    "mtime": 1791539369.4586594,
+    "ast_hash": "40d235b4d73d9f277d25dce8946d8c0e",
+    "semantic_hash": "40d235b4d73d9f277d25dce8946d8c0e"
+  },
+  "arena_champ/dispatch/FINAL-REPORT.md": {
+    "mtime": 1791548813.3889282,
+    "ast_hash": "e04c3ad4fc5d3b68322258d6e6c2d013",
+    "semantic_hash": "e04c3ad4fc5d3b68322258d6e6c2d013"
+  },
+  "arena_champ/dispatch/PROTOCOL.md": {
+    "mtime": 1791541739.1566653,
+    "ast_hash": "ebb040e44604431f49f69aa6c6bf2ac6",
+    "semantic_hash": "ebb040e44604431f49f69aa6c6bf2ac6"
+  },
+  "blacklist.txt": {
+    "mtime": 1791538836.1798394,
+    "ast_hash": "dcabf97cf146d51a0c67b8b89333f0e8",
+    "semantic_hash": "dcabf97cf146d51a0c67b8b89333f0e8"
+  },
+  "blacklist_channels.txt": {
+    "mtime": 1791490312.9498243,
+    "ast_hash": "32801bddbc2c7d0524ba096a748c1db6",
+    "semantic_hash": "32801bddbc2c7d0524ba096a748c1db6"
+  },
+  "docs/2026-10-09-search-cursor-arena-winner.md": {
+    "mtime": 1791544139.328866,
+    "ast_hash": "2e2194e436e208ccdd2e475bb74e3261",
+    "semantic_hash": "2e2194e436e208ccdd2e475bb74e3261"
+  },
+  "docs/2026-10-09-search-ideas-full-list.md": {
+    "mtime": 1791545011.0770571,
+    "ast_hash": "853d9f19fcd906b63f179d459e893308",
+    "semantic_hash": "853d9f19fcd906b63f179d459e893308"
+  },
+  "docs/cursor-deploy.md": {
+    "mtime": 1791549356.9895012,
+    "ast_hash": "0d6ac08a025d8177d3483ce3bf41ecd6",
+    "semantic_hash": "0d6ac08a025d8177d3483ce3bf41ecd6"
+  },
+  "docs/superpowers/plans/2026-10-07-niche-finder-mvp.md": {
+    "mtime": 1791393541.9299445,
+    "ast_hash": "1fdf9169ef8f476232257114abe8e054",
+    "semantic_hash": "1fdf9169ef8f476232257114abe8e054"
+  },
+  "docs/superpowers/plans/2026-10-07-niche-finder-v2-1-xlsx.md": {
+    "mtime": 1791400561.1912615,
+    "ast_hash": "48d6a33dcf5e28a906d0da392c3262f9",
+    "semantic_hash": "48d6a33dcf5e28a906d0da392c3262f9"
+  },
+  "docs/superpowers/plans/2026-10-07-niche-finder-v2-2-ta-blacklist.md": {
+    "mtime": 1791426309.6927352,
+    "ast_hash": "4674fb4ad886f2448bafca9eaee3768d",
+    "semantic_hash": "4674fb4ad886f2448bafca9eaee3768d"
+  },
+  "docs/superpowers/plans/2026-10-07-niche-finder-v2-table.md": {
+    "mtime": 1791393730.6138074,
+    "ast_hash": "3bc004d1266cd6966ddf5d4e09acd422",
+    "semantic_hash": "3bc004d1266cd6966ddf5d4e09acd422"
+  },
+  "docs/superpowers/plans/2026-10-08-niche-finder-v3-crawl.md": {
+    "mtime": 1791471378.642231,
+    "ast_hash": "c300553cabdca5cfe7f255d192e1fcad",
+    "semantic_hash": "c300553cabdca5cfe7f255d192e1fcad"
+  },
+  "docs/superpowers/plans/2026-10-08-niche-finder-v4-tabs.md": {
+    "mtime": 1791485444.5397668,
+    "ast_hash": "bfc3a87f48aa81593edb17546282abb8",
+    "semantic_hash": "bfc3a87f48aa81593edb17546282abb8"
+  },
+  "docs/superpowers/plans/2026-10-08-niche-finder-v5-channel-blacklist.md": {
+    "mtime": 1791489588.6237972,
+    "ast_hash": "56d185b1b3d3cb26bcca78581b7a6dd6",
+    "semantic_hash": "56d185b1b3d3cb26bcca78581b7a6dd6"
+  },
+  "keywords.txt": {
+    "mtime": 1791536522.7594264,
+    "ast_hash": "8ff61a3ead2052be00696efa4724b96b",
+    "semantic_hash": "8ff61a3ead2052be00696efa4724b96b"
+  },
+  "research/2026-10-06-tools-limits-complexity.md": {
+    "mtime": 1791340435.959571,
+    "ast_hash": "ffc078dcbc8a6262f97c51af458b492c",
+    "semantic_hash": "ffc078dcbc8a6262f97c51af458b492c"
+  },
+  "tags_ta.txt": {
+    "mtime": 1791425851.551782,
+    "ast_hash": "d02ddbcab7a0e9063d5673140a43ec83",
+    "semantic_hash": "d02ddbcab7a0e9063d5673140a43ec83"
+  },
+  "tags_white.txt": {
+    "mtime": 1791551996.3382814,
+    "ast_hash": "394ff5b8fdff4b324889e0ba1cd0c21e",
+    "semantic_hash": "394ff5b8fdff4b324889e0ba1cd0c21e"
+  }
+}
