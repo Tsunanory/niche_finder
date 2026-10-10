@@ -218,6 +218,8 @@ SUGGEST_HEAD = ["Подсказка", "Дата добавления", "Аном
                 "Чаще обычного ×"]
 SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45, 14]
 ROW_KEYS = {"anomalies": ["Ссылка на канал"], "phrases": ["Дата поиска", "Фраза"], "suggest": ["Подсказка"]}  # the Sheet merges rows by these columns
+SHEET_CLEARS = ["*", "Белый список ЦА"]  # anomaly columns whose empty cell means "off": the Sheet clears them, other empties keep the old value
+PUSH_PHRASE_DAYS = 7  # «Фразы» goes to the Sheet for the runs of this many days before the newest; older rows are there already
 SUGGEST_PRIOR = 10         # a tag starts with this many pseudo-channels at the usual anomaly share, so 2 of 2 does not outrank 4 of 7
 SUGGEST_BY_LIFT = True     # rank by "Чаще обычного ×"; False: by the number of anomaly channels, then their share (as before)
 SUGGEST_SQUASH = True  # a tag that spells a phrase without spaces or in another Unicode form is not offered; False = the plain substring test
@@ -514,9 +516,23 @@ def sheets_merge() -> bool:
     if answer.startswith("forbidden"):
         log.warning("Google-таблица не обновилась (ответ: forbidden): проверьте токен и адрес в .env")
     else:
-        log.warning("Google-таблица не обновлена: её скрипт старый и при выгрузке стирает вкладки (ответ: %s). "
-                    "Вставьте новый sheets_webhook.gs и разверните новую версию, данные сохранены", answer[:40] or "пусто")
+        log.error("Google-таблица не обновлена: её скрипт старый и при выгрузке стирает вкладки (ответ: %s). "
+                  "Вставьте новый sheets_webhook.gs и разверните новую версию, данные сохранены", answer[:40] or "пусто")
     return False
+
+
+def pushed_phrases(sheet: tuple[str, list[float], list[list]]) -> tuple[str, list[float], list[list]]:
+    """The tab «Фразы» as the Sheet gets it: the rows of the runs of the last PUSH_PHRASE_DAYS days (the Sheet keeps
+    every row it ever got, so the older ones are there; sending them all again would cost the script minutes), and no
+    row of a phrase the newest run did not search (those stand-ins would pile up there run after run)."""
+    name, widths, (head, *rows) = sheet
+    day, found = head.index("Дата поиска"), head.index("Найдено видео")
+    newest = max((r[day] for r in rows if r[day]), default="")
+    try:
+        since = (datetime.strptime(newest, "%Y-%m-%d %H.%M") - timedelta(days=PUSH_PHRASE_DAYS)).strftime("%Y-%m-%d %H.%M")
+    except ValueError:
+        since = ""
+    return name, widths, [head, *(r for r in rows if r[day] >= since and r[found] is not None)]
 
 
 def push_sheets(sheets: list[tuple[str, list[float], list[list]]]) -> None:
@@ -528,23 +544,31 @@ def push_sheets(sheets: list[tuple[str, list[float], list[list]]]) -> None:
     name, and the script finds a tab by it, so people may rename a tab, and the titles of the columns that name a row
     ("keys"). The script merges each tab into what the Sheet holds (rows by those keys, columns by title, nothing
     removed), so a push that failed, or that ran twice, is repaired by the next one, and another computer's database
-    only adds to the Sheet. Only a script that says it merges gets the push (sheets_merge).
+    only adds to the Sheet. An empty cell keeps the Sheet's value, except in the anomaly columns SHEET_CLEARS (a star or
+    a white-list tag that went off). «Фразы» goes as pushed_phrases has it. Only a script that says it merges gets the
+    push (sheets_merge).
     """
     if not (SHEETS_URL and SHEETS_TOKEN) or not sheets_merge():
         return
 
-    def tab(key, sheet, mode, keys):
+    def tab(key, sheet, mode, keys, clear=()):
         name, widths, rows = sheet
-        return {"key": key, "name": name, "mode": mode, "widths": widths, "keys": keys,
+        return {"key": key, "name": name, "mode": mode, "widths": widths, "keys": keys, "clear": list(clear),
                 "rows": [[sheets_cell(v) for v in row] for row in rows]}
 
     phrases, suggestion, *rest = sheets
-    tabs = [*(tab(key, sheet, "merge", ROW_KEYS["anomalies"]) for (key, *_), sheet in zip(ANOMALY_TABS, rest)),
-            {"key": "lists", "name": LISTS_TAB, "mode": "keep"}, tab("phrases", phrases, "merge", ROW_KEYS["phrases"]),
+    tabs = [*(tab(key, sheet, "merge", ROW_KEYS["anomalies"], SHEET_CLEARS) for (key, *_), sheet in zip(ANOMALY_TABS, rest)),
+            {"key": "lists", "name": LISTS_TAB, "mode": "keep"},
+            tab("phrases", pushed_phrases(phrases), "merge", ROW_KEYS["phrases"]),
             tab("suggest", suggestion, "merge", ROW_KEYS["suggest"])]
     answer = sheets_call({"sheets": tabs},
                          "Google-таблица не обновилась (%s): данные сохранены, следующий запуск её допишет")
-    if answer is not None and not answer.startswith("ok"):
+    if answer is None or answer.startswith("ok"):
+        return
+    if answer.startswith("error"):  # the script took the push and failed in the middle: the tabs merged before stay
+        log.warning("Google-таблица обновилась не вся: скрипт таблицы ответил «%s». Данные сохранены, следующий запуск "
+                    "её допишет; если повторяется, смотрите Выполнения (Executions) в Apps Script", answer[:120])
+    else:
         log.warning("Google-таблица не обновилась (ответ: %s): проверьте токен и адрес в .env", answer[:40] or "пусто")
 
 

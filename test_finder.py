@@ -5094,6 +5094,28 @@ def sheet_script(sent):
     return urlopen
 
 
+class PushedPhrasesTest(unittest.TestCase):
+    """«Фразы» goes to the Sheet for the last week of runs and without the stand-in rows of phrases a run did not search."""
+
+    def test_only_the_last_week_of_runs_and_no_stand_ins(self):
+        head = PHRASE_HEADER
+        day, found = head.index("Дата поиска"), head.index("Найдено видео")
+
+        def row(label, phrase, videos):
+            cells = [None] * len(head)
+            cells[day], cells[head.index("Фраза")], cells[found] = label, phrase, videos
+            return cells
+
+        rows = [row("2026-10-10 17.29", "a", 30), row("2026-10-10 17.29", "b", None),  # b is a stand-in of the newest run
+                row("2026-10-03 17.29", "a", 0), row("2026-10-03 17.28", "a", 12), row("2026-09-20 08.00", "c", 5)]
+        name, widths, (got_head, *got) = finder.pushed_phrases(("Фразы", [1] * len(head), [head, *rows]))
+        self.assertEqual((name, got_head), ("Фразы", head))
+        self.assertEqual([(r[day], r[head.index("Фраза")]) for r in got], [("2026-10-10 17.29", "a"), ("2026-10-03 17.29", "a")])
+
+    def test_an_empty_tab_stays_empty(self):
+        self.assertEqual(finder.pushed_phrases(("Фразы", [], [PHRASE_HEADER]))[2], [PHRASE_HEADER])
+
+
 class SheetsCellTest(unittest.TestCase):
     def test_a_link_is_a_formula_and_text_that_would_run_as_one_stays_text(self):
         cases = [(None, ""), (7, 7), (53.2, 53.2), ("plain", "plain"),
@@ -5225,11 +5247,28 @@ class SheetsPushTest(RunCase):
         with self.assertLogs("finder", level="WARNING") as logs:
             stats = self.run_finder(["a"], NOW)
         self.assertEqual([(r.levelno, r.getMessage()) for r in logs.records],
-                         [(logging.WARNING, "Google-таблица не обновлена: её скрипт старый и при выгрузке стирает вкладки "
-                                            "(ответ: <!DOCTYPE html><html><body>TypeError: Ca). Вставьте новый "
-                                            "sheets_webhook.gs и разверните новую версию, данные сохранены")])
+                         [(logging.ERROR, "Google-таблица не обновлена: её скрипт старый и при выгрузке стирает вкладки "
+                                          "(ответ: <!DOCTYPE html><html><body>TypeError: Ca). Вставьте новый "
+                                          "sheets_webhook.gs и разверните новую версию, данные сохранены")])
         self.assertEqual(self.sent, [])
         self.assertTrue(stats["table"])  # the workbook is written all the same
+
+    def test_a_script_failure_is_named_with_its_reason_not_as_a_token_problem(self):
+        self.answer = b"error Lock timeout: another process was holding the lock for too long."
+        with self.assertLogs("finder", level="WARNING") as logs:
+            self.run_finder(["a"], NOW)
+        self.assertEqual([r.getMessage() for r in logs.records],
+                         ["Google-таблица обновилась не вся: скрипт таблицы ответил «error Lock timeout: another process "
+                          "was holding the lock for too long.». Данные сохранены, следующий запуск её допишет; если "
+                          "повторяется, смотрите Выполнения (Executions) в Apps Script"])
+
+    def test_anomaly_tabs_clear_only_the_flags_and_the_other_tabs_nothing(self):
+        self.run_finder(["a"], NOW)
+        tabs = json.loads(self.sent[-1][0].data)["sheets"]
+        self.assertEqual([(t["key"], t.get("clear")) for t in tabs],
+                         [*[(key, ["*", "Белый список ЦА"]) for key in TAB_KEYS], ("lists", None), ("phrases", []), ("suggest", [])])
+        for t in tabs[:4]:  # every title to clear is a pushed column
+            self.assertTrue(set(t["clear"]) <= set(t["rows"][0]))
 
     def test_a_probe_without_an_answer_skips_the_push(self):
         self.probe_answer = TimeoutError("timed out")
