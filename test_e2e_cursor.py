@@ -474,15 +474,16 @@ class CursorEndToEndTest(unittest.TestCase):
             first_day = [call for call in world.search_requests if call["at"] == T0]
             self.assertEqual(len(first_day), 31)
             self.assertEqual(sum(call["accepted"] for call in first_day), 30)
-            self.assertEqual(first_day[29]["q"], "target")
-            self.assertIsNone(first_day[29]["token"])
-            self.assertEqual(first_day[30]["q"], "target")
-            self.assertIsNotNone(first_day[30]["token"])
+            # every phrase has its first page before any phrase has a second one; the refusal comes on a second page
+            self.assertEqual(sorted(call["q"] for call in first_day[:len(rates)]), sorted(rates))
+            self.assertTrue(all(call["token"] is None for call in first_day[:len(rates)]))
+            self.assertTrue(all(call["token"] is not None for call in first_day[len(rates):]))
+            self.assertFalse(first_day[30]["accepted"])
             self.assertEqual(world.search_attempts[T0.date()], 31)
             quota_row = db_rows(
                 folder,
-                "SELECT probe, cut FROM funnel WHERE run_at = ? AND keyword = 'target'",
-                (finder.stamp(T0),),
+                "SELECT probe, cut FROM funnel WHERE run_at = ? AND keyword = ?",
+                (finder.stamp(T0), first_day[30]["q"]),
             )
             self.assertEqual(quota_row, [(1, 1)])
             self.assertEqual(db_rows(folder, "SELECT complete FROM runs WHERE run_at = ?", (finder.stamp(T0),)),

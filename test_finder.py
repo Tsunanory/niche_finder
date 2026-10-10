@@ -29,15 +29,34 @@ PHRASE_HEADER = ["Дата поиска", "Фраза", "Дата добавле
                  "Просмотров в среднем", "Просмотры к норме", "key_score", "Найдено видео", "Чёрный список ключевиков",
                  "Чёрный список ЦА", "Стрим или без данных", "Короче 20 минут", "Подошло", "Каналов", "Аномалий",
                  "Прервано", "Поисков в запуске", "Окно с", "Окно по", "Выдача целиком", "Видео в сутки",
-                 "Новых аномалий", "Через обход", "Архианомалия", "Рост числа новых видео"]
-PHRASE_WIDTHS = [17, 25, 14, 11, 11, 13, 14, 12, 10, 15, 25, 19, 21, 17, 10, 10, 10, 10, 12, 16, 16, 12, 11, 11, 10, 14, 15]
-SUGGEST_HEADER = ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных", "Пример канала"]
-SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45]
+                 "Новых аномалий", "Через обход", "Архианомалия", "Рост числа новых видео", "Новых на 100 поисков",
+                 "Новых на 1000 видео", "Урожай ×", "Каналов на 100 видео"]
+PHRASE_WIDTHS = [17, 25, 14, 11, 11, 13, 14, 12, 10, 15, 25, 19, 21, 17, 10, 10, 10, 10, 12, 16, 16, 12, 11, 11, 10, 14, 15,
+                 13, 13, 10, 13]
+SUGGEST_HEADER = ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных", "Пример канала",
+                  "Чаще обычного ×"]
+SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45, 14]
 ANOMALY_HEADER = ["Score", "*", "Ссылка на канал", "Подписчики", "Возраст (дни)", "Всего видео", "Просмотры топ-видео",
-                  "Название топ-видео", "Дата топ-видео", "Белый список ЦА", "Найден через", "Дата добавления"]
-ANOMALY_WIDTHS = [9, 3, 45, 13, 14, 12, 20, 60, 15, 16, 45, 14]
+                  "Название топ-видео", "Дата топ-видео", "Белый список ЦА", "Найден через", "Дата добавления",
+                  "Найден фразами", "Score по просмотрам", "Лайков на 1000 просмотров"]
+ANOMALY_WIDTHS = [9, 3, 45, 13, 14, 12, 20, 60, 15, 16, 45, 14, 50, 14, 14]
 RUN_HEADER = [*ANOMALY_HEADER, "Вкладки"]  # a run's own sheet in the workbook: all its rows, and the tabs each fits
 RUN_WIDTHS = [*ANOMALY_WIDTHS, 10]
+HEAT_HEADER = ["Heat", "Разгон", "Охват", "Просмотры за сутки", "Стабильность"]  # the five columns after "*"
+HEAT_WIDTHS = [8, 9, 9, 12, 12]
+URL = 2 + len(HEAT_HEADER)  # the column of the channel's link: after Score, "*" and the Heat columns
+
+
+def with_heat(columns, cells=HEAT_HEADER):
+    """A header (or widths, or a row) of the columns before Heat, with the columns of Heat put in after the "*"."""
+    return [*columns[:2], *cells, *columns[2:]]
+
+
+def core(row):
+    """A row of the workbook without the columns of Heat: the columns the older tests know."""
+    return [*row[:2], *row[URL:]]
+
+
 TAB_NAMES = ["Аномалии 1", "Аномалии 2", "Аномалии 3", "Аномалии 4"]
 TAB_KEYS = ["anomalies_1", "anomalies_2", "anomalies_3", "anomalies_4"]
 NO_OP_STATS = {"keywords": 0, "skipped_keywords": 0, "videos": 0, "qualified": 0, "channels": 0, "anomalies": 0,
@@ -47,6 +66,7 @@ QUOTA_INFO = "Ничего делать не нужно: квота поиска
 RECENT_INFO = "Ничего делать не нужно: полный поиск уже был %.1f ч назад, следующий не раньше чем через %d ч после него"
 SEARCH_STOPPED = "Ничего делать не нужно: поиск остановлен на фразе %d из %d (%s), продолжаю с найденным: видео %d"
 CHECKS_STOPPED = "Ничего делать не нужно: проверка каналов остановлена на %d из %d (%s), проверенные сохранены"
+SKIPPED_CHECK = "Канал не проверен: %s (%s); окна его фраз прочитаю заново, иду дальше"
 LOCKED = "Закройте аномалии.xlsx в Excel: таблица открыта и не обновилась; данные сохранены, следующий запуск её перепишет"
 ALL_DROPPED = "Исправьте keywords.txt, blacklist.txt или tags_ta.txt: все фразы (%d) попали в чёрные списки"
 COUNTER_INFO = ("Расход этого запуска: поисковых запросов %d (лимит 100 в сутки на весь проект), "
@@ -193,11 +213,13 @@ def search_page(ids, next_token=None):
 
 
 def video(vid, channel_id, duration, live="none", title=None, channel_title=None, views=0,
-          published="2026-10-06T12:00:00Z", tags=None, language=None, audio_language=None, category="10"):
-    """A videos.list item; `category` is its categoryId ("10" is music), left out when None."""
+          published="2026-10-06T12:00:00Z", tags=None, language=None, audio_language=None, category="10", likes=None):
+    """A videos.list item; `category` is its categoryId ("10" is music), left out when None; `likes` are left out when None."""
     item = {"id": vid, "contentDetails": {"duration": duration}, "statistics": {"viewCount": str(views)},
             "snippet": {"channelId": channel_id, "title": title or vid, "liveBroadcastContent": live,
                         "publishedAt": published}}
+    if likes is not None:
+        item["statistics"]["likeCount"] = str(likes)
     if category is not None:
         item["snippet"]["categoryId"] = category
     if channel_title:
@@ -212,10 +234,13 @@ def video(vid, channel_id, duration, live="none", title=None, channel_title=None
 
 
 def channel(cid, subs, uploads, video_count=10, hidden=False, title=None, custom_url=None, country=None,
-            language=None, created=None, description=None, topics=None):
+            language=None, created=None, description=None, topics=None, views=None):
     """A channels.list item; `created` is its creation date, 10 days before NOW unless given. `topics` are the
-    topicDetails.topicCategories (none by default: the key is absent, as for a channel YouTube has not classified)."""
+    topicDetails.topicCategories (none by default: the key is absent, as for a channel YouTube has not classified);
+    `views` is its total view count (absent by default)."""
     stats = {"hiddenSubscriberCount": hidden, "videoCount": str(video_count)}
+    if views is not None:
+        stats["viewCount"] = str(views)
     if not hidden:
         stats["subscriberCount"] = str(subs)
     item = {"id": cid, "snippet": {"title": title or cid, "publishedAt": created or ago(10)}, "statistics": stats,
@@ -430,7 +455,7 @@ class ParseDurationTest(unittest.TestCase):
 
 class ApiTest(unittest.TestCase):
     def setUp(self):
-        for state in (finder.CALLS, finder.REFUSALS):  # module state: it must not leak into or out of a test
+        for state in (finder.CALLS, finder.REFUSALS, finder.RETRIED):  # module state: it must not leak into or out of a test
             state.clear()
             self.addCleanup(state.clear)
 
@@ -831,7 +856,7 @@ class BigChannelsTest(unittest.TestCase):
         self.assertEqual(flagged, set())  # no list, nothing flagged
         self.assertEqual(big[0], {"channel_id": "C_1000", "title": "C_1000", "subs": 1000, "video_count": 10,
                                   "created": datetime.fromisoformat(ago(10)), "uploads": "UU2",
-                                  "url": "https://www.youtube.com/channel/C_1000", "white": 0, "music": True})
+                                  "url": "https://www.youtube.com/channel/C_1000", "white": 0, "music": True, "views": None})
 
     def test_the_link_is_the_handle_page_for_an_at_handle_else_the_channel_page(self):
         null_url = channel("C_null", 5000, "UU5")
@@ -926,6 +951,14 @@ class BigChannelsTest(unittest.TestCase):
         self.assertEqual(([c["channel_id"] for c in big], flagged), (["C_ok"], set()))
         self.assertEqual([(r.levelno, r.getMessage()) for r in logs.records],
                          [(logging.INFO, "Пропущено каналов без нужных полей: 2, первые 10: C_nosnippet,C_nulltitle")])
+
+
+class ChannelViewsTest(unittest.TestCase):
+    def test_the_total_views_of_a_channel_are_kept_and_a_missing_count_is_none(self):
+        items = [channel("C_a", 2000, "UU_a", views=123456), channel("C_b", 2000, "UU_b")]
+        with mock.patch.object(finder, "api", FakeAPI(channels={i["id"]: i for i in items})):
+            big, _ = finder.big_channels([i["id"] for i in items])
+        self.assertEqual({c["channel_id"]: c["views"] for c in big}, {"C_a": 123456, "C_b": None})
 
 
 class WhiteRankTest(unittest.TestCase):
@@ -1220,7 +1253,7 @@ class CheckChannelTest(unittest.TestCase):
         fake = self.world("x", page([ago(5), ago(200)], ids=["u1", "u2"]))  # a young channel may show old re-uploads
         result = self.check(fake, candidate("x", 10))
         self.assertEqual(result, {"videos": 2, "oldest": finder.stamp(datetime.fromisoformat(ago(200))), "white": 3,
-                                  "top": {"title": "Top", "views": 50, "published_at": "2026-10-06T12:00:00Z", "white": 3}})
+                                  "top": {"title": "Top", "views": 50, "published_at": "2026-10-06T12:00:00Z", "median": 10, "likes": None, "white": 3}})
         self.assertEqual(fake.playlists_requested(), ["UULF_x"])
         self.assertEqual(fake.ids_requested("videos"), ["u1", "u2"])
 
@@ -1286,6 +1319,12 @@ class CheckChannelTest(unittest.TestCase):
             self.check(no_videos, candidate("x", 10))
 
 
+class CountTest(unittest.TestCase):
+    def test_a_statistics_count_is_a_string_of_digits_and_anything_else_is_nothing(self):
+        self.assertEqual([finder.count(v) for v in ("123", 45, "0", "", None, "abc", "-3", "1.5")],
+                         [123, 45, 0, None, None, None, None, None])
+
+
 class ScoreTest(unittest.TestCase):
     def test_subscribers_per_day_per_square_root_of_the_long_videos(self):
         self.assertAlmostEqual(finder.score(5000, 40, 10), 39.528, places=3)
@@ -1335,7 +1374,7 @@ class TopVideoTest(unittest.TestCase):
     def test_the_most_viewed_video_of_20_minutes_or_more_wins(self):
         items = [video("v_short", "C", "PT3M", views=10 ** 6), video("v_long", "C", "PT30M", views=500, title="Long"),
                  video("v_mid", "C", "PT25M", views=900, title="Mid", published="2026-09-30T08:00:00Z")]
-        self.assertEqual(top(items), {"title": "Mid", "views": 900, "published_at": "2026-09-30T08:00:00Z", "white": 0})
+        self.assertEqual(top(items), {"title": "Mid", "views": 900, "published_at": "2026-09-30T08:00:00Z", "median": 500, "likes": None, "white": 0})
 
     def test_the_20_minute_floor_is_inclusive_and_a_tie_goes_to_the_first(self):
         self.assertEqual(top([video("v_1199", "C", "PT19M59S", views=5)]), {"white": 0})
@@ -1408,6 +1447,14 @@ class TopVideoTest(unittest.TestCase):
             finder.top_video(["v1"])
 
 
+class TopLikesTest(unittest.TestCase):
+    def test_the_likes_are_those_of_the_top_video_and_hidden_likes_are_none(self):
+        items = [video("a", "C", "PT2H", views=100, likes=7), video("b", "C", "PT2H", views=900, likes=45),
+                 video("c", "C", "PT2H", views=500)]
+        self.assertEqual(top(items)["likes"], 45)
+        self.assertIsNone(top(items[2:])["likes"])
+
+
 class AgeAndLabelTest(unittest.TestCase):
     def test_age_is_whole_days_and_at_least_one(self):
         first = datetime(2026, 8, 20, 10, 0, tzinfo=timezone.utc)
@@ -1439,6 +1486,46 @@ class HoursSinceOkTest(unittest.TestCase):
             self.assertEqual(finder.hours_since_ok(folder, NOW + timedelta(hours=5, minutes=30)), 5.5)  # file not rewritten
 
 
+class QuotaDayTest(unittest.TestCase):
+    """The search quota is refilled at midnight Pacific time (07:00 UTC in summer time, else 08:00), worked out by hand."""
+
+    def test_summer_time_starts_on_the_second_sunday_of_march_and_ends_on_the_first_sunday_of_november(self):
+        at = lambda *parts: datetime(*parts, tzinfo=timezone.utc)
+        for when, hours in ((at(2026, 3, 8, 9, 59), 8), (at(2026, 3, 8, 10, 0), 7), (at(2026, 10, 10, 12, 0), 7),
+                            (at(2026, 11, 1, 8, 59), 7), (at(2026, 11, 1, 9, 0), 8), (at(2026, 12, 1, 0, 0), 8),
+                            (at(2027, 3, 14, 9, 59), 8), (at(2027, 3, 14, 10, 0), 7),
+                            (at(2027, 11, 7, 8, 59), 7), (at(2027, 11, 7, 9, 0), 8)):
+            self.assertEqual(finder.pacific_offset(when), hours, when)
+
+    def test_the_quota_day_starts_at_the_last_midnight_pacific_time(self):
+        at = lambda *parts: datetime(*parts, tzinfo=timezone.utc)
+        for now, start in ((at(2026, 10, 10, 12, 0), at(2026, 10, 10, 7, 0)),
+                           (at(2026, 10, 10, 6, 59), at(2026, 10, 9, 7, 0)),
+                           (at(2026, 10, 10, 7, 0), at(2026, 10, 10, 7, 0)),
+                           (at(2026, 12, 10, 7, 59), at(2026, 12, 9, 8, 0)),
+                           (at(2026, 12, 10, 8, 0), at(2026, 12, 10, 8, 0)),
+                           (at(2026, 3, 8, 7, 59), at(2026, 3, 7, 8, 0)),    # the day summer time begins has 23 hours
+                           (at(2026, 3, 8, 12, 0), at(2026, 3, 8, 8, 0)),
+                           (at(2026, 3, 9, 6, 59), at(2026, 3, 8, 8, 0)),
+                           (at(2026, 3, 9, 7, 0), at(2026, 3, 9, 7, 0)),
+                           (at(2026, 11, 1, 12, 0), at(2026, 11, 1, 7, 0)),  # the day it ends has 25
+                           (at(2026, 11, 2, 7, 59), at(2026, 11, 1, 7, 0)),
+                           (at(2026, 11, 2, 8, 0), at(2026, 11, 2, 8, 0))):
+            self.assertEqual(finder.quota_day_start(now), start, now)
+
+    def test_searches_today_counts_the_funnel_from_that_midnight_on(self):
+        con = sqlite3.connect(":memory:")
+        finder.prepare(con)
+        for run_at, searches in (("2026-10-10T06:59:59+00:00", 40), ("2026-10-10T07:00:00+00:00", 30),
+                                 ("2026-10-10T09:00:00+00:00", None), ("2026-10-10T10:00:00+00:00", 5)):
+            con.execute("INSERT INTO funnel (run_at, keyword, found, blacklisted, ta, live_or_bad, too_short, qualified,"
+                        " channels, anomalies, cut, searches) VALUES (?, 'k', 0, 0, 0, 0, 0, 0, 0, 0, 0, ?)",
+                        (run_at, searches))
+        self.assertEqual(finder.searches_today(con, datetime(2026, 10, 10, 12, 0, tzinfo=timezone.utc)), 35)
+        self.assertEqual(finder.searches_today(con, datetime(2026, 10, 10, 6, 0, tzinfo=timezone.utc)), 75)
+        con.close()
+
+
 class RunCase(unittest.TestCase):
     """Base of the run() tests: a temp folder and a fake API with a few channels. Has no tests of its own."""
 
@@ -1461,7 +1548,7 @@ class RunCase(unittest.TestCase):
                 ("b", None): ("error", 403, "quotaExceeded"),
             },
             videos={
-                "v_new": video("v_new", "C_new", "PT2H", title='Rain, "Lofi" & Chill', views=900,
+                "v_new": video("v_new", "C_new", "PT2H", title='Rain, "Lofi" & Chill', views=900, likes=45,
                                published="2026-09-30T00:00:00Z"),
                 "u_new_a": video("u_new_a", "C_new", "PT3M", views=10 ** 6, published="2026-08-20T10:00:00Z"),
                 "v_short": video("v_short", "C_short", "PT15M", published="2026-09-30T00:00:00Z"),
@@ -1474,7 +1561,7 @@ class RunCase(unittest.TestCase):
             },
             channels={
                 "C_new": channel("C_new", 2500, "UU_new", video_count=12, title="New Lofi Channel",
-                                 custom_url="@newlofi", created="2026-08-20T10:00:00Z"),
+                                 custom_url="@newlofi", created="2026-08-20T10:00:00Z", views=123456),
                 "C_old": channel("C_old", 50000, "UU_old", created="2025-01-01T00:00:00Z"),
                 "C_small": channel("C_small", 500, "UU_small"),
                 "C_hidden": channel("C_hidden", None, "UU_hidden", hidden=True, title="Hidden Subs Channel"),
@@ -1509,7 +1596,7 @@ class RunCase(unittest.TestCase):
         return read_xlsx(self.folder / finder.TABLE)
 
     def sheet(self, now):
-        return [padded(r, 13) for r in dict(self.book())[finder.label(finder.stamp(now))]]
+        return [core(padded(r, 16 + len(HEAT_HEADER))) for r in dict(self.book())[finder.label(finder.stamp(now))]]
 
     def store(self, *rows):
         """Snapshots of the run NOW written straight to the database. A row is (channel id, subscribers, age in days,
@@ -1528,7 +1615,7 @@ class RunCase(unittest.TestCase):
 
     def tab(self, number):
         """The rows of the workbook's anomaly tab `number` (1 to 4), the newest run's."""
-        return [padded(r, 11) for r in dict(self.book())[TAB_NAMES[number - 1]]]
+        return [core(padded(r, 12 + len(HEAT_HEADER))) for r in dict(self.book())[TAB_NAMES[number - 1]]]
 
     def phrases(self):
         return [padded(r, 11) for r in dict(self.book())["Фразы"]]
@@ -1728,15 +1815,15 @@ class CursorRunMatrixTests(RunCase):
                          (2, 50, 100, 0))
 
 
-    def test_wide_second_page_stops_when_this_run_reaches_eighty_in_rolling_day(self):
+    def test_wide_second_page_stops_when_this_run_reaches_eighty_in_the_pacific_day(self):
         ids = ["wide_%03d" % n for n in range(125)]
         published = NOW - timedelta(days=2) - timedelta(hours=12)
         self.seed_visit("wide", NOW - timedelta(days=3),
                         NOW - timedelta(days=4), NOW - timedelta(days=3),
                         found=50, exhausted=1)
-        spent_at = NOW - timedelta(hours=23)
+        spent_at = NOW - timedelta(hours=1)  # NOW is 20:00 Pacific time (Oct 6): the day began at 07:00 UTC on Oct 6
         self.seed_visit("spent", spent_at, NOW - timedelta(days=10),
-                        NOW - timedelta(days=9), searches=79)
+                        NOW - timedelta(days=9), searches=79, complete=0)  # an incomplete run: the 20 hour pause is not on
         self.fake = FakeAPI(search={("wide", None): dated(ids, published)})
 
         self.run_finder(["wide"], NOW)
@@ -1746,6 +1833,57 @@ class CursorRunMatrixTests(RunCase):
         self.assertEqual(len(calls), 1)
         self.assertNotIn("pageToken", calls[0])
         self.assertEqual(row["searches"], 1)
+
+    def test_searches_before_the_last_midnight_pacific_time_are_a_new_quota_day_not_a_rolling_one(self):
+        ids = ["wide_%03d" % n for n in range(125)]
+        published = NOW - timedelta(days=2) - timedelta(hours=12)
+        self.seed_visit("wide", NOW - timedelta(days=3),
+                        NOW - timedelta(days=4), NOW - timedelta(days=3),
+                        found=50, exhausted=1)
+        self.seed_visit("spent", NOW - timedelta(hours=23), NOW - timedelta(days=10),
+                        NOW - timedelta(days=9), searches=79)  # 04:00 UTC on Oct 6: before 07:00, yesterday's quota
+        self.fake = FakeAPI(search={("wide", None): dated(ids, published)})
+
+        self.run_finder(["wide"], NOW)
+
+        self.assertEqual([call.get("pageToken") for call in self.search_calls()], [None, "50"])
+
+    def test_the_last_24_hours_count_again_when_the_pacific_day_is_off(self):
+        ids = ["wide_%03d" % n for n in range(125)]
+        published = NOW - timedelta(days=2) - timedelta(hours=12)
+        self.seed_visit("wide", NOW - timedelta(days=3),
+                        NOW - timedelta(days=4), NOW - timedelta(days=3),
+                        found=50, exhausted=1)
+        self.seed_visit("spent", NOW - timedelta(hours=23), NOW - timedelta(days=10),
+                        NOW - timedelta(days=9), searches=79)
+        self.fake = FakeAPI(search={("wide", None): dated(ids, published)})
+
+        with mock.patch.object(finder, "PACIFIC_QUOTA_DAY", False), self.assertLogs("finder", level="INFO") as logs:
+            self.run_finder(["wide"], NOW)
+
+        self.assertEqual([call.get("pageToken") for call in self.search_calls()], [None])
+        self.assertFalse([r for r in logs.records if r.getMessage().startswith("Квота поиска, сутки по Тихому океану")])
+
+    def test_the_log_says_how_many_searches_are_left_and_when_the_quota_comes_back(self):
+        self.seed_visit("spent", NOW - timedelta(hours=1), NOW - timedelta(days=10),
+                        NOW - timedelta(days=9), searches=10)
+        self.fake = FakeAPI(search={("a", None): search_page(["v_new"], "a2"), ("a", "a2"): search_page(["v_young"])})
+
+        with self.assertLogs("finder", level="INFO") as logs:
+            self.run_finder(["a"], NOW)
+
+        line = [r.getMessage() for r in logs.records if r.getMessage().startswith("Квота поиска, сутки по Тихому океану")]
+        self.assertEqual(len(line), 1)
+        self.assertIn("потрачено 10, в этом 2, остаток по журналу 88 из 100; сброс в", line[0])
+        self.assertTrue(line[0].endswith("через 4.0 ч"))  # NOW is 03:00 UTC: the reset is at 07:00 UTC, midnight Pacific time
+
+    def test_a_refused_search_is_not_counted_as_spent(self):
+        self.fake = FakeAPI(search={("a", None): search_page(["v_new"], "a2"), ("a", "a2"): ("error", 429, "rateLimitExceeded")})
+
+        with self.assertLogs("finder", level="INFO") as logs:
+            self.run_finder(["a"], NOW)
+
+        self.assertIn("потрачено поисков 1 из 100", [r.getMessage() for r in logs.records if r.getMessage().startswith("Поиск:")][0])
 
     def test_search_budget_is_one_hundred_and_budget_use_is_not_a_quota_error(self):
         keywords = ["budget_%03d" % n for n in range(finder.SEARCH_BUDGET + 1)]
@@ -1890,7 +2028,7 @@ class CursorRunMatrixTests(RunCase):
                   for row in phrase_sheet[1:] if row[0] == run_label]
         arch_col = finder.PHRASE_HEAD.index("Архианомалия")
         self.assertEqual([row[1] for row in active], ["lofi", "jazz"])
-        self.assertEqual([len(row) for row in active], [27, 27])
+        self.assertEqual([len(row) for row in active], [31, 31])
         self.assertTrue(active[0][arch_col])
         self.assertFalse(active[1][arch_col])
         stored = {row["keyword"]: row for row in self.query(
@@ -1979,12 +2117,14 @@ class RunTest(RunCase):
             "run_at": run_at, "channel_id": "C_new", "url": "https://www.youtube.com/@newlofi", "subs": 2500,
             "first_video_at": "2026-08-20T10:00:00+00:00", "top_views": 900, "top_title": 'Rain, "Lofi" & Chill',
             "top_published_at": "2026-09-30T00:00:00Z", "source": "поиск", "white": None,  # the 3-minute upload never
-            "videos": 2, "oldest_at": "2026-08-20T10:00:00+00:00"})                       # becomes the top, but is counted
+            "videos": 2, "oldest_at": "2026-08-20T10:00:00+00:00", "median_views": 900,  # becomes the top, but is counted
+            "channel_views": 123456, "top_likes": 45})
         self.assertEqual(snaps["C_young"], {
             "run_at": run_at, "channel_id": "C_young", "url": url("C_young"), "subs": 1800,
             "first_video_at": "2026-09-01T00:00:00+00:00", "top_views": 77, "top_title": "v_young",
             "top_published_at": "2026-09-25T00:00:00Z", "source": "поиск", "white": None,
-            "videos": 1, "oldest_at": "2026-09-25T00:00:00+00:00"})
+            "videos": 1, "oldest_at": "2026-09-25T00:00:00+00:00", "median_views": 77,
+            "channel_views": None, "top_likes": None})
         # "b" failed before it found anything, so only "a" has a funnel row
         self.assertEqual(self.query("SELECT run_at, keyword, found, blacklisted, ta, live_or_bad, too_short, qualified, channels, anomalies, cut FROM funnel"), [{
             "run_at": run_at, "keyword": "a", "found": 8, "blacklisted": 0, "ta": 0, "live_or_bad": 1,
@@ -2049,7 +2189,7 @@ class RunTest(RunCase):
                     con.execute(row)
                 self.run_finder(["a"], NOW)
                 tables = {r["name"] for r in self.query("SELECT name FROM sqlite_master WHERE type = 'table'")}
-                self.assertEqual(tables, {"runs", "snapshots", "funnel", "video_views", "suggest_hits", "crawled"})
+                self.assertEqual(tables, {"runs", "snapshots", "funnel", "video_views", "suggest_hits", "crawled", "finds"})
                 self.assertEqual(set(self.snapshots()), {"C_new", "C_young"})  # the old row is gone, not migrated
 
     def test_a_blacklisted_keyword_is_never_searched(self):
@@ -2083,12 +2223,12 @@ class RunTest(RunCase):
         self.assertEqual((stats["quota_hit"], self.funnel()["a"]["probe"]), (False, 0))
         self.assertEqual(self.funnel()["a"]["searches"], 5)
 
-    def test_each_due_phrase_finishes_its_window_before_the_next_phrase(self):
+    def test_every_due_phrase_gets_its_first_page_before_any_phrase_gets_a_second(self):
         self.fake.search = {("a", None): search_page(["v_new"], "a2"),
                             ("a", "a2"): search_page(["v_young"]), ("b", None): search_page(["v_new"])}
         stats = self.run_finder(["a", "b"], NOW)
         calls = [p for ep, p in self.fake.calls if ep == "search"]
-        self.assertEqual([p["q"] for p in calls], ["a", "a", "b"])
+        self.assertEqual([p["q"] for p in calls], ["a", "b", "a"])
         self.assertEqual({(p["publishedAfter"], p["publishedBefore"]) for p in calls},
                          {("2026-09-05T03:00:00Z", "2026-10-05T03:00:00Z")})
         self.assertFalse(stats["quota_hit"])
@@ -2124,9 +2264,9 @@ class RunTest(RunCase):
             stats = self.run_finder(["a", "d", "c"], NOW)
         self.assertEqual([r.getMessage() for r in logs.records], [SEARCH_STOPPED % (2, 3, "rateLimitExceeded", 8)])
         self.assertTrue(stats["quota_hit"])
-        self.assertEqual(stats["keywords"], 2)
+        self.assertEqual(stats["keywords"], 3)  # all three had their first page: the second page of d is what failed
         rows = self.funnel()
-        self.assertEqual(list(rows), ["a", "d"])  # c was never searched
+        self.assertEqual(sorted(rows), ["a", "c", "d"])
         self.assertEqual((rows["a"]["cut"], rows["d"]["cut"]), (0, 1))
         self.assertEqual(rows["d"]["found"], 2)  # what the first page returned still counts
 
@@ -2140,7 +2280,7 @@ class RunTest(RunCase):
         stats, messages = self.run_with_search_error_on_b(http_error(429, "rateLimitExceeded"))
         self.assertEqual(messages, [SEARCH_STOPPED % (2, 3, "rateLimitExceeded", 8)])
         self.assertTrue(stats["quota_hit"])  # an exhausted search bucket answers 429 rateLimitExceeded, not "quota"
-        self.assertEqual(self.searches(), ["a", "a"])  # b raised, c never searched
+        self.assertEqual(self.searches(), ["a"])  # b raised on its first page, c never searched, a's second page is not tried
         self.assertEqual(set(self.snapshots()), {"C_new", "C_young"})
 
     def test_other_http_errors_mid_run_are_not_quota(self):
@@ -2161,19 +2301,54 @@ class RunTest(RunCase):
         self.assertFalse(stats["quota_hit"])
         self.assertEqual(set(self.snapshots()), {"C_new", "C_young"})
 
-    def test_channel_checks_stop_at_an_error_and_keep_confirmed_anomalies(self):
+    def test_a_channel_whose_check_fails_is_skipped_and_the_others_are_checked(self):
         self.fake.playlists[("UULF_old", None)] = ("error", 503, "backendError")  # 2nd of the 4 big channels
         with self.assertLogs("finder", level="WARNING") as logs:
             stats = self.run_finder(["a"], NOW)
         self.assertEqual([(r.levelno, r.getMessage()) for r in logs.records],
-                         [(logging.WARNING, CHECKS_STOPPED % (2, 4, "backendError"))])
-        self.assertEqual((stats["channels"], stats["anomalies"]), (4, 1))
-        self.assertEqual(set(self.snapshots()), {"C_new"})  # the one confirmed before the error is stored
-        self.assertEqual([r[2] for r in self.sheet(NOW)[1:]], ["https://www.youtube.com/@newlofi"])
-        self.assertEqual(self.fake.playlists_requested(), ["UULF_new", "UULF_old"])  # the 3rd and 4th are never requested
-        self.assertEqual(self.query("SELECT run_at FROM runs"), [{"run_at": finder.stamp(NOW)}])
+                         [(logging.WARNING, SKIPPED_CHECK % ("https://www.youtube.com/channel/C_old", "backendError"))])
+        self.assertEqual((stats["channels"], stats["anomalies"]), (4, 2))
+        self.assertEqual(set(self.snapshots()), {"C_new", "C_young"})  # the 3rd and 4th are checked after the error
+        self.assertEqual(self.fake.playlists_requested(), ["UULF_new", "UULF_old", "UULF_many", "UULF_young"])
+        self.assertEqual(self.query("SELECT complete FROM runs"), [{"complete": 0}])
 
-    def test_a_network_error_in_top_video_stops_the_checks_too(self):
+    def test_only_the_phrases_of_a_skipped_channel_are_read_again(self):
+        self.fake.search = {("a", None): search_page(["v_new"]), ("b", None): search_page(["v_young"])}
+        self.fake.playlists[("UULF_new", None)] = ("error", 503, "backendError")
+        with self.assertLogs("finder", level="WARNING"):
+            self.run_finder(["a", "b"], NOW)
+        self.assertEqual(list(self.funnel()), ["b"])  # the probe of "a" holds the skipped channel: it leaves no row
+        self.assertEqual(set(self.snapshots()), {"C_young"})
+        self.fake.playlists[("UULF_new", None)] = page(["2026-09-30T00:00:00Z", "2026-08-20T10:00:00Z"], ids=["v_new", "u_new_a"])
+        self.fake.calls.clear()
+        self.run_finder(["a", "b"], NOW + timedelta(hours=1))
+        self.assertEqual(self.searches(), ["a"])  # "b" was done
+        self.assertEqual(set(self.snapshots(NOW + timedelta(hours=1))), {"C_new", "C_young"})
+
+    def run_seven(self, failing, code=503, reason="backendError"):
+        """Seven young channels A to G; the long-video playlist of each channel in `failing` answers with an error."""
+        self.fake = young_channels(*[(name, 2000, 10, 20) for name in "ABCDEFG"])
+        for name in failing:
+            self.fake.playlists[("UULF_" + name, None)] = ("error", code, reason)
+        with self.assertLogs("finder", level="WARNING") as logs:
+            self.run_finder(["t"], NOW)
+        return [r.getMessage() for r in logs.records]
+
+    def test_five_failed_checks_in_a_row_stop_the_checks(self):
+        self.assertEqual(self.run_seven("ABCDE")[-1], CHECKS_STOPPED % (5, 7, "backendError"))
+        self.assertEqual(self.fake.playlists_requested(), ["UULF_" + name for name in "ABCDE"])
+
+    def test_a_good_check_between_failures_resets_the_count(self):
+        messages = self.run_seven("ABCEF")  # D is fine: never five failures in a row
+        self.assertEqual(len(messages), 5)
+        self.assertFalse(any(message.startswith("Ничего делать не нужно: проверка") for message in messages))
+        self.assertEqual(len(self.fake.playlists_requested()), 7)
+
+    def test_a_refusal_stops_the_checks_at_once(self):
+        self.assertEqual(self.run_seven("B", 429, "rateLimitExceeded")[-1], CHECKS_STOPPED % (2, 7, "rateLimitExceeded"))
+        self.assertEqual(self.fake.playlists_requested(), ["UULF_A", "UULF_B"])
+
+    def test_a_network_error_in_top_video_skips_that_channel_too(self):
         self.fake = young_channels(("A", 2000, 10, 20), ("B", 3000, 10, 20), ("C", 4000, 10, 20))
         inner = self.fake
 
@@ -2185,10 +2360,10 @@ class RunTest(RunCase):
         with mock.patch.object(finder, "api", flaky), self.assertLogs("finder", level="WARNING") as logs:
             stats = finder.run(["t"], [], self.folder, NOW)
         self.assertEqual([(r.levelno, r.getMessage()) for r in logs.records],
-                         [(logging.WARNING, CHECKS_STOPPED % (2, 3, "backendError"))])
-        self.assertEqual((stats["channels"], stats["anomalies"]), (3, 1))
-        self.assertEqual(set(self.snapshots()), {"C_A"})  # confirmed before the error: kept; B has none; C never checked
-        self.assertEqual(inner.playlists_requested(), ["UULF_A", "UULF_B"])
+                         [(logging.WARNING, SKIPPED_CHECK % ("https://www.youtube.com/channel/C_B", "backendError"))])
+        self.assertEqual((stats["channels"], stats["anomalies"]), (3, 2))
+        self.assertEqual(set(self.snapshots()), {"C_A", "C_C"})  # B has none; C is checked after it
+        self.assertEqual(inner.playlists_requested(), ["UULF_A", "UULF_B", "UULF_C"])
         self.assertTrue((self.folder / "last_ok.txt").exists())
 
     def test_malformed_api_items_never_abort_the_run(self):
@@ -2420,7 +2595,7 @@ class RefreshTest(RunCase):
 
 
 class CursorWorkbookContractTest(unittest.TestCase):
-    def test_phrase_sheet_has_27_cells_first_seen_dates_and_the_newest_active_block(self):
+    def test_phrase_sheet_has_31_cells_first_seen_dates_and_the_newest_active_block(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             db = folder / "finder.db"
@@ -2461,9 +2636,9 @@ class CursorWorkbookContractTest(unittest.TestCase):
         name, widths, rows = sheets[0]
 
         self.assertEqual(name, "Фразы")
-        self.assertEqual(len(finder.PHRASE_HEAD), 27)
+        self.assertEqual(len(finder.PHRASE_HEAD), 31)
         self.assertEqual(widths, finder.PHRASE_WIDTHS)
-        self.assertTrue(all(len(row) == 27 for row in rows))
+        self.assertTrue(all(len(row) == 31 for row in rows))
         newest = {row[1]: row for row in rows[1:] if row[0] == finder.label(finder.stamp(latest))}
         self.assertEqual(set(newest), {"quiet", "x", "y"})
         self.assertEqual(newest["x"][2], finder.label(finder.stamp(oldest))[:10])
@@ -2517,15 +2692,16 @@ class AddedDateWorkbookTest(unittest.TestCase):
             for tab_name in TAB_NAMES:
                 rows = book[tab_name]
                 self.assertEqual(rows[0], finder.ANOMALY_HEAD)
-                self.assertTrue(all(len(row) == 12 for row in rows))
-                for row in rows[1:]:
+                # the empty last cells («Найден фразами», the two of views and likes) are not written
+                self.assertTrue(all(len(finder.ANOMALY_HEAD) - 3 <= len(row) <= len(finder.ANOMALY_HEAD) for row in rows))
+                for row in map(core, rows[1:]):
                     expected_at = instants[0] if row[2] == url("C_repeat") else instants[-1]
                     self.assertEqual(row[11], finder.label(finder.stamp(expected_at))[:10], tab_name)
 
             for at in instants:
                 sheet = book[finder.label(finder.stamp(at))]
                 self.assertEqual(sheet[0], [*finder.ANOMALY_HEAD, "Вкладки"])
-                by_url = {row[2]: row for row in sheet[1:]}
+                by_url = {row[2]: row for row in map(core, sheet[1:])}
                 self.assertEqual(by_url[url("C_repeat")][11], finder.label(finder.stamp(instants[0]))[:10])
                 if at == instants[-1]:
                     self.assertEqual(by_url[url("C_new")][11], finder.label(finder.stamp(instants[-1]))[:10])
@@ -2549,7 +2725,7 @@ class AddedDateWorkbookTest(unittest.TestCase):
             self.assertTrue(finder.write_table(folder))
             rows = dict(read_xlsx(folder / finder.TABLE))[finder.label(run_at)]
             self.assertEqual(rows[0], [*finder.ANOMALY_HEAD, "Вкладки"])
-            self.assertEqual(rows[1][11], finder.label(run_at)[:10])
+            self.assertEqual(core(rows[1])[11], finder.label(run_at)[:10])
 
 
 class WorkbookTest(RunCase):
@@ -2560,10 +2736,11 @@ class WorkbookTest(RunCase):
         self.assertEqual([name for name, _ in book],
                          ["Фразы", "Подсказки", *TAB_NAMES, finder.label(finder.stamp(LATER)), finder.label(finder.stamp(NOW))])
         self.assertEqual([rows[0] for _, rows in book],
-                         [PHRASE_HEADER, SUGGEST_HEADER, *[ANOMALY_HEADER] * 4, RUN_HEADER, RUN_HEADER])
+                         [PHRASE_HEADER, SUGGEST_HEADER, *[with_heat(ANOMALY_HEADER)] * 4, with_heat(RUN_HEADER), with_heat(RUN_HEADER)])
         active, widths = layout(self.folder / finder.TABLE)
         self.assertEqual(active, "2")  # «Аномалии 1»
-        self.assertEqual(widths, [PHRASE_WIDTHS, SUGGEST_WIDTHS, *[ANOMALY_WIDTHS] * 4, RUN_WIDTHS, RUN_WIDTHS])
+        heat_widths = lambda widths: with_heat(widths, HEAT_WIDTHS)
+        self.assertEqual(widths, [PHRASE_WIDTHS, SUGGEST_WIDTHS, *[heat_widths(ANOMALY_WIDTHS)] * 4, heat_widths(RUN_WIDTHS), heat_widths(RUN_WIDTHS)])
 
     def test_a_workbook_without_any_run_opens_on_the_phrases(self):
         with closing(sqlite3.connect(self.db)) as con:
@@ -2575,15 +2752,18 @@ class WorkbookTest(RunCase):
     def test_a_run_sheet_has_the_exact_values_and_the_link_is_a_hyperlink(self):
         self.run_finder(["a"], NOW)
         # both have more subscribers than their top video has views: the star
-        young = [50, "*", url("C_young"), 1800, 36, 1, 77, "v_young", "2026-09-25", None, "поиск", finder.label(finder.stamp(NOW))[:10]]  # 1800 / 36 / sqrt(1)
+        young = [50, "*", url("C_young"), 1800, 36, 1, 77, "v_young", "2026-09-25", None, "поиск", finder.label(finder.stamp(NOW))[:10],
+                 "a (0.27 видео в сутки, архианомалия)", None, None]  # 1800 / 36 / sqrt(1)
         new = [37.6, "*", "https://www.youtube.com/@newlofi", 2500, 47, 2, 900, 'Rain, "Lofi" & Chill', "2026-09-30",
-               None, "поиск", finder.label(finder.stamp(NOW))[:10]]  # 2500 / 47 / sqrt(2) = 37.61: the two long videos count
+               None, "поиск", finder.label(finder.stamp(NOW))[:10],
+               "a (0.27 видео в сутки, архианомалия)", 1857.4, 50]  # 2500 / 47 / sqrt(2) = 37.61: the two long videos count;
+        # 123456 views / 47 / sqrt(2) = 1857.4; 45 likes on 900 views = 50 in a thousand
         self.assertEqual(self.sheet(NOW), [RUN_HEADER, [*young, "1, 2"], [*new, "1, 2"]])
         for number, rows in ((1, [young, new]), (2, [young, new]), (3, []), (4, [])):  # both are young: tabs 1 and 2
-            self.assertEqual(self.tab(number), [ANOMALY_HEADER, *rows], number)
+            self.assertEqual([padded(r, 15) for r in self.tab(number)], [ANOMALY_HEADER, *rows], number)
         with zipfile.ZipFile(self.folder / finder.TABLE) as z:
             sheet = ET.fromstring(z.read("xl/worksheets/sheet7.xml"))  # the phrases, suggestions, four tabs, then the run
-        link = sheet.find(".//m:c[@r='C3']", NS)
+        link = sheet.find(".//m:c[@r='%s3']" % chr(65 + URL), NS)  # the url comes after the columns of Heat
         self.assertEqual(link.find("m:f", NS).text, 'HYPERLINK("https://www.youtube.com/@newlofi")')
 
     def test_rows_are_sorted_by_score_not_by_subscribers(self):
@@ -2617,7 +2797,7 @@ class WorkbookTest(RunCase):
         fresh = [50, "*", url("C_Fresh"), 3000, 60, 1]  # 3000 subscribers / 60 days since it was created
         bought = [300, "*", url("C_Bought"), 9000, 30, 1]  # 9000 / 30 days since its first long video
         self.assertEqual([r[:6] for r in self.sheet(NOW)[1:]], [bought, fresh])
-        self.assertEqual([r[12] for r in self.sheet(NOW)[1:]], ["3, 4", "1, 2"])  # young and old never mix
+        self.assertEqual([r[15] for r in self.sheet(NOW)[1:]], ["3, 4", "1, 2"])  # young and old never mix
         self.assertEqual([[r[:6] for r in self.tab(n)[1:]] for n in (1, 2, 3, 4)], [[fresh], [fresh], [bought], [bought]])
 
     def test_a_channel_under_a_day_old_is_one_day_old_and_scores_its_subscribers(self):
@@ -2653,6 +2833,7 @@ class WorkbookTest(RunCase):
         self.assertEqual(len(self.query("SELECT * FROM runs")), 3)  # the database keeps all of them
 
     def test_two_runs_with_the_same_label_give_one_sheet_the_newer(self):
+        self.fake.search[("a", None)] = search_page(["v_new", "v_young"])  # one page: "a" is read to the end in the first pass
         with self.assertLogs("finder", level="WARNING"):
             self.run_finder(["a", "b"], NOW)  # "b" hits the spent quota: an incomplete run, so another may follow
         self.fake.channels["C_new"] = channel("C_new", 2600, "UU_new", video_count=12, custom_url="@newlofi")
@@ -2660,15 +2841,15 @@ class WorkbookTest(RunCase):
         self.run_finder(["a"], half_a_minute)
         book = self.book()
         self.assertEqual([name for name, _ in book], ["Фразы", "Подсказки", *TAB_NAMES, finder.label(finder.stamp(NOW))])
-        self.assertEqual({r[2]: r[3] for r in book[6][1][1:]}["https://www.youtube.com/@newlofi"], 2600)  # the newer run's
-        self.assertEqual({r[2]: r[3] for r in book[2][1][1:]}["https://www.youtube.com/@newlofi"], 2600)  # and its tab's
+        self.assertEqual({r[URL]: r[URL + 1] for r in book[6][1][1:]}["https://www.youtube.com/@newlofi"], 2600)  # the newer run's
+        self.assertEqual({r[URL]: r[URL + 1] for r in book[2][1][1:]}["https://www.youtube.com/@newlofi"], 2600)  # and its tab's
         self.assertEqual(len(book[0][1]), 1 + 1)  # both runs are in the phrases
 
     def test_phrase_rows_show_latest_visits_active_phrases_and_cut_history(self):
         self.fake.search[("d", None)] = search_page(["v_new", "v_old"], "d2")
         self.fake.search[("d", "d2")] = ("error", 429, "rateLimitExceeded")  # the second page fails
         with self.assertLogs("finder", level="WARNING"):
-            self.run_finder(["a", "d", "c"], NOW)
+            self.run_finder(["a", "d"], NOW)
         self.run_finder(["a"], (NOW + timedelta(days=7)))
         now_label, later_label = finder.label(finder.stamp(NOW)), finder.label(finder.stamp((NOW + timedelta(days=7))))
         self.assertEqual([self.phrases()[0], *[r[:2] + r[9:18] for r in self.phrases()[1:]]], [PHRASE_HEADER,
@@ -2926,6 +3107,25 @@ class PlaylistCrawlTest(unittest.TestCase):
         self.assertEqual(self.con.execute("SELECT links_at FROM crawled WHERE channel_id = 'C_kid'").fetchone(), (None,))
 
 
+class PlaylistChannelsTest(unittest.TestCase):
+    """playlist_channels(): at most PLAYLIST_CAP playlists of a channel are read."""
+
+    def read(self, cap):
+        fake = FakeAPI(owned={"C_me": {"PL%d" % n: ["A%d" % n] for n in range(1, 11)}})
+        with mock.patch.object(finder, "PLAYLIST_CAP", cap), mock.patch.object(finder, "api", fake):
+            return finder.playlist_channels("C_me"), fake.playlists_requested()
+
+    def test_it_reads_the_first_playlist_cap_playlists_and_no_more(self):
+        self.assertEqual(finder.PLAYLIST_CAP, 6)
+        ids, read = self.read(finder.PLAYLIST_CAP)
+        self.assertEqual(read, ["PL%d" % n for n in range(1, 7)])
+        self.assertEqual(ids, ["A%d" % n for n in range(1, 7)])
+
+    def test_zero_reads_them_all(self):
+        ids, read = self.read(0)
+        self.assertEqual((len(read), len(ids)), (10, 10))
+
+
 class CrawlTest(RunCase):
     """The walk through "featured channels" after the search. C_seed is found by the search phrase "t": a young
     channel with one 2-hour music upload. add() makes the others; sections say who features whom."""
@@ -2982,6 +3182,8 @@ class CrawlTest(RunCase):
 
     def test_a_young_music_channel_featured_by_a_found_channel_is_saved_with_its_parent_as_the_source(self):
         self.add("kid", subs=3000, age=30, views=800)
+        self.fake.channels["C_kid"]["statistics"]["viewCount"] = "9000"
+        self.fake.videos["u_kid"]["statistics"]["likeCount"] = "12"
         self.feature("seed", "kid")
         stats = self.run_finder()
         self.assertEqual((stats["anomalies"], stats["crawled"], stats["table"]), (1, 1, True))
@@ -2991,11 +3193,25 @@ class CrawlTest(RunCase):
             "run_at": finder.stamp(NOW), "channel_id": "C_kid", "url": url("C_kid"), "subs": 3000,
             "first_video_at": finder.stamp(datetime.fromisoformat(ago(30))), "top_views": 800, "top_title": "song kid",
             "top_published_at": "2026-10-06T12:00:00Z", "source": url("C_seed"), "white": None, "videos": 1,
-            "oldest_at": finder.stamp(datetime.fromisoformat(ago(30)))})
+            "oldest_at": finder.stamp(datetime.fromisoformat(ago(30))), "median_views": 800,
+            "channel_views": 9000, "top_likes": 12})
         self.assertEqual(snaps["C_seed"]["source"], "поиск")
         self.assertEqual(self.crawl_logs(), [CRAWL_DONE % (2, 1, 0, QUEUE_EMPTY)])  # the seed and the kid were opened
         self.assertEqual(self.query("SELECT complete FROM runs"), [{"complete": 1}])
         self.assertEqual(self.funnel()["t"]["anomalies"], 1)  # the funnel is the search's: the crawl has no row in it
+
+    def test_a_refusal_in_the_middle_of_the_kids_leaves_the_channel_due_for_the_next_run(self):
+        for name in ("K1", "K2", "K3"):
+            self.add(name)
+        self.feature("seed", "K1", "K2", "K3")
+        self.raise_on[("playlistItems", "UULF_K2")] = http_error(429, "rateLimitExceeded")  # K2's check is refused
+        self.run_finder()
+        self.assertEqual(set(self.snapshots()), {"C_seed", "C_K1"})
+        self.assertEqual(self.query("SELECT links_at FROM crawled WHERE channel_id = 'C_seed'"), [{"links_at": None}])
+        self.raise_on.clear()
+        later = NOW + timedelta(hours=21)
+        self.run_finder(now=later)
+        self.assertEqual(set(self.snapshots(later)), {"C_seed", "C_K1", "C_K2", "C_K3"})  # the kids were not given up for 14 days
 
     def test_the_run_sheet_shows_the_crawled_channel_with_its_source_as_a_link(self):
         self.add("kid", subs=3000, age=30)
@@ -3144,6 +3360,67 @@ class CrawlTest(RunCase):
                          {"C_seed": None, "C_B": None, "C_C": "США", "C_G": "США"})
         self.assertEqual(stats["crawled"], 3)
         self.assertEqual([r[2] for r in self.sheet(NOW)[1:]], [url("C_C"), url("C_G"), url("C_B"), url("C_seed")])
+
+    def test_among_equal_ranks_a_channel_that_was_an_anomaly_is_opened_before_a_young_plain_one(self):
+        self.fake.search[("t", None)] = search_page(["u_seed", "u_S", "u_P"])
+        self.add_old("S", subs=3000)                                        # old, first long video 40 days ago: an anomaly
+        self.add("P")                                                       # young, but no long video: not an anomaly
+        self.fake.playlists[("UULF_P", None)] = ("error", 404, "playlistNotFound")
+        self.run_finder()
+        self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_S", "C_P"])  # P is young, yet S was an anomaly
+
+    def test_crawl_heat_off_keeps_the_plain_order(self):
+        self.fake.search[("t", None)] = search_page(["u_seed", "u_S", "u_P"])
+        self.add_old("S", subs=3000)
+        self.add("P")
+        self.fake.playlists[("UULF_P", None)] = ("error", 404, "playlistNotFound")
+        with mock.patch.object(finder, "CRAWL_HEAT", False):
+            self.run_finder()
+        self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_P", "C_S"])  # young P before old S, as before
+
+    def test_a_channel_an_anomaly_links_to_goes_before_a_plain_seed_that_is_nearer_the_search(self):
+        self.fake.search[("t", None)] = search_page(["u_seed", "u_Q"])
+        self.add("Q", age=200)                                              # a plain seed of the search
+        self.add("A", age=200)                                              # featured by the anomaly C_seed, one step out
+        self.feature("seed", "A")
+        self.run_finder()
+        self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_A", "C_Q"])
+        self.assertEqual(self.query("SELECT parent FROM crawled WHERE channel_id = 'C_A'"), [{"parent": "C_seed"}])
+        self.assertEqual(self.query("SELECT parent FROM crawled WHERE channel_id = 'C_Q'"), [{"parent": None}])
+
+    def test_the_kids_of_an_anomaly_the_walk_has_just_found_are_hot_too(self):
+        self.add("P1", age=200, title="USA Piano")                          # plain, the USA: opened before A1
+        self.add("A1")                                                      # young: an anomaly the walk finds
+        self.add("kidP", age=200)
+        self.add("kidA", age=200)
+        self.feature("seed", "P1", "A1")
+        self.feature("P1", "kidP")
+        self.feature("A1", "kidA")
+        self.run_finder(white=WHITE)
+        # kidP was queued first, but it is a kid of a plain channel; kidA is a kid of the anomaly A1
+        self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_P1", "C_A1", "C_kidA", "C_kidP"])
+
+    def test_the_log_counts_what_was_opened_and_found_by_nearness_to_an_anomaly(self):
+        self.add("K")                                                       # a young anomaly the seed features
+        self.add("O", age=200)                                              # a plain old channel it features too
+        self.feature("seed", "K", "O")
+        self.run_finder()
+        line = next(text for _, text in self.logs if text.startswith("Очередь обхода"))
+        self.assertEqual(line, "Очередь обхода по близости к аномалиям (сами, их ссылки, прочие): "
+                               "открыто 2/1/0, проверено каналов 2/0/0, находок 1/0/0")
+
+    def test_a_queued_channel_comes_back_from_the_table_with_its_parent_and_its_heat(self):
+        fake = FakeAPI()
+        with closing(sqlite3.connect(":memory:")) as con:
+            finder.prepare(con)
+            con.execute("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at) VALUES (?, 'C_hot', 'u', 1, 'f')",
+                        (finder.stamp(NOW),))
+            for name, parent in (("C_plain", None), ("C_kid", "C_hot")):  # the plain one was queued first
+                con.execute("INSERT INTO crawled (channel_id, url, rank, young, parent) VALUES (?, ?, 3, 0, ?)",
+                            (name, url(name), parent))
+            with mock.patch.object(finder, "api", fake):
+                finder.crawl(con, [], set(), [], finder.NO_TA, [], NOW - timedelta(days=90), finder.stamp(NOW))
+        self.assertEqual(fake.sections_requested(), ["C_kid", "C_plain"])
 
     def test_the_white_rank_of_a_young_channel_is_the_better_of_its_own_and_its_uploads(self):
         self.add("T", video_title="Musique douce")                          # France, by its top video only
@@ -3463,12 +3740,57 @@ class CrawlTest(RunCase):
                                     CRAWL_PROGRESS % (100, 1, 100, 4 + seed_node + 99 * 2)])
         self.assertEqual(self.crawl_logs()[-1], CRAWL_DONE % (101, 100, 0, QUEUE_EMPTY))
 
+    def test_the_crawl_stops_when_its_minutes_are_up_and_the_queue_waits_for_the_next_run(self):
+        self.chain(6)
+        clock = mock.Mock()
+        clock.monotonic.side_effect = finder.itertools.count(0, 60)  # the crawl starts at 0 s; each look at the clock is a minute on
+        with mock.patch.object(finder, "CRAWL_MINUTES", 3), mock.patch.object(finder, "time", clock):
+            stats = self.run_finder()
+        self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_K1"])  # looks at 60 s and 120 s open; 180 s is the end
+        self.assertEqual(self.crawl_logs(), [CRAWL_DONE % (2, 2, 0, "вышло время: 3 мин")])
+        self.assertEqual(stats["crawled"], 2)
+        waiting = self.query("SELECT channel_id FROM crawled WHERE links_at IS NULL ORDER BY channel_id")
+        self.assertEqual(waiting, [{"channel_id": "C_K2"}])  # found and queued, never opened
+
+    def test_the_crawl_stops_after_crawl_dry_opened_channels_in_a_row_without_an_anomaly(self):
+        names = ["O%d" % n for n in range(1, 6)]
+        for name in names:
+            self.add(name, age=200)  # old, first long video old: walked on from, never an anomaly
+        self.feature("seed", *names)
+        with mock.patch.object(finder, "CRAWL_DRY", 3):
+            self.run_finder()
+        self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_O1", "C_O2"])
+        self.assertEqual(self.crawl_logs(), [CRAWL_DONE % (3, 0, 0, "каналов подряд без аномалий: 3")])
+
+    def test_a_new_anomaly_starts_the_dry_count_again(self):
+        self.add("Y")  # young: an anomaly, and young channels are opened first
+        for name in ("O1", "O2", "O3"):
+            self.add(name, age=200)
+        self.feature("seed", "O1", "Y", "O2", "O3")
+        with mock.patch.object(finder, "CRAWL_DRY", 2):
+            self.run_finder()
+        # the seed finds Y; then Y and O1 are two dry channels, and the third look at the count ends it
+        self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_Y", "C_O1"])
+        self.assertEqual(self.crawl_logs(), [CRAWL_DONE % (3, 1, 0, "каналов подряд без аномалий: 2")])
+
+    def test_zero_turns_both_new_stops_off(self):
+        names = ["O%d" % n for n in range(1, 8)]
+        for name in names:
+            self.add(name, age=200)
+        self.feature("seed", *names)
+        clock = mock.Mock()
+        clock.monotonic.side_effect = finder.itertools.count(0, 3600)  # an hour per look
+        with (mock.patch.object(finder, "CRAWL_DRY", 0), mock.patch.object(finder, "CRAWL_MINUTES", 0),
+              mock.patch.object(finder, "time", clock)):
+            self.run_finder()
+        self.assertEqual(self.crawl_logs(), [CRAWL_DONE % (8, 0, 0, QUEUE_EMPTY)])
+
     def test_the_table_is_pushed_before_the_crawl_and_again_after_it(self):
         self.add("kid")
         self.feature("seed", "kid")
         pushed = []
         def capture(sheets):
-            pushed.append(([row[2] for row in sheets[2][2][1:]], sheets[1]))
+            pushed.append(([row[URL] for row in sheets[2][2][1:]], sheets[1]))
 
         with mock.patch.object(finder, "push_sheets", capture):
             self.run_finder()
@@ -3574,6 +3896,92 @@ class BannedRunTest(RunCase):
         self.assertEqual(self.fake.handles_requested(), [])
 
 
+class HeatTest(RunCase):
+    """The Heat columns after the "*" (finder.heat_cells): Heat, Разгон, Охват, Просмотры за сутки. Score never moves."""
+
+    T = datetime(2026, 10, 9, 12, tzinfo=timezone.utc)
+    TOP = "2026-09-20T00:00:00Z"
+
+    def cells(self, trail=(), subs=2000, age=40, views=50000, published=TOP, median=None):
+        """heat_cells of a channel of `age` days with `subs`, a top video of `views` and uploads of `median` views;
+        trail: (hours ago, subs, views)."""
+        snapshot = {"subs": subs, "age": age, "top_views": views, "top_published_at": published, "median_views": median}
+        trail = [(self.T - timedelta(hours=h), s, v, self.TOP) for h, s, v in trail]
+        return finder.heat_cells(snapshot, self.T, trail)
+
+    def test_the_columns_and_their_widths_agree(self):
+        self.assertEqual(len(finder.ANOMALY_HEAD), len(finder.ANOMALY_WIDTHS))
+        self.assertEqual(finder.ANOMALY_HEAD[1:URL], ["*", *HEAT_HEADER])
+        self.assertEqual(finder.ANOMALY_WIDTHS[2:URL], HEAT_WIDTHS)
+        self.assertEqual(finder.HEAT_HEAD, HEAT_HEADER)
+
+    def test_without_an_earlier_snapshot_only_the_reach_counts(self):
+        self.assertEqual(self.cells(), [1.0, None, 25.0, None, None])  # 50 000 views / 2000 subscribers = the norm
+        self.assertEqual(self.cells(views=None), [None] * 5)  # no top video known: nothing to say
+        self.assertEqual(self.cells([(10, 1900, 40000)]), [1.0, None, 25.0, None, None])  # 10 hours old: too fresh
+
+    def test_a_channel_as_fast_as_ever_has_a_razgon_of_one(self):
+        # 50 subscribers a day for 40 days; 100 gained in the 2 days since the baseline: 1.0. The top video: 5000 views a day
+        self.assertEqual(self.cells([(48, 1900, 40000)]), [1.0, 1.0, 25.0, 5000.0, None])
+
+    def test_a_faster_channel_has_a_razgon_above_one_and_heat_multiplies_it(self):
+        self.assertEqual(self.cells([(48, 1600, 40000)]), [3.0, 3.0, 25.0, 5000.0, None])  # (400 + 50) / (50 * (2 + 1))
+        self.assertEqual(self.cells([(48, 1600, 40000)], views=10 ** 7)[0], 12.0)  # reach 5000: capped at 4, times 3
+
+    def test_a_short_span_is_pulled_to_one_and_lost_subscribers_do_not_count_below_zero(self):
+        self.assertEqual(self.cells([(24, 2000, 49000)])[1], 0.5)   # no gain in a day: 50 / (50 * 2)
+        self.assertEqual(self.cells([(24, 2100, 49000)])[1], 0.5)   # 100 lost count as none
+
+    def test_a_cheap_top_video_pulls_heat_to_the_floor(self):
+        self.assertEqual(self.cells(views=10), [0.25, None, 0.005, None, None])  # old subscribers: reach 0.005
+        self.assertEqual(self.cells([(48, 1600, 5)], views=10)[0], 0.75)   # 0.25 for the reach times 3 for the pace
+
+    def test_the_baseline_is_the_oldest_snapshot_between_20_hours_and_7_days(self):
+        trail = [(300, 100, 1), (100, 1800, 30000), (30, 1950, 45000), (5, 1990, 49000)]
+        # 300 h is older than 7 days, 5 h is too fresh: 100 h it is, 200 gained in 4.1667 days
+        self.assertEqual(self.cells(trail)[1], 0.968)  # (200 + 50) / (50 * (4.1667 + 1))
+        self.assertEqual(self.cells(trail)[3], 4800.0)  # 20 000 views in 4.1667 days
+
+    def test_stability_is_the_median_over_the_top_and_empty_without_a_median(self):
+        self.assertEqual(self.cells(median=10000)[4], 0.2)     # one hit carries the channel: 10 000 of 50 000
+        self.assertEqual(self.cells(median=50000)[4], 1.0)     # every upload pulls like the top one
+        self.assertEqual(self.cells(median=0)[4], 0.0)
+        self.assertEqual(self.cells(views=0, median=0)[4], None)  # no views at all: nothing to divide
+
+    def test_a_new_top_video_has_no_pace(self):
+        snapshot = {"subs": 2000, "age": 40, "top_views": 50000, "top_published_at": "2026-10-01T00:00:00Z"}
+        trail = [(self.T - timedelta(hours=48), 1900, 40000, self.TOP)]
+        self.assertEqual(finder.heat_cells(snapshot, self.T, trail)[3], None)
+
+    def test_the_constants_switch_the_trend_and_the_cap_off(self):
+        with mock.patch.object(finder, "HEAT_DAYS", 0):
+            self.assertEqual(self.cells([(48, 1600, 40000)]), [1.0, None, 25.0, None, None])
+        with mock.patch.object(finder, "HEAT_CAP", 1.0):
+            self.assertEqual(self.cells([(48, 1600, 40000)], views=10 ** 7)[0], 1.0)
+
+    def test_the_sheets_show_heat_after_the_star_and_score_is_untouched(self):
+        with closing(sqlite3.connect(self.db)) as con, con:
+            finder.prepare(con)
+            for hours, subs, views in ((26, 1900, 40000), (0, 2000, 50000)):
+                at = NOW - timedelta(hours=hours)
+                con.execute("INSERT INTO runs (run_at, complete) VALUES (?, 1)", (finder.stamp(at),))
+                con.execute("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views, top_title,"
+                            " top_published_at, source, white, videos, oldest_at) VALUES (?, 'C_h', ?, ?, ?, ?, 't', ?, ?, NULL, 1, ?)",
+                            (finder.stamp(at), url("C_h"), subs, finder.stamp(NOW - timedelta(days=40)), views,
+                             "2026-09-01T00:00:00Z", finder.FROM_SEARCH, finder.stamp(NOW - timedelta(days=40))))
+        self.assertTrue(finder.write_table(self.folder))
+        book = dict(self.book())
+        head, row = book[TAB_NAMES[0]][0], book[TAB_NAMES[0]][1]
+        self.assertEqual(head[:URL], ["Score", "*", *HEAT_HEADER])
+        self.assertEqual(row[:2], [50, None])  # 2000 / 40: the score is what it was
+        lifetime = 2000 / 40
+        momentum = (100 + lifetime) / (lifetime * (26 / 24 + 1))
+        self.assertEqual(row[2:URL], [float("%.3g" % momentum), float("%.3g" % momentum), 25.0, float("%.3g" % (10000 / (26 / 24))), None])  # no median stored
+        self.assertEqual(book[finder.label(finder.stamp(NOW))][1][2:URL], row[2:URL])  # the run's own sheet agrees
+        older = book[finder.label(finder.stamp(NOW - timedelta(hours=26)))][1]
+        self.assertEqual(older[2:URL], [0.842, None, 21.1, None, None])  # as of that run, nothing earlier: no trend, 40 000 / 1900 views a subscriber
+
+
 class StarTest(RunCase):
     """The column "*" right after the score: more subscribers than the top video has views."""
 
@@ -3602,11 +4010,11 @@ class StarTest(RunCase):
             con.execute("UPDATE runs SET run_at = ?", (finder.stamp(NOW - timedelta(days=1)),))
         self.store(("C_new_run", 1000, 10, None, None, 1))
         finder.write_table(self.folder)
-        older = [padded(r) for r in dict(self.book())[finder.label(finder.stamp(NOW - timedelta(days=1)))]]
+        older = [core(padded(r, 16 + len(HEAT_HEADER))) for r in dict(self.book())[finder.label(finder.stamp(NOW - timedelta(days=1)))]]
         self.assertEqual(older[0][:3], ["Score", "*", "Ссылка на канал"])
         self.assertEqual({r[2]: r[1] for r in older[1:]}, stars)
         widths = layout(self.folder / finder.TABLE)[1]
-        self.assertEqual([w[:3] for w in widths[2:]], [[9, 3, 45]] * 6)  # four tabs and two run sheets
+        self.assertEqual([w[:2] + w[URL:URL + 1] for w in widths[2:]], [[9, 3, 45]] * 6)  # four tabs and two run sheets
 
     def test_the_google_sheet_gets_the_star_in_the_same_column(self):
         self.stored()
@@ -3616,10 +4024,10 @@ class StarTest(RunCase):
                 mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout=None: sent.append(request) or answer):
             finder.write_table(self.folder, push=True)
         tab = json.loads(sent[0].data)["sheets"][0]
-        self.assertEqual(tab["rows"][0][:3], ["Score", "*", "Ссылка на канал"])
-        self.assertEqual({r[2]: r[1] for r in tab["rows"][1:]},
+        self.assertEqual(core(tab["rows"][0])[:3], ["Score", "*", "Ссылка на канал"])
+        self.assertEqual({r[2]: r[1] for r in map(core, tab["rows"][1:])},
                          {'=HYPERLINK("%s")' % url(c): "*" if c == "C_less" else "" for c in ("C_less", "C_equal", "C_more", "C_none")})
-        self.assertEqual(tab["widths"][:3], [9, 3, 45])
+        self.assertEqual(core(tab["widths"])[:3], [9, 3, 45])
 
 
 class WhiteRunTest(RunCase):
@@ -3686,10 +4094,11 @@ class WhiteSheetTest(RunCase):
                          [(url("C_crawl"), "США", parent), (url("C_old_row"), None, "поиск"), (url("C_search"), None, "поиск")])
         with zipfile.ZipFile(self.folder / finder.TABLE) as z:
             sheet = ET.fromstring(z.read("xl/worksheets/sheet7.xml"))  # the phrases, suggestions, four tabs, then the run
-        link = sheet.find(".//m:c[@r='K2']", NS)  # the crawled channel comes first
+        source = chr(65 + 10 + len(HEAT_HEADER))  # the column "Найден через"
+        link = sheet.find(".//m:c[@r='%s2']" % source, NS)  # the crawled channel comes first
         self.assertEqual((link.get("t"), link.find("m:f", NS).text), ("str", 'HYPERLINK("%s")' % parent))
-        self.assertEqual(sheet.find(".//m:c[@r='K3']/m:is/m:t", NS).text, "поиск")  # plain text, not a link
-        self.assertEqual(layout(self.folder / finder.TABLE)[1][6], RUN_WIDTHS)
+        self.assertEqual(sheet.find(".//m:c[@r='%s3']/m:is/m:t" % source, NS).text, "поиск")  # plain text, not a link
+        self.assertEqual(layout(self.folder / finder.TABLE)[1][6], with_heat(RUN_WIDTHS, HEAT_WIDTHS))
 
     def test_the_google_sheet_gets_the_same_columns_and_order(self):
         parent = "https://www.youtube.com/@parent"
@@ -3700,9 +4109,9 @@ class WhiteSheetTest(RunCase):
                 mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout=None: sent.append(request) or answer):
             finder.write_table(self.folder, push=True, white_order=["США", "Германия"])
         run = json.loads(sent[0].data)["sheets"][0]
-        self.assertEqual((run["name"], run["widths"]), ("Аномалии 1", ANOMALY_WIDTHS))
-        self.assertEqual(run["rows"][0], ANOMALY_HEADER)
-        self.assertEqual([(r[2], r[9], r[10]) for r in run["rows"][1:]],
+        self.assertEqual((run["name"], run["widths"]), ("Аномалии 1", with_heat(ANOMALY_WIDTHS, HEAT_WIDTHS)))
+        self.assertEqual(run["rows"][0], with_heat(ANOMALY_HEADER))
+        self.assertEqual([(r[2], r[9], r[10]) for r in map(core, run["rows"][1:])],
                          [('=HYPERLINK("%s")' % url("C_b"), "Германия", '=HYPERLINK("%s")' % parent),
                           ('=HYPERLINK("%s")' % url("C_a"), "", "поиск")])
 
@@ -3723,7 +4132,7 @@ class TabSheetTest(RunCase):
         finder.write_table(self.folder)
         self.assertEqual([self.urls(n) for n in (1, 2, 3, 4)], [
             [url("y30")], [url(c) for c in ("y30", "y31", "y269")], [url("o30")], [url(c) for c in ("o30", "o31", "o269")]])
-        self.assertEqual({r[2]: r[12] for r in self.sheet(NOW)[1:]},  # the run's own sheet has them all, and says where
+        self.assertEqual({r[2]: r[15] for r in self.sheet(NOW)[1:]},  # the run's own sheet has them all, and says where
                          {url("y30"): "1, 2", url("y31"): "2", url("y269"): "2", url("y270"): None,
                           url("o30"): "3, 4", url("o31"): "4", url("o269"): "4", url("o270"): None})
 
@@ -3771,7 +4180,7 @@ class TabSheetTest(RunCase):
         finder.write_table(self.folder)
         self.assertEqual([self.urls(n) for n in (1, 2, 3, 4)], [[url("C_new_run")], [url("C_new_run")], [], []])
         book = dict(self.book())
-        self.assertEqual([r[2] for r in book[finder.label(finder.stamp(NOW - timedelta(days=1)))][1:]], [url("C_old_run")])
+        self.assertEqual([r[URL] for r in book[finder.label(finder.stamp(NOW - timedelta(days=1)))][1:]], [url("C_old_run")])
 
 
 class OldChannelTest(RunCase):
@@ -3791,7 +4200,8 @@ class OldChannelTest(RunCase):
         row = self.snapshots()["C_O"]
         self.assertEqual((row["first_video_at"], row["videos"], row["oldest_at"], row["source"]),
                          (finder.stamp(datetime.fromisoformat(ago(400))), 2, finder.stamp(datetime.fromisoformat(ago(60))), "поиск"))
-        old = [47.1, "*", url("C_O"), 4000, 60, 2, 10, "w_O", "2026-10-06", None, "поиск", finder.label(finder.stamp(NOW))[:10]]  # 4000 / 60 days / sqrt(2); w_O leads
+        old = [47.1, "*", url("C_O"), 4000, 60, 2, 10, "w_O", "2026-10-06", None, "поиск", finder.label(finder.stamp(NOW))[:10],
+               "t (0.067 видео в сутки, архианомалия)"]  # 4000 / 60 days / sqrt(2); w_O leads
         self.assertEqual([self.tab(n)[1:] for n in (3, 4)], [[old], [old]])
         self.assertEqual([r[2] for r in self.tab(1)[1:]], [url("C_Y")])  # young and old never mix
         self.assertEqual(self.funnel()["t"]["anomalies"], 2)
@@ -3854,7 +4264,7 @@ class PrepareTest(unittest.TestCase):
   first_video_at TEXT NOT NULL, top_views INTEGER, top_title TEXT, top_published_at TEXT,
   PRIMARY KEY (run_at, channel_id))"""
     ROW = "INSERT INTO snapshots VALUES ('2026-10-06T03:00:00+00:00', 'C_old', 'https://x', 5000, '2026-09-01T00:00:00+00:00', 7, 't', 'p')"
-    LATE = ["source", "white", "videos", "oldest_at"]  # the columns that came after the first layout, in this order
+    LATE = ["source", "white", "videos", "oldest_at", "median_views", "channel_views", "top_likes"]  # the columns that came after the first layout, in this order
 
     def columns(self, con):
         return [r[1] for r in con.execute("PRAGMA table_info(snapshots)")]
@@ -3862,9 +4272,9 @@ class PrepareTest(unittest.TestCase):
     def test_a_fresh_database_has_the_late_columns_at_the_end_of_snapshots(self):
         with closing(sqlite3.connect(":memory:")) as con:
             finder.prepare(con)
-            self.assertEqual(self.columns(con)[-4:], self.LATE)
+            self.assertEqual(self.columns(con)[-len(self.LATE):], self.LATE)
             self.assertEqual({r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")},
-                             {"runs", "snapshots", "funnel", "video_views", "suggest_hits", "crawled"})
+                             {"runs", "snapshots", "funnel", "video_views", "suggest_hits", "crawled", "finds"})
             self.assertEqual({r[1]: r[2] for r in con.execute("PRAGMA table_info(snapshots)")}["videos"], "INTEGER")
 
     def test_base_funnel_migrates_once_and_keeps_old_rows(self):
@@ -3887,7 +4297,7 @@ class PrepareTest(unittest.TestCase):
             con.execute(self.ROW)
             finder.prepare(con)
             finder.prepare(con)  # a second time finds nothing to add
-            self.assertEqual(self.columns(con)[-4:], self.LATE)
+            self.assertEqual(self.columns(con)[-len(self.LATE):], self.LATE)
             self.assertEqual(con.execute("SELECT channel_id, subs, top_views, source, white, videos, oldest_at FROM snapshots").fetchall(),
                              [("C_old", 5000, 7, None, None, None, None)])
             self.assertEqual({r[1]: r[2] for r in con.execute("PRAGMA table_info(snapshots)")}["videos"], "INTEGER")
@@ -3899,7 +4309,7 @@ class PrepareTest(unittest.TestCase):
             con.execute("ALTER TABLE snapshots ADD COLUMN white TEXT")
             con.execute(self.ROW.replace("'p')", "'p', 'поиск', 'США')"))
             finder.prepare(con)
-            self.assertEqual(self.columns(con)[-4:], self.LATE)
+            self.assertEqual(self.columns(con)[-len(self.LATE):], self.LATE)
             self.assertEqual(con.execute("SELECT source, white, videos, oldest_at FROM snapshots").fetchall(),
                              [("поиск", "США", None, None)])
 
@@ -3909,8 +4319,19 @@ class PrepareTest(unittest.TestCase):
                 con.execute(self.OLD_SNAPSHOTS)
                 con.execute("ALTER TABLE snapshots ADD COLUMN %s TEXT" % have)
                 finder.prepare(con)
-                self.assertEqual(sorted(self.columns(con)[-4:]), sorted(self.LATE))
+                self.assertEqual(sorted(self.columns(con)[-len(self.LATE):]), sorted(self.LATE))
                 self.assertEqual(self.columns(con).count(have), 1)
+
+    def test_an_old_crawled_table_gets_the_parent_column_and_keeps_its_rows(self):
+        with closing(sqlite3.connect(":memory:")) as con:
+            con.execute("CREATE TABLE crawled (channel_id TEXT PRIMARY KEY, url TEXT NOT NULL, rank INTEGER NOT NULL,"
+                        " young INTEGER NOT NULL, links_at TEXT, playlists_at TEXT)")
+            con.execute("INSERT INTO crawled VALUES ('C_old', 'https://x', 0, 1, '2026-10-06T03:00:00+00:00', NULL)")
+            finder.prepare(con)
+            finder.prepare(con)  # a second time finds nothing to add
+            self.assertEqual([r[1] for r in con.execute("PRAGMA table_info(crawled)")][-1], "parent")
+            self.assertEqual(con.execute("SELECT channel_id, links_at, parent FROM crawled").fetchall(),
+                             [("C_old", "2026-10-06T03:00:00+00:00", None)])
 
     def test_a_workbook_rebuild_prepares_an_old_database_too(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3924,7 +4345,7 @@ class PrepareTest(unittest.TestCase):
             book = dict(read_xlsx(folder / finder.TABLE))
             sheet = book[finder.label("2026-10-06T03:00:00+00:00")]
             # NULL source: the search; NULL videos: counted as 1, so the score stays subscribers per day; no tab fits
-            self.assertEqual(padded(sheet[1], 13), [142.9, "*", "https://x", 5000, 35, None, 7, "t", "p", None, "поиск", finder.label("2026-10-06T03:00:00+00:00")[:10], None])
+            self.assertEqual(padded(core(padded(sheet[1], 16 + len(HEAT_HEADER))), 16), [142.9, "*", "https://x", 5000, 35, None, 7, "t", "p", None, "поиск", finder.label("2026-10-06T03:00:00+00:00")[:10], None, None, None, None])
             self.assertEqual([len(book[name]) for name in TAB_NAMES], [1, 1, 1, 1])  # the four tabs hold only a header
 
 
@@ -4136,6 +4557,7 @@ class RecentRunTest(RunCase):
         self.assertEqual(self.complete_flags(), [0, 1])
 
     def test_a_search_error_on_a_phrase_that_found_nothing_also_makes_the_run_incomplete(self):
+        self.fake.search[("a", None)] = search_page(["v_new"])  # one page: "a" is read to the end in the first pass
         with self.assertLogs("finder", level="WARNING"):
             self.run_finder(["a", "b"], NOW)
         self.assertEqual(({r["cut"] for r in self.query("SELECT cut FROM funnel")}, self.complete_flags()), ({0}, [0]))
@@ -4167,6 +4589,44 @@ class RecentRunTest(RunCase):
         self.assertEqual(stats, dict(NO_OP_STATS, table=True, stale=True))
         self.assertEqual([r.getMessage() for r in logs.records], [QUOTA_INFO % "rateLimitExceeded"])
         self.assertEqual(self.complete_flags(), [1])
+
+
+class FirstPassTest(RunCase):
+    """FIRST_PASS_PAGES: every due phrase gets its first page before any phrase gets a second."""
+
+    def two_pages(self, *names):
+        self.fake.search = {}
+        for name in names:
+            self.fake.search[(name, None)] = search_page(["v_new"], name + "2")
+            self.fake.search[(name, name + "2")] = search_page(["v_young"])
+
+    def test_a_small_budget_buys_a_first_page_for_every_phrase_not_two_for_the_first(self):
+        self.two_pages("a", "b", "c")
+        with mock.patch.object(finder, "SEARCH_BUDGET", 3):
+            stats = self.run_finder(["a", "b", "c"], NOW)
+        self.assertEqual(self.searches(), ["a", "b", "c"])
+        self.assertEqual({k: r["searches"] for k, r in self.funnel().items()}, {"a": 1, "b": 1, "c": 1})
+        self.assertEqual(stats["keywords"], 3)
+
+    def test_what_the_first_pass_leaves_goes_to_second_pages_in_the_order_of_the_queue(self):
+        self.two_pages("a", "b", "c")
+        with mock.patch.object(finder, "SEARCH_BUDGET", 5):
+            self.run_finder(["a", "b", "c"], NOW)
+        self.assertEqual(self.searches(), ["a", "b", "c", "a", "b"])
+        self.assertEqual({k: r["searches"] for k, r in self.funnel().items()}, {"a": 2, "b": 2, "c": 1})
+
+    def test_a_phrase_that_ended_on_its_first_page_takes_no_second(self):
+        self.fake.search = {("a", None): search_page(["v_new"]), ("b", None): search_page(["v_new"], "b2"),
+                            ("b", "b2"): search_page(["v_young"])}
+        self.run_finder(["a", "b"], NOW)
+        self.assertEqual(self.searches(), ["a", "b", "b"])
+        self.assertEqual(self.funnel()["a"]["exhausted"], 1)
+
+    def test_five_first_pass_pages_bring_back_the_old_order(self):
+        self.two_pages("a", "b")
+        with mock.patch.object(finder, "FIRST_PASS_PAGES", 5):
+            self.run_finder(["a", "b"], NOW)
+        self.assertEqual(self.searches(), ["a", "a", "b", "b"])
 
 
 class ExcelLockTest(RunCase):
@@ -4567,20 +5027,24 @@ class ShippedFilesTest(unittest.TestCase):
         found = classify([video("v", "C", "PT2H", title="ASMR music")], ["asmr"])
         self.assertEqual(found["v"]["bucket"], "blacklisted")
 
-    def test_the_white_list_is_three_blocks_in_priority_order(self):
+    def test_the_white_list_is_five_blocks_in_priority_order(self):
         library = finder.read_tags(REPO / finder.WHITE_TAGS_FILE)
-        self.assertEqual([title for title, _ in library.values()], ["США", "Германия", "Франция"])
+        self.assertEqual([title for title, _ in library.values()], ["США", "Германия", "Франция", "South Korea", "Japan"])
         white = white_list(*library.values())
         self.assertEqual([(rules["countries"], rules["languages"]) for _, rules in white],
-                         [({"us"}, {"en"}), ({"de"}, {"de"}), ({"fr"}, {"fr"})])
+                         [({"us"}, {"en"}), ({"de"}, {"de"}), ({"fr"}, {"fr"}), ({"kr"}, {"ko"}), ({"jp"}, {"ja"})])
         self.assertEqual(finder.read_tags(REPO / finder.WHITE_TAGS_FILE)["сша"][1][:2], ["страна: US", "язык: en"])
         cases = [("America the Beautiful, Piano Americana", 0), ("Entspannungsmusik zum Einschlafen", 1),
                  ("Schlager und Volksmusik Deutschland", 1), ("Musique relaxante pour dormir", 2),
-                 ("Chansons Françaises", 2), ("Détente et sommeil", 2), ("Relaxing Piano", 3)]
+                 ("Chansons Françaises", 2), ("Détente et sommeil", 2), ("한국 노래 모음", 3), ("日本 音楽 BGM", 4), ("Japanese lofi", 4), ("Relaxing Piano", 5)]
         for title, rank in cases:
             self.assertEqual(finder.white_rank(white, title), rank, title)
         self.assertEqual(finder.white_rank(white, "Piano", ["de-AT"]), 1)
         self.assertEqual(finder.white_rank(white, "Piano", country="FR"), 2)
+        self.assertEqual(finder.white_rank(white, "Piano", ["ko"]), 3)
+        self.assertEqual(finder.white_rank(white, "Piano", country="KR"), 3)
+        self.assertEqual(finder.white_rank(white, "Piano", ["ja"]), 4)
+        self.assertEqual(finder.white_rank(white, "Piano", country="JP"), 4)
 
     def test_the_ta_blacklist_names_the_five_countries_and_their_languages(self):
         ta = self.shipped_ta()
@@ -4677,13 +5141,15 @@ class SheetsPushTest(RunCase):
         self.assertEqual((suggestions["key"], suggestions["name"], suggestions["mode"], suggestions["widths"], suggestions["rows"][0]),
                          ("suggest", "Подсказки", "replace", SUGGEST_WIDTHS, SUGGEST_HEADER))
         self.assertEqual(suggestions["rows"], [SUGGEST_HEADER, ["western gothic", finder.label(finder.stamp(NOW))[:10],
-                                                                      2, 2, "100%", '=HYPERLINK("https://www.youtube.com/@newlofi")']])
+                                                                      2, 2, "100%", '=HYPERLINK("https://www.youtube.com/@newlofi")', 1.0]])
         self.assertEqual([(t["key"], t["name"], t["mode"], t["widths"], t["rows"][0]) for t in tabs],
-                         [(key, name, "replace", ANOMALY_WIDTHS, ANOMALY_HEADER) for key, name in zip(TAB_KEYS, TAB_NAMES)])
+                         [(key, name, "replace", with_heat(ANOMALY_WIDTHS, HEAT_WIDTHS), with_heat(ANOMALY_HEADER)) for key, name in zip(TAB_KEYS, TAB_NAMES)])
         self.assertNotIn("Аномалии", [t["name"] for t in payload["sheets"]])  # the old single tab is gone
-        young = [50, "*", '=HYPERLINK("%s")' % url("C_young"), 1800, 36, 1, 77, "v_young", "2026-09-25", "", "поиск", finder.label(finder.stamp(NOW))[:10]]
-        new = [37.6, "*", '=HYPERLINK("https://www.youtube.com/@newlofi")', 2500, 47, 2, 900, 'Rain, "Lofi" & Chill',
-               "2026-09-30", "", "поиск", finder.label(finder.stamp(NOW))[:10]]
+        young = with_heat([50, "*", '=HYPERLINK("%s")' % url("C_young"), 1800, 36, 1, 77, "v_young", "2026-09-25", "", "поиск", finder.label(finder.stamp(NOW))[:10],
+                          "a (0.27 видео в сутки, архианомалия)", "", ""], [0.25, "", 0.0428, "", 1.0])  # a first sight has no trend; the reach 77 / 1800 is far below the norm
+        new = with_heat([37.6, "*", '=HYPERLINK("https://www.youtube.com/@newlofi")', 2500, 47, 2, 900, 'Rain, "Lofi" & Chill',
+                         "2026-09-30", "", "поиск", finder.label(finder.stamp(NOW))[:10],
+                         "a (0.27 видео в сутки, архианомалия)", 1857.4, 50.0], [0.25, "", 0.36, "", 1.0])
         self.assertEqual([t["rows"][1:] for t in tabs], [[young, new], [young, new], [], []])  # both are young
 
     def test_older_runs_stay_in_the_workbook_only_and_the_tabs_show_the_newest(self):
@@ -4699,7 +5165,7 @@ class SheetsPushTest(RunCase):
         self.assertEqual([(t["key"], t["name"], t["mode"]) for t in newest],
                          [*[(key, name, "replace") for key, name in zip(TAB_KEYS, TAB_NAMES)],
                           ("lists", "Списки", "keep"), ("phrases", "Фразы", "replace"), ("suggest", "Подсказки", "replace")])
-        self.assertEqual([[r[2] for r in t["rows"][1:]] for t in newest[:4]],
+        self.assertEqual([[r[URL] for r in t["rows"][1:]] for t in newest[:4]],
                          [['=HYPERLINK("https://www.youtube.com/@newlofi")']] * 2 + [[], []])
 
     def test_without_an_address_and_token_nothing_is_sent(self):
@@ -6074,6 +6540,71 @@ def book_add_row(con, run_at, keyword, **cells):
                 (", ".join(row), ", ".join("?" for _ in row)), tuple(row.values()))
 
 
+class FindsTest(unittest.TestCase):
+    """finds_of / finds_cell: which phrases found an anomaly channel, for the column «Найден фразами»."""
+
+    def test_finds_of_takes_the_flag_and_the_videos_a_day_from_the_visit_of_the_phrase(self):
+        con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
+        finder.prepare(con)
+        start = BOOK_NOW - timedelta(days=2)
+        book_add_row(con, BOOK_NOW, "banjo", window_from=start, window_to=BOOK_NOW, core=3, arch=1)
+        book_add_row(con, BOOK_NOW, "wide", window_from=start, window_to=BOOK_NOW, core=None)  # not read to the end
+        at = finder.stamp(BOOK_NOW)
+        con.executemany("INSERT INTO finds VALUES (?, ?, ?)", [(at, "C1", "banjo"), (at, "C1", "wide"), (at, "C1", "gone")])
+
+        self.assertEqual(finder.finds_of(con), {"C1": [(at, "banjo", True, 1.5), (at, "gone", False, None),
+                                                       (at, "wide", False, None)]})
+
+    def test_the_cell_names_the_flagged_phrases_first_then_the_smallest_sets_and_at_most_three(self):
+        found = [("1", "wide", False, None), ("1", "busy", False, 40.0), ("1", "quiet", False, 0.5),
+                 ("1", "tiny", False, 0.04), ("1", "banjo", True, 1.5)]
+        self.assertEqual(finder.finds_cell(found, "9"),
+                         "banjo (1.5 видео в сутки, архианомалия), tiny (0.04 видео в сутки), quiet (0.5 видео в сутки)")
+        self.assertEqual(finder.finds_cell(found[:1], "9"), "wide")  # nothing known about its set: just the phrase
+        self.assertEqual(finder.finds_cell([], "9"), "")
+        self.assertEqual(finder.finds_cell([("1", "crowd", False, 99.6), ("2", "mob", False, 120.0)], "9"),
+                         "crowd (100 видео в сутки), mob (120 видео в сутки)")  # never "1e+02"
+
+    def test_a_later_visit_replaces_an_earlier_one_and_a_run_sheet_sees_only_the_runs_up_to_it(self):
+        found = [("1", "banjo", False, 9.0), ("3", "banjo", True, 1.5), ("3", "fiddle", False, 2.0)]
+        self.assertEqual(finder.finds_cell(found, "2"), "banjo (9 видео в сутки)")
+        self.assertEqual(finder.finds_cell(found, "3"), "banjo (1.5 видео в сутки, архианомалия), fiddle (2 видео в сутки)")
+
+
+    def test_a_tag_written_without_spaces_is_the_phrase_it_spells(self):
+        con = database()
+        self.addCleanup(con.close)
+        for term in ("outlawcountry", "dark_country", "outlawcountry music", "red dirt"):
+            hit(con, "2026-10-09T12:00:00+00:00", term, "a1", 1)
+            hit(con, "2026-10-09T12:00:00+00:00", term, "a2", 1)
+
+        got = M.suggestions(con, datetime.fromisoformat("2026-10-09T12:00:00+00:00"), ["Outlaw Country", "dark country"],
+                          lambda term: False)
+
+        self.assertEqual({r["term"] for r in got}, {"outlawcountry music", "red dirt"})
+
+class FindsRunTest(RunCase):
+    def test_a_run_remembers_the_phrase_of_each_anomaly_and_shows_it_in_its_sheet_and_tabs(self):
+        self.run_finder(["a"], NOW)
+        self.assertEqual({(r["channel_id"], r["keyword"]) for r in self.query("SELECT * FROM finds")},
+                         {("C_new", "a"), ("C_young", "a")})
+        cell = "a (0.27 видео в сутки, архианомалия)"  # 8 videos in its 30-day probe, flagged: small, with a fresh anomaly
+        self.assertEqual({r[2]: r[12] for r in self.sheet(NOW)[1:]}, {url("C_young"): cell, "https://www.youtube.com/@newlofi": cell})
+        self.assertEqual([r[12] for r in self.tab(1)[1:]], [cell, cell])
+
+    def test_a_later_run_adds_its_phrase_to_the_channel_and_leaves_the_older_sheet_alone(self):
+        self.run_finder(["a"], NOW)
+        before = [r[12] for r in self.sheet(NOW)[1:]]
+        self.fake.search[("e", None)] = search_page(["v_new"])
+        self.run_finder(["e"], LATER)
+        self.assertEqual([r[12] for r in self.sheet(NOW)[1:]], before)
+        newest = {r[2]: r[12] for r in self.sheet(LATER)[1:]}
+        self.assertEqual(newest["https://www.youtube.com/@newlofi"],
+                         "a (0.27 видео в сутки, архианомалия), e (0.033 видео в сутки)")
+        self.assertEqual(newest[url("C_young")], "a (0.27 видео в сутки, архианомалия)")  # the later run did not find it
+
+
 class MigrationTest(unittest.TestCase):
     def test_old_rows_survive_idempotent_migration_with_empty_new_cells(self):
         con = sqlite3.connect(":memory:")
@@ -6090,12 +6621,12 @@ class MigrationTest(unittest.TestCase):
         self.assertTrue(all(v is None for v in values))
         self.assertEqual(M.phrase_rows(con), ([], {}))
         name, widths, rows = M.phrase_sheet_of(con)
-        self.assertEqual((name, len(widths), rows[0]), ("Фразы", 27, M.PHRASE_HEAD))
-        self.assertEqual(len(rows[1]), 27)
+        self.assertEqual((name, len(widths), rows[0]), ("Фразы", 31, M.PHRASE_HEAD))
+        self.assertEqual(len(rows[1]), 31)
         self.assertEqual(rows[1][:3], [finder.label(finder.stamp(BOOK_NOW)), "old phrase", finder.label(finder.stamp(BOOK_NOW))[:10]])
         self.assertEqual(rows[1][3:9], [None] * 6)
         self.assertEqual(rows[1][9:18], [12, 0, 0, 0, 0, 8, 0, 0, "да"])
-        self.assertEqual(rows[1][18:], [None] * 9)
+        self.assertEqual(rows[1][18:], [None] * 13)
         con.execute("INSERT INTO video_views VALUES (?, ?, ?, ?, ?)", (finder.stamp(BOOK_NOW), "v", 2.5, 100, 1))
         M.prepare(con)
         self.assertEqual(tuple(con.execute("SELECT age, views, full FROM video_views").fetchone()), (2.5, 100, 1))
@@ -6121,10 +6652,10 @@ class BookTest(unittest.TestCase):
                          [(finder.stamp(old), "a"), (finder.stamp(old), "b"), (finder.stamp(BOOK_NOW), "a")])
         self.assertEqual(rows[0]["t"], dict(run_at=finder.stamp(old), searches=1, found=12,
                          views_n=2, views_sum=301, ratio_n=2, ratio_sum=3,
-                         ex_found=6, ex_days=3, best=4))
+                         ex_found=6, ex_days=3, best=4, new=0))
         self.assertEqual(last["a"], dict(run_at=finder.stamp(BOOK_NOW), searches=3, found=112,
                          views_n=3, views_sum=1201, ratio_n=3, ratio_sum=6,
-                         ex_found=6, ex_days=3, best=50))
+                         ex_found=6, ex_days=3, best=50, new=0))
         self.assertEqual(last["b"]["found"], 7)
         self.assertEqual(M.phrase_rows(self.con, until=finder.stamp(old))[1]["a"], rows[0]["t"])
         last["a"]["found"] = 999
@@ -6177,7 +6708,7 @@ class BookTest(unittest.TestCase):
         book_add_row(self.con, BOOK_NOW, "current", window_from=BOOK_NOW - timedelta(days=1), window_to=BOOK_NOW, found=1, core=1)
         name, widths, table = M.phrase_sheet_of(self.con)
         self.assertEqual((name, widths, table[0]), ("Фразы", M.PHRASE_WIDTHS, M.PHRASE_HEAD))
-        self.assertTrue(all(len(r) == 27 for r in table))
+        self.assertTrue(all(len(r) == 31 for r in table))
         latest = {r[1]: r for r in table[1:] if r[0] == finder.label(finder.stamp(BOOK_NOW))}
         self.assertEqual(set(latest), {"current", "quiet"})
         quiet = latest["quiet"]
@@ -6196,12 +6727,13 @@ class BookTest(unittest.TestCase):
                   if r[0] == finder.label(finder.stamp(BOOK_NOW))}
         self.assertEqual(set(latest), {"new", "legacy"})
         row = latest["legacy"]
-        self.assertEqual(len(row), 27)
+        self.assertEqual(len(row), 31)
         self.assertEqual(row[2], finder.label(finder.stamp(first))[:10])
         # Totals start at v5, so no v5 visits mean zero, not 17 old videos.
         self.assertEqual(row[3:9], [0, 0, 0, None, None, 1.0])
         self.assertEqual(row[18], 0)
-        self.assertEqual(row[-1], "")
+        self.assertEqual(row[26], "")
+        self.assertEqual(row[27:], [None, None, None, None])  # no new anomalies in the list: no "Урожай ×"
 
     def test_sheet_sorts_raw_run_time_then_arch_luck_score_and_phrase(self):
         common = dict(window_from=BOOK_NOW - timedelta(days=1), window_to=BOOK_NOW, found=4,
@@ -6231,12 +6763,41 @@ class BookTest(unittest.TestCase):
                 found=50, exhausted=0)
         table = M.phrase_sheet_of(self.con)[2]
         latest = {r[1]: r for r in table[1:] if r[0] == finder.label(finder.stamp(BOOK_NOW))}
-        self.assertEqual(table[0][-1], "Рост числа новых видео")
+        self.assertEqual(table[0][26], "Рост числа новых видео")
         self.assertEqual(latest["growing"][21:23], ["да", 4.0])
-        self.assertEqual(latest["growing"][-1], 2.0)
+        self.assertEqual(latest["growing"][26], 2.0)
         self.assertEqual(latest["topic"][21:23], ["по теме", 3.0])
         self.assertEqual(latest["sample"][21:23], ["нет", None])
-        self.assertEqual(latest["sample"][-1], "")
+        self.assertEqual(latest["sample"][26], "")
+
+    def test_yield_cells_are_per_search_per_video_and_a_smoothed_multiplier(self):
+        t = {"new": 3.0, "searches": 4, "found": 200}
+        # 75 per 100 searches, 15 per 1000 videos; (3 + 5 * 0.5) / (4 + 5) = 0.611 a search over the list's 0.5 = 1.22
+        self.assertEqual(M.yield_cells(t, 0.5), [75.0, 15.0, 1.22])
+        self.assertEqual(M.yield_cells({"new": 0.0, "searches": 0, "found": 0}, 0.5), [None, None, 1.0])  # nothing known: average
+        self.assertEqual(M.yield_cells(t, 0.0), [75.0, 15.0, None])  # the list has found nothing yet: no multiplier
+        with patch.object(M, "YIELD_PRIOR_SEARCHES", 0):
+            self.assertEqual(M.yield_cells(t, 0.5)[2], 1.5)  # the raw yield: 0.75 over 0.5
+            self.assertEqual(M.yield_cells({"new": 0.0, "searches": 0, "found": 0}, 0.5), [None, None, None])  # nothing searched: no division
+
+    def test_running_totals_add_up_new_anomalies_of_the_search_and_of_the_crawl(self):
+        old = BOOK_NOW - timedelta(days=5)
+        book_add_row(self.con, old, "a", window_from=old - timedelta(days=3), window_to=old, new_anomalies=1.5, crawl_anomalies=0.5)
+        book_add_row(self.con, BOOK_NOW, "a", window_from=BOOK_NOW - timedelta(days=2), window_to=BOOK_NOW, new_anomalies=None)
+        rows, last = M.phrase_rows(self.con)
+        self.assertEqual([r["t"]["new"] for r in rows], [2.0, 2.0])
+        self.assertEqual(last["a"]["new"], 2.0)
+
+    def test_the_sheet_ends_with_the_yield_of_the_phrase_and_the_channels_of_the_visit(self):
+        for keyword, searches, found, new in (("rich", 2, 100, 4.0), ("poor", 2, 100, 0.0)):
+            book_add_row(self.con, BOOK_NOW, keyword, window_from=BOOK_NOW - timedelta(days=2), window_to=BOOK_NOW,
+                         searches=searches, found=found, qualified=80, channels=20, new_anomalies=new)
+        table = M.phrase_sheet_of(self.con)[2]
+        self.assertEqual(table[0][27:], ["Новых на 100 поисков", "Новых на 1000 видео", "Урожай ×", "Каналов на 100 видео"])
+        rows = {r[1]: r for r in table[1:]}
+        # the list found 4 in 4 searches: 1.0 a search. rich: (4 + 5) / (2 + 5) = 1.29; poor: 5 / 7 = 0.71
+        self.assertEqual(rows["rich"][27:], [200.0, 40.0, 1.29, 25.0])
+        self.assertEqual(rows["poor"][27:], [0.0, 0.0, 0.71, 25.0])
 
     def test_old_cumulative_cells_stay_fixed_when_typical_rate_changes(self):
         old = BOOK_NOW - timedelta(days=1)
@@ -6273,7 +6834,7 @@ class BookTest(unittest.TestCase):
         self.assertIn("последние 7 суток 0, на 100 поисков 0.0 (поисков 0)", lines[0])
         self.assertEqual(M.phrase_rows(self.con)[1]["nullable"]["searches"], 0)
         row = M.phrase_sheet_of(self.con)[2][1]
-        self.assertEqual(len(row), 27)
+        self.assertEqual(len(row), 31)
         self.assertEqual(row[18], 0)
 
     def test_incomplete_window_is_displayed_as_legacy_and_not_scored(self):
@@ -6281,9 +6842,9 @@ class BookTest(unittest.TestCase):
         self.assertEqual(M.phrase_rows(self.con), ([], {}))
         self.assertEqual(M.scorecard(self.con), [])
         row = M.phrase_sheet_of(self.con)[2][1]
-        self.assertEqual(len(row), 27)
+        self.assertEqual(len(row), 31)
         self.assertEqual(row[3:9], [None] * 6)
-        self.assertEqual(row[18:], [None] * 9)
+        self.assertEqual(row[18:], [None] * 13)
     def test_scorecard_reports_numeric_week_month_windows_flags_and_pages(self):
         end = BOOK_NOW - timedelta(days=2)
         for phrase, days, cells in [
@@ -6314,6 +6875,21 @@ class BookTest(unittest.TestCase):
         self.assertIn("Малых выдач за 28 суток 4, из них со свежей аномалией 2, архианомалий 1 (25% малых)", lines[3])
         self.assertIn("у 17% найденных видео; меньше всего у: retry (0%), topic (10%), sample (20%)", lines[4])
         self.assertIn("(2 окон): первая страница: видео 100, новых аномалий 4 (40.0 на 1000); вторая и дальше: видео 60, новых аномалий 2 (33.3 на 1000)", lines[5])
+
+    def test_scorecard_names_the_phrases_that_took_many_searches_without_a_new_anomaly(self):
+        for days_ago, searches in ((1, 5), (3, 4), (6, 3)):
+            at = BOOK_NOW - timedelta(days=days_ago)
+            for phrase, own, crawl in (("dead", 0, 0), ("alive", 0, 0.5), ("few", 0, 0)):
+                book_add_row(self.con, at, phrase, window_from=at - timedelta(days=1), window_to=at,
+                        searches=searches - (1 if phrase == "few" else 0), new_anomalies=own,
+                        crawl_anomalies=crawl if days_ago == 6 else 0)
+        old = BOOK_NOW - timedelta(days=40)  # outside the last ACTIVE_DAYS days
+        book_add_row(self.con, old, "dead", window_from=old - timedelta(days=1), window_to=old, searches=50, new_anomalies=9)
+        line = next(s for s in M.scorecard(self.con) if s.startswith("Итоги 10."))
+        self.assertEqual(line, "Итоги 10. Фразы, на которые за 30 суток ушло 12 поисков и больше без единой новой аномалии: "
+                               "dead (12); на них 12 поисков из 33 (убирать ли их из списка, решаете вы)")
+        with mock.patch.object(M, "DEAD_SEARCHES", 0):
+            self.assertFalse(any(s.startswith("Итоги 10.") for s in M.scorecard(self.con)))
 
     def test_scorecard_compares_thirds_only_after_nine_historical_phrases(self):
         old = BOOK_NOW - timedelta(days=14)
@@ -6352,6 +6928,30 @@ class BookTest(unittest.TestCase):
         lines = M.scorecard(self.con)
         self.assertIn("Итоги 7. Каналы-находки, впервые увиденные 14-28 суток назад: 3; у 2 подписчиков стало больше на 30% и более; без «*» при первой встрече 2", lines)
         self.assertIn("Итоги 8. Каналы-находки за 28 суток, впервые увиденные: поиском 3, обходом 2 (доля обхода 40%)", lines)
+
+    def test_reach_counts_split_the_channels_by_the_reach_at_the_first_sight_and_count_who_grew(self):
+        for channel, age, first_subs, views, latest_subs in [   # the reach is the views of the top video per subscriber
+            ("hot_grown", 20, 1000, 30000, 1500), ("hot_flat", 20, 1000, 25000, 1100),
+            ("cold_grown", 20, 1000, 24000, 1300), ("cold_flat", 20, 1000, 100, 1000),
+            ("unknown_top", 20, 1000, None, 2000), ("not_revisited", 20, 1000, 90000, None),
+            ("too_old", 29, 1000, 90000, 2000), ("too_young", 13, 1000, 90000, 2000),
+        ]:
+            first = finder.stamp(BOOK_NOW - timedelta(days=age))
+            self.con.execute("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views) VALUES (?, ?, ?, ?, ?, ?)",
+                             (first, channel, "https://example.test/" + channel, first_subs, first, views))
+            if latest_subs is not None:
+                self.con.execute("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views) VALUES (?, ?, ?, ?, ?, ?)",
+                                 (finder.stamp(BOOK_NOW), channel, "https://example.test/" + channel, latest_subs, first, 1))
+        self.assertEqual(M.reach_counts(self.con, BOOK_NOW), (2, 1, 2, 1))  # 25 or more per subscriber is hot; 1300 of 1000 grew
+        book_add_row(self.con, BOOK_NOW, "current", window_from=BOOK_NOW - timedelta(days=1), window_to=BOOK_NOW)
+        line = next(s for s in M.scorecard(self.con) if s.startswith("Итоги 11."))
+        self.assertIn("от 25 просмотров на подписчика 2, у 1 подписчиков стало больше на 30% и более; меньше 2, у 1", line)
+        with patch.object(M, "REACH_NORM", 10 ** 9):  # nothing is hot: the other group alone is still shown
+            self.assertEqual(M.reach_counts(self.con, BOOK_NOW), (0, 0, 4, 2))
+
+    def test_reach_counts_are_none_without_a_channel_seen_again(self):
+        self.assertIsNone(M.reach_counts(self.con, BOOK_NOW))
+        self.assertFalse(any(s.startswith("Итоги 11.") for s in M.scorecard(self.con)))
 
 def database():
     con = sqlite3.connect(":memory:")
@@ -6438,7 +7038,7 @@ class SuggestionsTests(unittest.TestCase):
 
         self.assertEqual({r["term"] for r in got}, {"dark outlaw country"})
 
-    def test_ranks_counts_then_share_then_term_and_limits_to_twenty(self):
+    def test_ranks_by_lift_then_count_then_term_and_limits_to_twenty(self):
         con = database()
         self.addCleanup(con.close)
         run_at = "2026-10-09T12:00:00+00:00"
@@ -6456,8 +7056,10 @@ class SuggestionsTests(unittest.TestCase):
         got = M.suggestions(con, datetime.fromisoformat(run_at), [], lambda term: False)
 
         self.assertEqual(len(got), 20)
-        self.assertEqual([r["term"] for r in got[:4]], ["high", "alpha", "beta", "full"])
-        self.assertEqual(got[-1]["term"], "term 15")
+        # 2 of 2 (lift 1.17) edges out 3 of 4 (1.14) at ten pseudo-channels; 2 of 4 is the usual 1.0
+        self.assertEqual([r["term"] for r in got[:4]], ["alpha", "beta", "full", "term 00"])
+        self.assertEqual(got[-1]["term"], "term 16")
+        self.assertEqual([round(r["lift"], 2) for r in got[:1]], [1.17])
 
     def test_sorts_same_anomaly_count_by_share_then_term(self):
         con = database()
@@ -6473,6 +7075,27 @@ class SuggestionsTests(unittest.TestCase):
         got = M.suggestions(con, datetime.fromisoformat(run_at), [], lambda term: False)
 
         self.assertEqual([r["term"] for r in got], ["z more share", "alpha", "beta", "z less share"])
+
+    def test_a_wide_tag_does_not_outrank_a_narrow_one_with_a_high_share(self):
+        con = database()
+        self.addCleanup(con.close)
+        run_at = "2026-10-09T12:00:00+00:00"
+        for channel_id in ("a1", "a2", "a3", "a4", "a5"):
+            hit(con, run_at, "wide", channel_id, 1)
+        for i in range(80):
+            hit(con, run_at, "wide", f"o{i}", 0)
+        for channel_id in ("a1", "a2", "a3", "a4"):
+            hit(con, run_at, "narrow", channel_id, 1)
+        for channel_id in ("n1", "n2", "n3"):
+            hit(con, run_at, "narrow", channel_id, 0)
+
+        got = M.suggestions(con, datetime.fromisoformat(run_at), [], lambda term: False)
+        self.assertEqual([(r["term"], r["anomaly_channels"], r["channels"]) for r in got],
+                         [("narrow", 4, 7), ("wide", 5, 85)])  # 5 of 85 is barely above the usual 5.7 %: lift 1.0
+        self.assertEqual([round(r["lift"], 1) for r in got], [4.7, 1.0])
+        with patch.object(M, "SUGGEST_BY_LIFT", False):  # the old order: the most anomaly channels first
+            again = M.suggestions(con, datetime.fromisoformat(run_at), [], lambda term: False)
+        self.assertEqual([r["term"] for r in again], ["wide", "narrow"])
 
     def test_added_uses_oldest_hit_on_the_retained_30_day_boundary(self):
         con = database()
@@ -6528,6 +7151,34 @@ class SuggestionsTests(unittest.TestCase):
         self.assertEqual(got[0]["example_url"], "https://example.test/a1-new")
 
 
+class SuggestionSpellingTest(unittest.TestCase):
+    """G2 (a tag that spells a phrase without spaces is not offered) x the Unicode forms a tag can come in."""
+
+    def test_a_tag_in_another_unicode_form_of_an_existing_phrase_is_not_offered(self):
+        con = database()
+        self.addCleanup(con.close)
+        run_at = "2026-10-09T12:00:00+00:00"
+        tags = ("cafe\u0301 lofi", "caf\u00e9 lofi", "\uff4c\uff4f\uff46\uff49 beats", "red dirt")  # decomposed, composed, full-width
+        for tag in tags:
+            for channel in ("a1", "a2"):
+                hit(con, run_at, tag, channel, 1)
+        got = finder.suggestions(con, datetime.fromisoformat(run_at), ["caf\u00e9 lofi", "lofi beats"], lambda term: False)
+        self.assertEqual([row["term"] for row in got], ["red dirt"])
+
+    def test_with_the_squash_off_a_tag_without_spaces_is_offered_again(self):
+        con = database()
+        self.addCleanup(con.close)
+        run_at = "2026-10-09T12:00:00+00:00"
+        for tag in ("outlawcountry", "outlaw"):
+            for channel in ("a1", "a2"):
+                hit(con, run_at, tag, channel, 1)
+        args = (con, datetime.fromisoformat(run_at), ["outlaw country"], lambda term: False)
+        self.assertEqual(finder.suggestions(*args), [])
+        with mock.patch.object(finder, "SUGGEST_SQUASH", False):
+            got = finder.suggestions(*args)
+        self.assertEqual([row["term"] for row in got], ["outlawcountry"])  # "outlaw" is still a part of the phrase
+
+
 class SuggestSheetTests(unittest.TestCase):
     def test_writes_date_after_term_and_formats_share_as_percent(self):
         con = database()
@@ -6543,11 +7194,11 @@ class SuggestSheetTests(unittest.TestCase):
 
         self.assertEqual(got, (
             "Подсказки",
-            [32, 14, 18, 13, 15, 45],
+            [32, 14, 18, 13, 15, 45, 14],
             [
                 ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных",
-                 "Пример канала"],
-                ["western gothic", "2026-10-10", 2, 3, "67%", ""],
+                 "Пример канала", "Чаще обычного ×"],
+                ["western gothic", "2026-10-10", 2, 3, "67%", "", 1.0],  # the only tag: as often as the usual share
             ],
         ))
         self.assertLessEqual(len(got[2]) - 1, 20)
@@ -6560,9 +7211,9 @@ class SuggestSheetTests(unittest.TestCase):
 
         self.assertEqual(got, (
             "Подсказки",
-            [32, 14, 18, 13, 15, 45],
+            [32, 14, 18, 13, 15, 45, 14],
             [["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных",
-              "Пример канала"]],
+              "Пример канала", "Чаще обычного ×"]],
         ))
 
 
@@ -6606,6 +7257,298 @@ class RealisticSuggestionsTests(unittest.TestCase):
 
         self.assertEqual((len(videos), no_tag_count), (2, 2))
         self.assertEqual(got, [])
+
+
+class ApiRetryTest(unittest.TestCase):
+    """api() repeats a call that failed for a reason that may pass; a search is paid for, so it is never repeated."""
+
+    def setUp(self):
+        for state in (finder.CALLS, finder.REFUSALS, finder.RETRIED):
+            state.clear()
+            self.addCleanup(state.clear)
+
+    def call(self, endpoint, *outcomes):
+        """api(endpoint) with urlopen giving `outcomes` one after another (an exception is raised, bytes are the body).
+        Returns (the answer or the exception, the number of requests made)."""
+        urlopen = mock.Mock(side_effect=[o if isinstance(o, BaseException) else io.BytesIO(o) for o in outcomes])
+        with mock.patch.object(finder.urllib.request, "urlopen", urlopen), mock.patch.object(finder, "API_KEY", "k"):
+            try:
+                result = finder.api(endpoint, id="x")
+            except Exception as err:
+                result = err
+        return result, urlopen.call_count
+
+    def test_a_failure_that_may_pass_is_repeated_and_the_answer_comes_through(self):
+        for error in (http_error(503, "backendError"), http_error(500, "backendError"), TimeoutError("timed out"),
+                      ConnectionResetError(), http.client.IncompleteRead(b"{"), urllib.error.URLError("dns")):
+            with self.subTest(error=type(error).__name__):
+                result, requests = self.call("videos", error, b'{"items": [1]}')
+                self.assertEqual((result, requests), ({"items": [1]}, 2))
+        self.assertEqual(finder.CALLS, {"videos": 6})  # only whole answers count
+        self.assertEqual(finder.RETRIED, {"videos": 6})
+
+    def test_it_gives_up_after_RETRIES_repeats_and_raises_the_last_error(self):
+        error = http_error(503, "backendError")
+        result, requests = self.call("channels", *[error] * (finder.RETRIES + 1))
+        self.assertIs(result, error)
+        self.assertEqual((requests, finder.CALLS), (finder.RETRIES + 1, {}))
+
+    def test_a_repeat_waits_longer_than_the_first_try(self):
+        waits = []
+        with mock.patch.object(finder, "PAUSE", 3), mock.patch.object(finder.time, "sleep", waits.append):
+            self.call("videos", TimeoutError(), TimeoutError(), b"{}")
+        self.assertEqual(waits, [3, 6, 9])
+
+    def test_a_search_a_refusal_and_a_client_error_are_never_repeated(self):
+        for endpoint, error in (("search", http_error(503, "backendError")), ("search", TimeoutError()),
+                                ("videos", http_error(429, "rateLimitExceeded")), ("videos", http_error(403, "quotaExceeded")),
+                                ("videos", http_error(404, "notFound")), ("videos", http_error(400, "badRequest"))):
+            with self.subTest(endpoint=endpoint, error=repr(error)[:40]), Records():
+                result, requests = self.call(endpoint, error, b"{}")
+            self.assertEqual((result, requests), (error, 1))
+        self.assertEqual(finder.RETRIED, {})
+
+    def test_a_whole_answer_that_is_not_json_is_a_network_error_not_a_crash(self):
+        result, requests = self.call("videos", b"<html>sign in to the wifi</html>", b'{"items": []}')
+        self.assertEqual((result, requests), ({"items": []}, 2))  # a portal page may pass
+        result, requests = self.call("search", b"<html>sign in</html>")
+        self.assertIsInstance(result, finder.NETWORK_ERRORS)  # every caller that survives a dropped connection survives it
+        self.assertIsInstance(result, ValueError)
+        self.assertEqual(requests, 1)
+
+    def test_the_retries_can_be_turned_off(self):
+        with mock.patch.object(finder, "RETRIES", 0):
+            result, requests = self.call("videos", TimeoutError(), b"{}")
+        self.assertIsInstance(result, TimeoutError)
+        self.assertEqual(requests, 1)
+
+    def test_the_repeats_are_said_once_at_the_end_of_the_run(self):
+        finder.RETRIED.update({"videos": 2, "playlistItems": 1})
+        with self.assertLogs("finder", level="INFO") as logs:
+            finder.log_spend()
+        self.assertIn("Повторов запроса после сбоя: 3 (playlistItems 1, videos 2)", [r.getMessage() for r in logs.records])
+
+
+class ResumeSearchTest(RunCase):
+    """The pages a run paid for are kept on disk, so a run that dies before it saves them does not buy them twice."""
+
+    def search_then_die(self, error, now=NOW, keywords=("a",)):
+        """run() whose videos.list fails with `error`: the run dies after its search stage."""
+        inner = self.fake
+
+        def broken(endpoint, **params):
+            if endpoint == "videos":
+                raise error
+            return inner(endpoint, **params)
+
+        with mock.patch.object(finder, "api", broken), self.assertRaises(Exception):
+            finder.run(list(keywords), [], self.folder, now)
+
+    def test_a_run_that_dies_after_its_searches_does_not_search_again(self):
+        self.fake.search = {("a", None): search_page(["v_new", "v_young"]), ("b", None): search_page(["v_old"])}
+        self.search_then_die(http_error(503, "backendError"), keywords=("a", "b"))
+        self.assertEqual(self.searches(), ["a", "b"])
+        self.assertFalse(self.db.exists() and self.query("SELECT * FROM funnel"))  # nothing was saved
+        later = NOW + timedelta(hours=1)
+        self.fake.calls.clear()
+        stats = self.run_finder(["a", "b"], later)
+        self.assertEqual(self.searches(), [])  # not one paid search again
+        self.assertEqual((stats["keywords"], stats["videos"], stats["anomalies"]), (2, 3, 2))
+        self.assertEqual(set(self.snapshots(later)), {"C_new", "C_young"})
+        rows = {r["keyword"]: r for r in self.query("SELECT * FROM funnel")}
+        self.assertEqual({k: (r["found"], r["searches"], r["probe"]) for k, r in rows.items()}, {"a": (2, 1, 1), "b": (1, 1, 1)})
+        self.assertEqual(rows["a"]["window_to"], finder.stamp(NOW - timedelta(hours=finder.INDEX_LAG_HOURS)))  # the window of the dead run
+        self.assertFalse((self.folder / finder.PENDING_FILE).exists())  # saved: nothing left to resume
+
+    def test_the_second_pages_of_the_second_pass_are_kept_too(self):
+        self.fake.search = {("a", None): search_page(["v_new"], "a2"), ("a", "a2"): search_page(["v_young"])}
+        self.search_then_die(http_error(503, "backendError"))
+        kept = json.loads((self.folder / finder.PENDING_FILE).read_text(encoding="utf-8"))
+        self.assertEqual((kept["a"]["pages"], kept["a"]["ids"]), (2, ["v_new", "v_young"]))  # the page bought after the first pass
+        self.fake.calls.clear()
+        self.run_finder(["a"], NOW + timedelta(hours=1))
+        self.assertEqual(self.searches(), [])
+
+    def test_a_refusal_in_the_next_stage_loses_nothing_either(self):
+        self.fake.search = {("a", None): search_page(["v_new"])}
+        self.search_then_die(http_error(403, "quotaExceeded"))
+        self.fake.calls.clear()
+        self.run_finder(["a"], NOW + timedelta(hours=1))
+        self.assertEqual(self.searches(), [])
+        self.assertEqual(self.funnel()["a"]["found"], 1)
+
+    def test_the_resumed_pages_count_against_the_budget_of_the_run(self):
+        self.fake.search = {("a", None): search_page(["v_new"]), ("b", None): search_page([])}
+        self.search_then_die(http_error(503, "backendError"))
+        self.fake.calls.clear()
+        with mock.patch.object(finder, "SEARCH_BUDGET", 1):
+            self.run_finder(["a", "b"], NOW + timedelta(hours=1))
+        self.assertEqual(self.searches(), [])  # the one search of the budget is the dead run's page of "a"
+
+    def test_a_phrase_that_left_the_list_is_not_resumed_and_the_file_goes(self):
+        self.fake.search = {("a", None): search_page(["v_new"]), ("c", None): search_page([])}
+        self.search_then_die(http_error(503, "backendError"))
+        self.fake.calls.clear()
+        self.run_finder(["c"], NOW + timedelta(hours=1))
+        self.assertEqual(self.searches(), ["c"])
+        self.assertEqual(list(self.funnel()), ["c"])
+        self.assertFalse((self.folder / finder.PENDING_FILE).exists())
+
+    def test_an_unreadable_file_is_ignored_and_a_run_that_found_nothing_leaves_none(self):
+        (self.folder / finder.PENDING_FILE).write_text("{not json", encoding="utf-8")
+        self.fake.search = {("a", None): search_page([])}
+        stats = self.run_finder(["a"], NOW)
+        self.assertEqual((self.searches(), stats["keywords"]), (["a"], 1))
+        self.assertFalse((self.folder / finder.PENDING_FILE).exists())
+
+    def test_the_pages_of_the_phrases_read_before_a_crash_in_the_search_stage_are_kept(self):
+        self.fake.search = {("a", None): search_page(["v_new"]), ("b", None): search_page(["v_young"])}
+        inner = self.fake
+
+        def dies_on_b(endpoint, **params):
+            if endpoint == "search" and params["q"] == "b":
+                raise RuntimeError("the lid is closed")
+            return inner(endpoint, **params)
+
+        with mock.patch.object(finder, "api", dies_on_b), self.assertRaises(RuntimeError):
+            finder.run(["a", "b"], [], self.folder, NOW)
+        self.fake.calls.clear()
+        self.run_finder(["a", "b"], NOW + timedelta(hours=1))
+        self.assertEqual(self.searches(), ["b"])  # "a" was paid for
+        self.assertEqual({k: r["found"] for k, r in self.funnel().items()}, {"a": 1, "b": 1})
+
+    def test_the_file_can_be_turned_off(self):
+        self.fake.search = {("a", None): search_page(["v_new"])}
+        with mock.patch.object(finder, "PENDING_FILE", ""):
+            self.search_then_die(http_error(503, "backendError"))
+            self.fake.calls.clear()
+            self.run_finder(["a"], NOW + timedelta(hours=1))
+        self.assertEqual(self.searches(), ["a"])
+
+    def run_while_the_file_is_held(self, now):
+        """Windows: a virus scanner or a sync client can hold pending_search.json, and its .tmp, for a moment."""
+        unlink = Path.unlink
+
+        def held(path, *args, **kwargs):
+            if path.name.startswith(finder.PENDING_FILE):
+                raise PermissionError(13, "The process cannot access the file")
+            return unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "unlink", held):
+            return self.run_finder(["a"], now)
+
+    def test_a_file_held_by_another_process_does_not_kill_the_run(self):
+        self.fake.search = {("a", None): search_page(["v_new"])}
+        stats = self.run_while_the_file_is_held(NOW)
+        self.assertEqual((stats["keywords"], self.funnel()["a"]["found"]), (1, 1))  # the run is saved
+        self.assertTrue((self.folder / finder.PENDING_FILE).exists())  # the file it could not delete
+
+    def test_a_file_left_by_a_saved_run_is_not_read_again(self):
+        self.fake.search = {("a", None): search_page(["v_new"])}
+        self.run_while_the_file_is_held(NOW)
+        first = self.funnel()["a"]
+        self.fake.calls.clear()
+        self.run_finder(["a"], NOW + timedelta(days=8))  # the next window is due: the probe found one video in 30 days
+        self.assertEqual(self.searches(), ["a"])  # a new window, not the saved one again
+        newest = self.query("SELECT * FROM funnel WHERE keyword = 'a' ORDER BY run_at DESC LIMIT 1")[0]
+        self.assertGreaterEqual(newest["window_from"], first["window_to"])  # the phrase went on, not back
+
+    def test_a_file_left_by_a_saved_run_that_resumed_it_is_not_read_again_either(self):
+        self.fake.search = {("a", None): search_page(["v_new"])}
+        self.search_then_die(http_error(503, "backendError"))
+        self.run_while_the_file_is_held(NOW + timedelta(hours=1))  # saves the pages of the dead run; the file stays
+        first = self.funnel()["a"]
+        self.fake.calls.clear()
+        self.run_finder(["a"], NOW + timedelta(days=8))
+        self.assertEqual(self.searches(), ["a"])
+        newest = self.query("SELECT * FROM funnel WHERE keyword = 'a' ORDER BY run_at DESC LIMIT 1")[0]
+        self.assertGreaterEqual(newest["window_from"], first["window_to"])
+
+
+class ResumedPagesBudgetTest(RunCase):
+    """W1 (pending_search.json) x Q5 (the quota day is a Pacific day): pages a dead run bought count against the budget
+    of the run that uses them only while they belong to the same quota day."""
+
+    def die_after_the_searches(self, keywords, now=NOW):
+        inner = self.fake
+
+        def broken(endpoint, **params):
+            if endpoint == "videos":
+                raise http_error(503, "backendError")
+            return inner(endpoint, **params)
+
+        with mock.patch.object(finder, "api", broken), self.assertRaises(Exception):
+            finder.run(list(keywords), [], self.folder, now)
+
+    def setUp(self):
+        super().setUp()
+        self.fake.search = {("a", None): search_page(["v_new"]), ("b", None): search_page(["v_young"]),
+                            ("c", None): search_page([])}
+
+    def test_pages_bought_on_the_same_quota_day_are_charged_to_the_run_that_uses_them(self):
+        with mock.patch.object(finder, "SEARCH_BUDGET", 2):
+            self.die_after_the_searches(("a", "b"))
+        self.fake.calls.clear()
+        with mock.patch.object(finder, "SEARCH_BUDGET", 2):
+            self.run_finder(["a", "b", "c"], NOW + timedelta(hours=1))
+        self.assertEqual(self.searches(), [])  # the day's two searches are the dead run's: none left for "c"
+
+    def test_pages_bought_on_an_earlier_quota_day_cost_the_new_day_nothing(self):
+        with mock.patch.object(finder, "SEARCH_BUDGET", 2):
+            self.die_after_the_searches(("a", "b"))
+        self.fake.calls.clear()
+        later = NOW + timedelta(days=1)  # 03:00 UTC: the next day in Pacific time too (the day turns at 07:00 UTC)
+        self.assertNotEqual(finder.quota_day_start(later), finder.quota_day_start(NOW))
+        with mock.patch.object(finder, "SEARCH_BUDGET", 2):
+            self.run_finder(["a", "b", "c"], later)
+        self.assertEqual(self.searches(), ["c"])  # the budget of the new day is whole
+
+    def test_with_the_rolling_day_the_pages_count_for_24_hours(self):
+        for hours, expected in ((23, []), (25, ["c"])):
+            with self.subTest(hours=hours):
+                self.tearDown_folder()
+                with mock.patch.object(finder, "PACIFIC_QUOTA_DAY", False), mock.patch.object(finder, "SEARCH_BUDGET", 2):
+                    self.die_after_the_searches(("a", "b"))
+                    self.fake.calls.clear()
+                    self.run_finder(["a", "b", "c"], NOW + timedelta(hours=hours))
+                self.assertEqual(self.searches(), expected)
+
+    def tearDown_folder(self):
+        """A clean folder for the next sub test."""
+        for path in self.folder.iterdir():
+            path.unlink()
+
+    def test_a_file_of_an_older_version_without_the_time_counts_as_today(self):
+        with mock.patch.object(finder, "SEARCH_BUDGET", 2):
+            self.die_after_the_searches(("a", "b"))
+        path = self.folder / finder.PENDING_FILE
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for visit in data.values():
+            del visit["at"]
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.fake.calls.clear()
+        with mock.patch.object(finder, "SEARCH_BUDGET", 2):
+            self.run_finder(["a", "b", "c"], NOW + timedelta(days=1))
+        self.assertEqual(self.searches(), [])  # unknown: the safe side
+
+    def test_a_phrase_searched_by_the_resumed_run_carries_its_own_time_into_the_file(self):
+        with mock.patch.object(finder, "SEARCH_BUDGET", 2):
+            self.die_after_the_searches(("a", "b"))
+        later = NOW + timedelta(days=1)
+        inner = self.fake
+
+        def dies_after_c(endpoint, **params):
+            if endpoint == "videos":
+                raise http_error(503, "backendError")
+            return inner(endpoint, **params)
+
+        with mock.patch.object(finder, "api", dies_after_c), mock.patch.object(finder, "SEARCH_BUDGET", 3), \
+                self.assertRaises(Exception):
+            finder.run(["a", "b", "c"], [], self.folder, later)
+        data = json.loads((self.folder / finder.PENDING_FILE).read_text(encoding="utf-8"))
+        self.assertEqual({k: v["at"] for k, v in data.items()},
+                         {"a": finder.stamp(NOW), "b": finder.stamp(NOW), "c": finder.stamp(later)})
+
 
 if __name__ == "__main__":
     unittest.main()
