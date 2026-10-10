@@ -1,0 +1,171 @@
+diff --git a/finder.py b/finder.py
+index b63986b..974e98b 100644
+--- a/finder.py
++++ b/finder.py
+@@ -102,10 +102,11 @@ their long videos, in four tabs by age and by how many long videos they have.
+   videos, score, most viewed 20+ minute music video as of that run, white-list tag, source, first-added date, and
+   tabs), `finder.db` (snapshots, phrase visits, view metrics, and 30 days of suggestion hits), `finder.log` (with the
+   API calls each run spent), `last_ok.txt` (the last successful run, for the 30-hour alarm).
+-- Suggestions: "Подсказки" ranks tag phrases shared by at least two anomaly channels over the last 14 days, with the
+-  total matching channels, anomaly share, first-seen date retained for 30 days, and one example URL. It never adds
+-  a search phrase automatically. Each run logs its top five suggestions (or "нет") and the share of qualified videos
+-  carrying at least one usable tag.
++- Suggestions: "Подсказки" ranks tag phrases shared by at least two anomaly channels over the last 14 days by how many
++  times more often than the usual share their channels are anomalies ("Чаще обычного ×", smoothed with 10 pseudo-channels
++  at the usual share, so a broad tag of 5 in 85 does not outrank 4 in 7), with the total matching channels, anomaly
++  share, first-seen date retained for 30 days, and one example URL. It never adds a search phrase automatically.
++  Each run logs its top five suggestions (or "нет") and the share of qualified videos carrying at least one usable tag.
+ - Scorecard: `finder.log` includes the numbered "Итоги" lines for recent search results, topic coverage, small sets,
+   key_score cohorts, channel growth/crawl counts, the phrases that took many searches without a new anomaly (Итоги 10),
+   and (Итоги 11) the growth of channels with a high and a low reach.
+@@ -210,8 +211,11 @@ SUGGEST_MIN_CHANNELS = 2
+ SUGGEST_DAYS = 14
+ SUGGEST_KEEP_DAYS = 30
+ SUGGEST_SQL = "CREATE TABLE IF NOT EXISTS suggest_hits (run_at TEXT NOT NULL, term TEXT NOT NULL, channel_id TEXT NOT NULL, anomaly INTEGER NOT NULL, PRIMARY KEY (run_at, term, channel_id))"
+-SUGGEST_HEAD = ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных", "Пример канала"]
+-SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45]
++SUGGEST_HEAD = ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных", "Пример канала",
++                "Чаще обычного ×"]
++SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45, 14]
++SUGGEST_PRIOR = 10         # a tag starts with this many pseudo-channels at the usual anomaly share, so 2 of 2 does not outrank 4 of 7
++SUGGEST_BY_LIFT = True     # rank by "Чаще обычного ×"; False: by the number of anomaly channels, then their share (as before)
+ 
+ _STOP_WORDS = frozenset((
+     "music mix playlist songs song best top new full album hour hours hr live official video audio relaxing relax "
+@@ -1403,6 +1407,10 @@ def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
+         "COUNT(DISTINCT channel_id) FROM suggest_hits WHERE run_at >= ? AND run_at <= ? GROUP BY term",
+         (start, end),
+     )
++    seeded, everyone = con.execute(
++        "SELECT COUNT(DISTINCT CASE WHEN anomaly = 1 THEN channel_id END), COUNT(DISTINCT channel_id) "
++        "FROM suggest_hits WHERE run_at >= ? AND run_at <= ?", (start, end)).fetchone()
++    usual = max(seeded, 1) / max(everyone, 1)  # the anomaly share of all the channels that share a tag with an anomaly
+     out = []
+     for term, anomaly_channels, channels in rows:
+         term = term.casefold()
+@@ -1410,9 +1418,12 @@ def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
+             continue
+         if anomaly_channels < SUGGEST_MIN_CHANNELS:
+             continue
++        lift = (anomaly_channels + SUGGEST_PRIOR * usual) / (channels + SUGGEST_PRIOR) / usual
+         out.append({"term": term, "added": "", "anomaly_channels": anomaly_channels, "channels": channels,
+-                    "share": anomaly_channels / channels, "example_url": ""})
+-    out = sorted(out, key=lambda row: (-row["anomaly_channels"], -row["share"], row["term"]))[:SUGGEST_TOP]
++                    "share": anomaly_channels / channels, "lift": lift, "example_url": ""})
++    order = ((lambda row: (-row["lift"], -row["anomaly_channels"], row["term"])) if SUGGEST_BY_LIFT
++             else (lambda row: (-row["anomaly_channels"], -row["share"], row["term"])))
++    out = sorted(out, key=order)[:SUGGEST_TOP]
+     for row in out:
+         first_run = con.execute(
+             "SELECT MIN(run_at) FROM suggest_hits WHERE term = ? AND run_at >= ? AND run_at <= ?",
+@@ -1432,7 +1443,7 @@ def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
+ def suggest_sheet_of(con, now, phrases, blocked) -> tuple:
+     """Build the suggestions tab rows and display widths."""
+     rows = [[row["term"], row["added"], row["anomaly_channels"], row["channels"], f"{row['share']:.0%}",
+-             row["example_url"]]
++             row["example_url"], round(row["lift"], 1)]
+             for row in suggestions(con, now, phrases, blocked)]
+     return "Подсказки", SUGGEST_WIDTHS, [SUGGEST_HEAD, *rows]
+ 
+diff --git a/test_finder.py b/test_finder.py
+index fe5571e..8293780 100644
+--- a/test_finder.py
++++ b/test_finder.py
+@@ -33,8 +33,9 @@ PHRASE_HEADER = ["Дата поиска", "Фраза", "Дата добавле
+                  "Новых на 1000 видео", "Урожай ×", "Каналов на 100 видео"]
+ PHRASE_WIDTHS = [17, 25, 14, 11, 11, 13, 14, 12, 10, 15, 25, 19, 21, 17, 10, 10, 10, 10, 12, 16, 16, 12, 11, 11, 10, 14, 15,
+                  13, 13, 10, 13]
+-SUGGEST_HEADER = ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных", "Пример канала"]
+-SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45]
++SUGGEST_HEADER = ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных", "Пример канала",
++                  "Чаще обычного ×"]
++SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45, 14]
+ ANOMALY_HEADER = ["Score", "*", "Ссылка на канал", "Подписчики", "Возраст (дни)", "Всего видео", "Просмотры топ-видео",
+                   "Название топ-видео", "Дата топ-видео", "Белый список ЦА", "Найден через", "Дата добавления",
+                   "Найден фразами", "Score по просмотрам", "Лайков на 1000 просмотров"]
+@@ -5140,7 +5141,7 @@ class SheetsPushTest(RunCase):
+         self.assertEqual((suggestions["key"], suggestions["name"], suggestions["mode"], suggestions["widths"], suggestions["rows"][0]),
+                          ("suggest", "Подсказки", "replace", SUGGEST_WIDTHS, SUGGEST_HEADER))
+         self.assertEqual(suggestions["rows"], [SUGGEST_HEADER, ["western gothic", finder.label(finder.stamp(NOW))[:10],
+-                                                                      2, 2, "100%", '=HYPERLINK("https://www.youtube.com/@newlofi")']])
++                                                                      2, 2, "100%", '=HYPERLINK("https://www.youtube.com/@newlofi")', 1.0]])
+         self.assertEqual([(t["key"], t["name"], t["mode"], t["widths"], t["rows"][0]) for t in tabs],
+                          [(key, name, "replace", with_heat(ANOMALY_WIDTHS, HEAT_WIDTHS), with_heat(ANOMALY_HEADER)) for key, name in zip(TAB_KEYS, TAB_NAMES)])
+         self.assertNotIn("Аномалии", [t["name"] for t in payload["sheets"]])  # the old single tab is gone
+@@ -7025,7 +7026,7 @@ class SuggestionsTests(unittest.TestCase):
+ 
+         self.assertEqual({r["term"] for r in got}, {"dark outlaw country"})
+ 
+-    def test_ranks_counts_then_share_then_term_and_limits_to_twenty(self):
++    def test_ranks_by_lift_then_count_then_term_and_limits_to_twenty(self):
+         con = database()
+         self.addCleanup(con.close)
+         run_at = "2026-10-09T12:00:00+00:00"
+@@ -7043,8 +7044,10 @@ class SuggestionsTests(unittest.TestCase):
+         got = M.suggestions(con, datetime.fromisoformat(run_at), [], lambda term: False)
+ 
+         self.assertEqual(len(got), 20)
+-        self.assertEqual([r["term"] for r in got[:4]], ["high", "alpha", "beta", "full"])
+-        self.assertEqual(got[-1]["term"], "term 15")
++        # 2 of 2 (lift 1.17) edges out 3 of 4 (1.14) at ten pseudo-channels; 2 of 4 is the usual 1.0
++        self.assertEqual([r["term"] for r in got[:4]], ["alpha", "beta", "full", "term 00"])
++        self.assertEqual(got[-1]["term"], "term 16")
++        self.assertEqual([round(r["lift"], 2) for r in got[:1]], [1.17])
+ 
+     def test_sorts_same_anomaly_count_by_share_then_term(self):
+         con = database()
+@@ -7061,6 +7064,27 @@ class SuggestionsTests(unittest.TestCase):
+ 
+         self.assertEqual([r["term"] for r in got], ["z more share", "alpha", "beta", "z less share"])
+ 
++    def test_a_wide_tag_does_not_outrank_a_narrow_one_with_a_high_share(self):
++        con = database()
++        self.addCleanup(con.close)
++        run_at = "2026-10-09T12:00:00+00:00"
++        for channel_id in ("a1", "a2", "a3", "a4", "a5"):
++            hit(con, run_at, "wide", channel_id, 1)
++        for i in range(80):
++            hit(con, run_at, "wide", f"o{i}", 0)
++        for channel_id in ("a1", "a2", "a3", "a4"):
++            hit(con, run_at, "narrow", channel_id, 1)
++        for channel_id in ("n1", "n2", "n3"):
++            hit(con, run_at, "narrow", channel_id, 0)
++
++        got = M.suggestions(con, datetime.fromisoformat(run_at), [], lambda term: False)
++        self.assertEqual([(r["term"], r["anomaly_channels"], r["channels"]) for r in got],
++                         [("narrow", 4, 7), ("wide", 5, 85)])  # 5 of 85 is barely above the usual 5.7 %: lift 1.0
++        self.assertEqual([round(r["lift"], 1) for r in got], [4.7, 1.0])
++        with patch.object(M, "SUGGEST_BY_LIFT", False):  # the old order: the most anomaly channels first
++            again = M.suggestions(con, datetime.fromisoformat(run_at), [], lambda term: False)
++        self.assertEqual([r["term"] for r in again], ["wide", "narrow"])
++
+     def test_added_uses_oldest_hit_on_the_retained_30_day_boundary(self):
+         con = database()
+         self.addCleanup(con.close)
+@@ -7130,11 +7154,11 @@ class SuggestSheetTests(unittest.TestCase):
+ 
+         self.assertEqual(got, (
+             "Подсказки",
+-            [32, 14, 18, 13, 15, 45],
++            [32, 14, 18, 13, 15, 45, 14],
+             [
+                 ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных",
+-                 "Пример канала"],
+-                ["western gothic", "2026-10-10", 2, 3, "67%", ""],
++                 "Пример канала", "Чаще обычного ×"],
++                ["western gothic", "2026-10-10", 2, 3, "67%", "", 1.0],  # the only tag: as often as the usual share
+             ],
+         ))
+         self.assertLessEqual(len(got[2]) - 1, 20)
+@@ -7147,9 +7171,9 @@ class SuggestSheetTests(unittest.TestCase):
+ 
+         self.assertEqual(got, (
+             "Подсказки",
+-            [32, 14, 18, 13, 15, 45],
++            [32, 14, 18, 13, 15, 45, 14],
+             [["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных",
+-              "Пример канала"]],
++              "Пример канала", "Чаще обычного ×"]],
+         ))
+ 
+ 

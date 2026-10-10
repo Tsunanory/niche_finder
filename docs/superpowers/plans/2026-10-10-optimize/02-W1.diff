@@ -1,0 +1,239 @@
+diff --git a/.gitignore b/.gitignore
+index 966ad57..edc07c0 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -7,6 +7,7 @@ __pycache__/
+ .superpowers/
+ last_ok.txt
+ lists_cache.json
++pending_search.json
+ .DS_Store
+ arena_champ/release/
+ mac_backup_*/
+diff --git a/finder.py b/finder.py
+index 12e6a7f..4c301d9 100644
+--- a/finder.py
++++ b/finder.py
+@@ -87,6 +87,9 @@ their long videos, in four tabs by age and by how many long videos they have.
+   key_score cohorts, and channel growth/crawl counts.
+ - Window diagnostic: `check_windows.py` compares one multi-day search with separate daily searches; it prints a plan
+   without API calls unless `--yes` is supplied.
++- Search pages are kept: after every phrase the pages read so far go to `pending_search.json`. A run that dies before
++  it saves them (a crash, a closed lid, a refusal in the next stage) leaves the file, and the next run uses those pages
++  instead of buying the same windows again (PENDING_FILE = "" turns it off). A saved run deletes it.
+ - A complete run (no search or channel-check error) is done at most once per 20 hours unless a phrase is new; an
+   incomplete one does not count, so the next run carries on. The crawl comes after the run is saved and does not change that.
+ - The last lines of a run are its summary (with the channels per tab), the API calls it spent and the long-video
+@@ -203,6 +206,7 @@ CHANNELS_FILE = "blacklist_channels.txt"  # the black list of channels (urls, @h
+ TAGS_FILE = "tags_ta.txt"  # what each tag of the black list of TA stands for: its countries, languages and words
+ WHITE_TAGS_FILE = "tags_white.txt"  # the same for the white list of TA, whose tags are in priority order
+ LISTS_CACHE = "lists_cache.json"  # the lists of the last good read of the tab, for when it cannot be read
++PENDING_FILE = "pending_search.json"  # the search pages of a run that has not saved them yet, for the next run to use; "" turns it off
+ CALLS = Counter()  # API answers that came back whole, by endpoint; per process, so one scheduled run is one count
+ RETRIED = Counter()  # calls made again after a failure that may pass, by endpoint; said at the end of the run
+ LONG_PLAYLISTS = Counter()  # long-video playlists of this process: "read" (they exist) and "missing" (a 404)
+@@ -714,6 +718,39 @@ def search_page(keyword, published_after, published_before, page_token=None):
+     return ids, response.get("nextPageToken"), total if isinstance(total, int) else None
+ 
+ 
++def keep_search(folder: Path, found_by: dict, windows: dict, stage: dict) -> None:
++    """Write every search page read so far to PENDING_FILE, so a run that dies before it saves them (a crash, a closed lid, a
++    refusal in the next stage) does not lose paid searches: the next run reads them back (load_search). Never fatal."""
++    if not (PENDING_FILE and found_by):
++        return
++    visits = {k: {"from": windows[k][0].isoformat(), "to": windows[k][1].isoformat(), "probe": windows[k][2],
++                  "pages": stage["pages"][k], "head": stage["head"].get(k, len(ids)), "ended": k in stage["exhausted"],
++                  "cut": k in stage["cut"], "ids": list(ids)} for k, ids in found_by.items()}
++    tmp = folder / (PENDING_FILE + ".tmp")
++    try:
++        tmp.write_text(json.dumps(visits, ensure_ascii=False), encoding="utf-8")
++        os.replace(tmp, folder / PENDING_FILE)
++    except OSError as err:
++        log.info("Не удалось записать %s (%s): при сбое страницы поиска этого запуска пропадут", PENDING_FILE, error_reason(err))
++    finally:
++        tmp.unlink(missing_ok=True)
++
++
++def load_search(folder: Path, searched: list[str]) -> dict[str, dict]:
++    """The visits a run that died left in PENDING_FILE, for the phrases that are still searched; {} when there is no
++    usable file."""
++    if not PENDING_FILE:
++        return {}
++    try:
++        data = json.loads((folder / PENDING_FILE).read_text(encoding="utf-8"))
++        return {k: {"from": datetime.fromisoformat(v["from"]), "to": datetime.fromisoformat(v["to"]),
++                    "probe": bool(v["probe"]), "pages": int(v["pages"]), "head": int(v["head"]),
++                    "ended": bool(v["ended"]), "cut": bool(v["cut"]), "ids": [str(i) for i in v["ids"]]}
++                for k, v in data.items() if k in searched}
++    except (OSError, *BAD_ITEM):
++        return {}
++
++
+ # Devanagari, then Gurmukhi to Malayalam. Left out on purpose: Bengali (0980-09FF), and the signs all scripts share,
+ # the om sign (0950) and the dandas (0964-0965), which a meditation title or a Bengali title has.
+ INDIC = re.compile("[\u0900-\u094f\u0951-\u0963\u0966-\u097f\u0a00-\u0d7f]")
+@@ -1873,6 +1910,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+         return empty
+ 
+     memory, weights, last, before = {}, {}, None, 0
++    resumed = load_search(folder, searched)  # the pages of a run that died after its searches
+     if (folder / "finder.db").exists():
+         with closing(sqlite3.connect(folder / "finder.db")) as con:
+             prepare(con)
+@@ -1887,8 +1925,8 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+                      (now - datetime.fromisoformat(last)).total_seconds() / 3600, RUN_EVERY_HOURS)
+             return {**empty, "recent": True, "table": write_table(folder, white_order=white_order, now=now, phrases=keywords, blocked=suggestion_blocked)}
+ 
+-    plan = plan_visits(searched, memory, weights, now)
+-    idle = not plan
++    plan = [visit for visit in plan_visits(searched, memory, weights, now) if visit[0] not in resumed]
++    idle = not plan and not resumed
+     found_by: dict[str, dict[str, None]] = {}
+     video_ids: dict[str, None] = {}
+     windows, let_go = {}, {}
+@@ -1898,6 +1936,22 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+     search_requests = 0
+     tokens = {}
+     order = [keyword for keyword, _, _, _ in plan]
++    for keyword, v in resumed.items():  # paid for by a run that died: used as if read now
++        windows[keyword] = (v["from"], v["to"], v["probe"])
++        old = memory.get(keyword)
++        if old and not old["wide"]:
++            let_go[keyword] = max(0.0, (v["from"] - old["cursor"]).total_seconds() / 86400)
++        stage["pages"][keyword], stage["head"][keyword] = v["pages"], v["head"]
++        if v["ended"]:
++            stage["exhausted"].add(keyword)
++        if v["cut"]:
++            stage["cut"].add(keyword)
++        found_by[keyword] = dict.fromkeys(v["ids"])
++        video_ids.update(found_by[keyword])
++        search_requests += v["pages"]
++    if resumed:
++        log.warning("Ничего делать не нужно: прошлый запуск не успел сохранить поиск, беру его страницы "
++                    "(фраз %d, видео %d, поисков %d) и не ищу их заново", len(resumed), len(video_ids), search_requests)
+ 
+     def read_page(keyword, index):
+         nonlocal search_error, failed_index, complete, quota_hit, search_requests
+@@ -1941,6 +1995,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+             if not tokens[keyword]:
+                 stage["exhausted"].add(keyword)
+                 break
++        keep_search(folder, found_by, windows, stage)
+         if search_error:
+             break
+ 
+@@ -1957,6 +2012,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+                 extra += 1
+                 if not tokens[keyword]:
+                     stage["exhausted"].add(keyword)
++            keep_search(folder, found_by, windows, stage)
+             if search_error:
+                 break
+ 
+@@ -2073,6 +2129,8 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+                             suggest_hits)
+             con.execute("DELETE FROM suggest_hits WHERE run_at < ?",
+                         (stamp(now - timedelta(days=SUGGEST_KEEP_DAYS)),))
++        if PENDING_FILE:
++            (folder / PENDING_FILE).unlink(missing_ok=True)  # saved: nothing left to resume
+ 
+         tagged = sum(bool(candidate_terms(v)) for v in qualified.values())
+         tag_share = tagged / len(qualified) if qualified else 0.0
+diff --git a/test_finder.py b/test_finder.py
+index fa20b63..6c00128 100644
+--- a/test_finder.py
++++ b/test_finder.py
+@@ -6682,5 +6682,93 @@ class ApiRetryTest(unittest.TestCase):
+         self.assertIn("Повторов запроса после сбоя: 3 (playlistItems 1, videos 2)", [r.getMessage() for r in logs.records])
+ 
+ 
++class ResumeSearchTest(RunCase):
++    """The pages a run paid for are kept on disk, so a run that dies before it saves them does not buy them twice."""
++
++    def search_then_die(self, error, now=NOW, keywords=("a",)):
++        """run() whose videos.list fails with `error`: the run dies after its search stage."""
++        inner = self.fake
++
++        def broken(endpoint, **params):
++            if endpoint == "videos":
++                raise error
++            return inner(endpoint, **params)
++
++        with mock.patch.object(finder, "api", broken), self.assertRaises(Exception):
++            finder.run(list(keywords), [], self.folder, now)
++
++    def test_a_run_that_dies_after_its_searches_does_not_search_again(self):
++        self.fake.search = {("a", None): search_page(["v_new", "v_young"]), ("b", None): search_page(["v_old"])}
++        self.search_then_die(http_error(503, "backendError"), keywords=("a", "b"))
++        self.assertEqual(self.searches(), ["a", "b"])
++        self.assertFalse(self.db.exists() and self.query("SELECT * FROM funnel"))  # nothing was saved
++        later = NOW + timedelta(hours=1)
++        self.fake.calls.clear()
++        stats = self.run_finder(["a", "b"], later)
++        self.assertEqual(self.searches(), [])  # not one paid search again
++        self.assertEqual((stats["keywords"], stats["videos"], stats["anomalies"]), (2, 3, 2))
++        self.assertEqual(set(self.snapshots(later)), {"C_new", "C_young"})
++        rows = {r["keyword"]: r for r in self.query("SELECT * FROM funnel")}
++        self.assertEqual({k: (r["found"], r["searches"], r["probe"]) for k, r in rows.items()}, {"a": (2, 1, 1), "b": (1, 1, 1)})
++        self.assertEqual(rows["a"]["window_to"], finder.stamp(NOW - timedelta(hours=finder.INDEX_LAG_HOURS)))  # the window of the dead run
++        self.assertFalse((self.folder / finder.PENDING_FILE).exists())  # saved: nothing left to resume
++
++    def test_a_refusal_in_the_next_stage_loses_nothing_either(self):
++        self.fake.search = {("a", None): search_page(["v_new"])}
++        self.search_then_die(http_error(403, "quotaExceeded"))
++        self.fake.calls.clear()
++        self.run_finder(["a"], NOW + timedelta(hours=1))
++        self.assertEqual(self.searches(), [])
++        self.assertEqual(self.funnel()["a"]["found"], 1)
++
++    def test_the_resumed_pages_count_against_the_budget_of_the_run(self):
++        self.fake.search = {("a", None): search_page(["v_new"]), ("b", None): search_page([])}
++        self.search_then_die(http_error(503, "backendError"))
++        self.fake.calls.clear()
++        with mock.patch.object(finder, "SEARCH_BUDGET", 1):
++            self.run_finder(["a", "b"], NOW + timedelta(hours=1))
++        self.assertEqual(self.searches(), [])  # the one search of the budget is the dead run's page of "a"
++
++    def test_a_phrase_that_left_the_list_is_not_resumed_and_the_file_goes(self):
++        self.fake.search = {("a", None): search_page(["v_new"]), ("c", None): search_page([])}
++        self.search_then_die(http_error(503, "backendError"))
++        self.fake.calls.clear()
++        self.run_finder(["c"], NOW + timedelta(hours=1))
++        self.assertEqual(self.searches(), ["c"])
++        self.assertEqual(list(self.funnel()), ["c"])
++        self.assertFalse((self.folder / finder.PENDING_FILE).exists())
++
++    def test_an_unreadable_file_is_ignored_and_a_run_that_found_nothing_leaves_none(self):
++        (self.folder / finder.PENDING_FILE).write_text("{not json", encoding="utf-8")
++        self.fake.search = {("a", None): search_page([])}
++        stats = self.run_finder(["a"], NOW)
++        self.assertEqual((self.searches(), stats["keywords"]), (["a"], 1))
++        self.assertFalse((self.folder / finder.PENDING_FILE).exists())
++
++    def test_the_pages_of_the_phrases_read_before_a_crash_in_the_search_stage_are_kept(self):
++        self.fake.search = {("a", None): search_page(["v_new"]), ("b", None): search_page(["v_young"])}
++        inner = self.fake
++
++        def dies_on_b(endpoint, **params):
++            if endpoint == "search" and params["q"] == "b":
++                raise RuntimeError("the lid is closed")
++            return inner(endpoint, **params)
++
++        with mock.patch.object(finder, "api", dies_on_b), self.assertRaises(RuntimeError):
++            finder.run(["a", "b"], [], self.folder, NOW)
++        self.fake.calls.clear()
++        self.run_finder(["a", "b"], NOW + timedelta(hours=1))
++        self.assertEqual(self.searches(), ["b"])  # "a" was paid for
++        self.assertEqual({k: r["found"] for k, r in self.funnel().items()}, {"a": 1, "b": 1})
++
++    def test_the_file_can_be_turned_off(self):
++        self.fake.search = {("a", None): search_page(["v_new"])}
++        with mock.patch.object(finder, "PENDING_FILE", ""):
++            self.search_then_die(http_error(503, "backendError"))
++            self.fake.calls.clear()
++            self.run_finder(["a"], NOW + timedelta(hours=1))
++        self.assertEqual(self.searches(), ["a"])
++
++
+ if __name__ == "__main__":
+     unittest.main()

@@ -1,0 +1,186 @@
+diff --git a/finder.py b/finder.py
+index 06a0bf5..12e6a7f 100644
+--- a/finder.py
++++ b/finder.py
+@@ -7,6 +7,9 @@ their long videos, in four tabs by age and by how many long videos they have.
+   is not searched, a video whose title or channel name contains one is dropped and only counted.
+ - Pace: PAUSE (3 seconds) before every API call, searches included (the owner's pace). The one place every call goes
+   through is `api()`.
++  A call other than a search that fails for a reason that may pass (a 5xx, a dropped or cut connection, a timeout, a
++  page that is not JSON) is made again, up to RETRIES times, after a longer pause; a search never is: it is paid for
++  even when it fails.
+ - Search: each phrase keeps a cursor. A new phrase probes the 30 days ending 48 hours before the run (at most 2 pages);
+   an unfinished probe restarts at its start with one-day windows. Later windows are sized for about 30 results, from
+   1 to 7 days; overdue phrases catch up in windows of up to 8 days, and work older than 30 days is let go. The queue
+@@ -177,6 +180,7 @@ _STOP_WORDS = frozenset((
+ ).split())
+ API_TIME = "%Y-%m-%dT%H:%M:%SZ"
+ PAUSE = 3  # seconds before every API call, searches included (the owner's pace)
++RETRIES = 2  # a call that fails for a reason that may pass (a 5xx, a dropped connection, a page that is not JSON) is made again this many times, after a longer pause; a search never; 0 turns it off
+ CRAWL_DEPTH = 4  # steps of "featured channels" away from the found channels; 0 turns the crawl off
+ UNITS_PER_RUN = 8000  # of the 10,000 daily non-search units: the crawl stops once the run has spent this many
+ REVISIT_DAYS = 14  # a channel's featured links, and its playlists, are read again only this many days after the last read
+@@ -200,6 +204,7 @@ TAGS_FILE = "tags_ta.txt"  # what each tag of the black list of TA stands for: i
+ WHITE_TAGS_FILE = "tags_white.txt"  # the same for the white list of TA, whose tags are in priority order
+ LISTS_CACHE = "lists_cache.json"  # the lists of the last good read of the tab, for when it cannot be read
+ CALLS = Counter()  # API answers that came back whole, by endpoint; per process, so one scheduled run is one count
++RETRIED = Counter()  # calls made again after a failure that may pass, by endpoint; said at the end of the run
+ LONG_PLAYLISTS = Counter()  # long-video playlists of this process: "read" (they exist) and "missing" (a 404)
+ REFUSALS: list[str] = []  # a note for every 429 or spent quota of this process, repeated at the end of the run
+ log = logging.getLogger("finder")
+@@ -210,6 +215,13 @@ logging.addLevelName(logging.ERROR, "ОШИБКА")
+ NETWORK_ERRORS = (OSError, http.client.HTTPException)  # HTTPError, timeouts, dropped or truncated responses
+ BAD_ITEM = (KeyError, TypeError, ValueError, AttributeError)  # a malformed API item is skipped, never fatal
+ # (AttributeError: .get() on a null parent, where subscripting would raise TypeError)
++
++
++class BadAnswer(http.client.HTTPException, ValueError):
++    """A whole answer that is not JSON (a proxy or a portal page): a network error, so the callers that survive a dropped
++    connection survive it; a ValueError too, as json.load made it."""
++
++
+ DURATION = re.compile(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?")
+ SCHEMA = """DROP TABLE IF EXISTS anomalies;
+ CREATE TABLE IF NOT EXISTS runs (run_at TEXT PRIMARY KEY, complete INTEGER NOT NULL);
+@@ -615,19 +627,30 @@ def hours_since_ok(folder: Path, now: datetime) -> float:
+ 
+ def api(endpoint: str, **params) -> dict:
+     """One YouTube Data API call, after the pause. The single place every call goes through, so a 429 or a spent quota
+-    is made loud here, whoever asked."""
+-    # ponytail: no retries; re-running the same day spends search quota again
+-    time.sleep(PAUSE)
++    is made loud here, whoever asked. A call that fails for a reason that may pass is made again (RETRIES): a 5xx, a
++    dropped or cut connection, a timeout, a page that is not JSON. A search never is: it is paid for even when it fails."""
+     url = "https://www.googleapis.com/youtube/v3/%s?%s" % (endpoint, urllib.parse.urlencode(params))
+     request = urllib.request.Request(url, headers={"X-Goog-Api-Key": API_KEY})
+-    try:
+-        with urllib.request.urlopen(request, timeout=30) as response:
+-            answer = json.load(response)
+-    except urllib.error.HTTPError as err:
+-        note_refusal(endpoint, err)
+-        raise
+-    CALLS[endpoint] += 1  # only a whole answer counts: a refused or cut one spent no quota
+-    return answer
++    tries = 1 if endpoint == "search" else 1 + RETRIES
++    for attempt in range(tries):
++        time.sleep(PAUSE * (1 + attempt))  # the owner's pace; a repeat waits longer
++        try:
++            with urllib.request.urlopen(request, timeout=30) as response:
++                answer = json.load(response)
++        except urllib.error.HTTPError as err:
++            note_refusal(endpoint, err)
++            if err.code < 500 or attempt == tries - 1:  # a refusal or a client error will not pass by itself
++                raise
++        except ValueError as err:
++            if attempt == tries - 1:
++                raise BadAnswer("answer is not JSON: %s" % err) from err
++        except NETWORK_ERRORS:
++            if attempt == tries - 1:
++                raise
++        else:
++            CALLS[endpoint] += 1  # only a whole answer counts: a refused or cut one spent no quota
++            return answer
++        RETRIED[endpoint] += 1
+ 
+ 
+ def is_refusal(err: Exception) -> bool:
+@@ -2087,6 +2110,9 @@ def log_spend() -> None:
+     log.info("Расход этого запуска: поисковых запросов %d (лимит 100 в сутки на весь проект), "
+              "остальных запросов %d (лимит 10000 единиц в сутки)", CALLS["search"],
+              sum(CALLS.values()) - CALLS["search"])
++    if RETRIED:  # a flaky network is worth knowing about
++        log.info("Повторов запроса после сбоя: %d (%s)", sum(RETRIED.values()),
++                 ", ".join("%s %d" % item for item in sorted(RETRIED.items())))
+     if LONG_PLAYLISTS:
+         log.info("Плейлисты длинных видео (UULF): прочитано %d, не найдено %d",
+                  LONG_PLAYLISTS["read"], LONG_PLAYLISTS["missing"])
+diff --git a/test_finder.py b/test_finder.py
+index 53caec9..fa20b63 100644
+--- a/test_finder.py
++++ b/test_finder.py
+@@ -430,7 +430,7 @@ class ParseDurationTest(unittest.TestCase):
+ 
+ class ApiTest(unittest.TestCase):
+     def setUp(self):
+-        for state in (finder.CALLS, finder.REFUSALS):  # module state: it must not leak into or out of a test
++        for state in (finder.CALLS, finder.REFUSALS, finder.RETRIED):  # module state: it must not leak into or out of a test
+             state.clear()
+             self.addCleanup(state.clear)
+ 
+@@ -6611,5 +6611,76 @@ class RealisticSuggestionsTests(unittest.TestCase):
+         self.assertEqual((len(videos), no_tag_count), (2, 2))
+         self.assertEqual(got, [])
+ 
++
++class ApiRetryTest(unittest.TestCase):
++    """api() repeats a call that failed for a reason that may pass; a search is paid for, so it is never repeated."""
++
++    def setUp(self):
++        for state in (finder.CALLS, finder.REFUSALS, finder.RETRIED):
++            state.clear()
++            self.addCleanup(state.clear)
++
++    def call(self, endpoint, *outcomes):
++        """api(endpoint) with urlopen giving `outcomes` one after another (an exception is raised, bytes are the body).
++        Returns (the answer or the exception, the number of requests made)."""
++        urlopen = mock.Mock(side_effect=[o if isinstance(o, BaseException) else io.BytesIO(o) for o in outcomes])
++        with mock.patch.object(finder.urllib.request, "urlopen", urlopen), mock.patch.object(finder, "API_KEY", "k"):
++            try:
++                result = finder.api(endpoint, id="x")
++            except Exception as err:
++                result = err
++        return result, urlopen.call_count
++
++    def test_a_failure_that_may_pass_is_repeated_and_the_answer_comes_through(self):
++        for error in (http_error(503, "backendError"), http_error(500, "backendError"), TimeoutError("timed out"),
++                      ConnectionResetError(), http.client.IncompleteRead(b"{"), urllib.error.URLError("dns")):
++            with self.subTest(error=type(error).__name__):
++                result, requests = self.call("videos", error, b'{"items": [1]}')
++                self.assertEqual((result, requests), ({"items": [1]}, 2))
++        self.assertEqual(finder.CALLS, {"videos": 6})  # only whole answers count
++        self.assertEqual(finder.RETRIED, {"videos": 6})
++
++    def test_it_gives_up_after_RETRIES_repeats_and_raises_the_last_error(self):
++        error = http_error(503, "backendError")
++        result, requests = self.call("channels", *[error] * (finder.RETRIES + 1))
++        self.assertIs(result, error)
++        self.assertEqual((requests, finder.CALLS), (finder.RETRIES + 1, {}))
++
++    def test_a_repeat_waits_longer_than_the_first_try(self):
++        waits = []
++        with mock.patch.object(finder, "PAUSE", 3), mock.patch.object(finder.time, "sleep", waits.append):
++            self.call("videos", TimeoutError(), TimeoutError(), b"{}")
++        self.assertEqual(waits, [3, 6, 9])
++
++    def test_a_search_a_refusal_and_a_client_error_are_never_repeated(self):
++        for endpoint, error in (("search", http_error(503, "backendError")), ("search", TimeoutError()),
++                                ("videos", http_error(429, "rateLimitExceeded")), ("videos", http_error(403, "quotaExceeded")),
++                                ("videos", http_error(404, "notFound")), ("videos", http_error(400, "badRequest"))):
++            with self.subTest(endpoint=endpoint, error=repr(error)[:40]), Records():
++                result, requests = self.call(endpoint, error, b"{}")
++            self.assertEqual((result, requests), (error, 1))
++        self.assertEqual(finder.RETRIED, {})
++
++    def test_a_whole_answer_that_is_not_json_is_a_network_error_not_a_crash(self):
++        result, requests = self.call("videos", b"<html>sign in to the wifi</html>", b'{"items": []}')
++        self.assertEqual((result, requests), ({"items": []}, 2))  # a portal page may pass
++        result, requests = self.call("search", b"<html>sign in</html>")
++        self.assertIsInstance(result, finder.NETWORK_ERRORS)  # every caller that survives a dropped connection survives it
++        self.assertIsInstance(result, ValueError)
++        self.assertEqual(requests, 1)
++
++    def test_the_retries_can_be_turned_off(self):
++        with mock.patch.object(finder, "RETRIES", 0):
++            result, requests = self.call("videos", TimeoutError(), b"{}")
++        self.assertIsInstance(result, TimeoutError)
++        self.assertEqual(requests, 1)
++
++    def test_the_repeats_are_said_once_at_the_end_of_the_run(self):
++        finder.RETRIED.update({"videos": 2, "playlistItems": 1})
++        with self.assertLogs("finder", level="INFO") as logs:
++            finder.log_spend()
++        self.assertIn("Повторов запроса после сбоя: 3 (playlistItems 1, videos 2)", [r.getMessage() for r in logs.records])
++
++
+ if __name__ == "__main__":
+     unittest.main()

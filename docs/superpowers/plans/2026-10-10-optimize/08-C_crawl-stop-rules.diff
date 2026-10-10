@@ -1,0 +1,108 @@
+diff --git a/finder.py b/finder.py
+index 6b79c6d..d2cd872 100644
+--- a/finder.py
++++ b/finder.py
+@@ -53,6 +53,8 @@ their long videos, in four tabs by age and by how many long videos they have.
+   channels. The table `crawled` remembers every channel the walk queued and when its links and its playlists were
+   read: neither is read again for REVISIT_DAYS (14) days, unread links go before playlists, and a channel the unit
+   budget left unreached is picked up by the next run. No search quota is spent on any of it.
++  The walk is bounded in time too: it stops CRAWL_MINUTES (90) after it began, and after CRAWL_DRY (300) opened
++  channels in a row without a new anomaly; what it left in the queue waits in `crawled` for the next run.
+ - Loud refusals: a 429 or a quota error from the API is logged as an ERROR at once, naming the limit that refused
+   (per minute: raise PAUSE; per day: the day's quota is spent), and repeated at the very end of the run. When none
+   of the long-video playlists could be read and 5 or more were missing, that is an ERROR too: YouTube may have dropped
+@@ -191,6 +193,8 @@ PAUSE = 3  # seconds before every API call, searches included (the owner's pace)
+ RETRIES = 2  # a call that fails for a reason that may pass (a 5xx, a dropped connection, a page that is not JSON) is made again this many times, after a longer pause; a search never; 0 turns it off
+ CRAWL_DEPTH = 4  # steps of "featured channels" away from the found channels; 0 turns the crawl off
+ UNITS_PER_RUN = 8000  # of the 10,000 daily non-search units: the crawl stops once the run has spent this many
++CRAWL_MINUTES = 90  # the crawl also stops this many minutes after it began: PAUSE is fixed, so the calls set the pace; 0 = no limit
++CRAWL_DRY = 300  # ... and after this many opened channels in a row without a new anomaly; 0 = never
+ REVISIT_DAYS = 14  # a channel's featured links, and its playlists, are read again only this many days after the last read
+ CRAWL_ERRORS_IN_A_ROW = 5  # the crawl, and the check of the channels the search found, skip a channel that fails with an error, and stop after this many in a row
+ FROM_SEARCH = "поиск"  # the source of a channel the search phrases found (the other source is a channel's url)
+@@ -1697,8 +1701,9 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
+     Unread links go first. The channels of the table that are due join the seeds, so a channel the budget left
+     unreached is walked by the next run, and a channel of the table is never checked again as a new one.
+ 
+-    The walk stops when the queue is empty, when the run has spent UNITS_PER_RUN units, on a refusal (a 429 or a quota
+-    error: api() has already made it loud), or after CRAWL_ERRORS_IN_A_ROW other errors in a row. One such error, a 403
++    The walk stops when the queue is empty, when the run has spent UNITS_PER_RUN units, CRAWL_MINUTES minutes after it
++    began, after CRAWL_DRY opened channels in a row without a new anomaly, on a refusal (a 429 or a quota error: api()
++    has already made it loud), or after CRAWL_ERRORS_IN_A_ROW other errors in a row. One such error, a 403
+     on a suspended channel, a private playlist, a 500 or a timeout, only costs the channel it hit: opening a channel
+     (its sections and its kids' channels.list) and checking a kid (long uploads and top video) are separate steps, and
+     a failed one is skipped and counted (a young kid is then dropped, an old one still walked on from). Any step that
+@@ -1746,8 +1751,17 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
+         if streak >= CRAWL_ERRORS_IN_A_ROW:
+             raise err
+ 
++    started, saved_then, opened_then = time.monotonic(), 0, 0
+     try:
+         while queue:
++            if saved != saved_then:
++                saved_then, opened_then = saved, opened  # a new anomaly: the dry count starts again
++            if CRAWL_MINUTES and time.monotonic() - started >= 60 * CRAWL_MINUTES:
++                why = "вышло время: %d мин" % CRAWL_MINUTES
++                break
++            if CRAWL_DRY and opened - opened_then >= CRAWL_DRY:
++                why = "каналов подряд без аномалий: %d" % CRAWL_DRY
++                break
+             spent = sum(CALLS.values()) - CALLS["search"]
+             if spent >= UNITS_PER_RUN:
+                 why = "исчерпан бюджет единиц (%d)" % UNITS_PER_RUN
+diff --git a/test_finder.py b/test_finder.py
+index d85eb10..a3132d6 100644
+--- a/test_finder.py
++++ b/test_finder.py
+@@ -3623,6 +3623,51 @@ class CrawlTest(RunCase):
+                                     CRAWL_PROGRESS % (100, 1, 100, 4 + seed_node + 99 * 2)])
+         self.assertEqual(self.crawl_logs()[-1], CRAWL_DONE % (101, 100, 0, QUEUE_EMPTY))
+ 
++    def test_the_crawl_stops_when_its_minutes_are_up_and_the_queue_waits_for_the_next_run(self):
++        self.chain(6)
++        clock = mock.Mock()
++        clock.monotonic.side_effect = finder.itertools.count(0, 60)  # the crawl starts at 0 s; each look at the clock is a minute on
++        with mock.patch.object(finder, "CRAWL_MINUTES", 3), mock.patch.object(finder, "time", clock):
++            stats = self.run_finder()
++        self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_K1"])  # looks at 60 s and 120 s open; 180 s is the end
++        self.assertEqual(self.crawl_logs(), [CRAWL_DONE % (2, 2, 0, "вышло время: 3 мин")])
++        self.assertEqual(stats["crawled"], 2)
++        waiting = self.query("SELECT channel_id FROM crawled WHERE links_at IS NULL ORDER BY channel_id")
++        self.assertEqual(waiting, [{"channel_id": "C_K2"}])  # found and queued, never opened
++
++    def test_the_crawl_stops_after_crawl_dry_opened_channels_in_a_row_without_an_anomaly(self):
++        names = ["O%d" % n for n in range(1, 6)]
++        for name in names:
++            self.add(name, age=200)  # old, first long video old: walked on from, never an anomaly
++        self.feature("seed", *names)
++        with mock.patch.object(finder, "CRAWL_DRY", 3):
++            self.run_finder()
++        self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_O1", "C_O2"])
++        self.assertEqual(self.crawl_logs(), [CRAWL_DONE % (3, 0, 0, "каналов подряд без аномалий: 3")])
++
++    def test_a_new_anomaly_starts_the_dry_count_again(self):
++        self.add("Y")  # young: an anomaly, and young channels are opened first
++        for name in ("O1", "O2", "O3"):
++            self.add(name, age=200)
++        self.feature("seed", "O1", "Y", "O2", "O3")
++        with mock.patch.object(finder, "CRAWL_DRY", 2):
++            self.run_finder()
++        # the seed finds Y; then Y and O1 are two dry channels, and the third look at the count ends it
++        self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_Y", "C_O1"])
++        self.assertEqual(self.crawl_logs(), [CRAWL_DONE % (3, 1, 0, "каналов подряд без аномалий: 2")])
++
++    def test_zero_turns_both_new_stops_off(self):
++        names = ["O%d" % n for n in range(1, 8)]
++        for name in names:
++            self.add(name, age=200)
++        self.feature("seed", *names)
++        clock = mock.Mock()
++        clock.monotonic.side_effect = finder.itertools.count(0, 3600)  # an hour per look
++        with (mock.patch.object(finder, "CRAWL_DRY", 0), mock.patch.object(finder, "CRAWL_MINUTES", 0),
++              mock.patch.object(finder, "time", clock)):
++            self.run_finder()
++        self.assertEqual(self.crawl_logs(), [CRAWL_DONE % (8, 0, 0, QUEUE_EMPTY)])
++
+     def test_the_table_is_pushed_before_the_crawl_and_again_after_it(self):
+         self.add("kid")
+         self.feature("seed", "kid")

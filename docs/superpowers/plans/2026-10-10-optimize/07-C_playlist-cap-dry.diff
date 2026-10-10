@@ -1,0 +1,71 @@
+diff --git a/finder.py b/finder.py
+index 7f01f68..6b79c6d 100644
+--- a/finder.py
++++ b/finder.py
+@@ -49,7 +49,7 @@ their long videos, in four tabs by age and by how many long videos they have.
+   stop: it checks the known channels again (young ones, and old ones with a recent first long video) and crawls
+   from them.
+   Playlists: a channel whose featured links bring no channel not met before is walked through its own playlists
+-  instead (playlists.list, then the first 50 videos of each): the owners of those videos are checked like featured
++  instead (playlists.list, then the first 50 videos of each of the first PLAYLIST_CAP (6)): the owners of those videos are checked like featured
+   channels. The table `crawled` remembers every channel the walk queued and when its links and its playlists were
+   read: neither is read again for REVISIT_DAYS (14) days, unread links go before playlists, and a channel the unit
+   budget left unreached is picked up by the next run. No search quota is spent on any of it.
+@@ -1609,11 +1609,16 @@ def featured_channels(channel_id: str) -> list[str]:
+     return list(ids)
+ 
+ 
++PLAYLIST_CAP = 6  # playlists of one channel the walk reads, of the up to 50 it has (the first ones the API lists); 0 = all
++
++
+ def playlist_channels(channel_id: str) -> list[str]:
+     """The ids of the channels whose videos this channel keeps in its own playlists, in order, each once, never itself:
+     a mix of other people's songs leads to channels the featured links never name. One unit for the list of playlists
+-    and one per playlist, none of the search quota. A playlist that is gone or private (404, 403) is skipped."""
+-    # ponytail: the first 50 playlists and the first 50 videos of each; page further if new channels hide deeper
++    and one per playlist read, none of the search quota: at most PLAYLIST_CAP playlists are read. A playlist that is gone
++    or private (404, 403) is skipped."""
++    # ponytail: the first PLAYLIST_CAP playlists in the API's order and the first 50 videos of each; raise the cap if
++    # new channels hide deeper
+     try:
+         response = api("playlists", part="id", channelId=channel_id, maxResults=50)
+     except urllib.error.HTTPError as err:
+@@ -1621,7 +1626,7 @@ def playlist_channels(channel_id: str) -> list[str]:
+             return []
+         raise
+     ids: dict[str, None] = {}  # an ordered set
+-    for playlist in response.get("items", []):
++    for playlist in response.get("items", [])[:PLAYLIST_CAP or None]:
+         try:
+             items = api("playlistItems", part="snippet", playlistId=playlist["id"], maxResults=50).get("items", [])
+         except urllib.error.HTTPError as err:
+diff --git a/test_finder.py b/test_finder.py
+index 2a5136a..d85eb10 100644
+--- a/test_finder.py
++++ b/test_finder.py
+@@ -3054,6 +3054,25 @@ class PlaylistCrawlTest(unittest.TestCase):
+         self.assertEqual(self.con.execute("SELECT links_at FROM crawled WHERE channel_id = 'C_kid'").fetchone(), (None,))
+ 
+ 
++class PlaylistChannelsTest(unittest.TestCase):
++    """playlist_channels(): at most PLAYLIST_CAP playlists of a channel are read."""
++
++    def read(self, cap):
++        fake = FakeAPI(owned={"C_me": {"PL%d" % n: ["A%d" % n] for n in range(1, 11)}})
++        with mock.patch.object(finder, "PLAYLIST_CAP", cap), mock.patch.object(finder, "api", fake):
++            return finder.playlist_channels("C_me"), fake.playlists_requested()
++
++    def test_it_reads_the_first_playlist_cap_playlists_and_no_more(self):
++        self.assertEqual(finder.PLAYLIST_CAP, 6)
++        ids, read = self.read(finder.PLAYLIST_CAP)
++        self.assertEqual(read, ["PL%d" % n for n in range(1, 7)])
++        self.assertEqual(ids, ["A%d" % n for n in range(1, 7)])
++
++    def test_zero_reads_them_all(self):
++        ids, read = self.read(0)
++        self.assertEqual((len(read), len(ids)), (10, 10))
++
++
+ class CrawlTest(RunCase):
+     """The walk through "featured channels" after the search. C_seed is found by the search phrase "t": a young
+     channel with one 2-hour music upload. add() makes the others; sections say who features whom."""

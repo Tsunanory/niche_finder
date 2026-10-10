@@ -1,0 +1,227 @@
+diff --git a/finder.py b/finder.py
+index ff80a67..6f0c8de 100644
+--- a/finder.py
++++ b/finder.py
+@@ -16,9 +16,10 @@ their long videos, in four tabs by age and by how many long videos they have.
+   favors phrases that have waited longest, adjusted by key_score, and each run uses at most 100 search requests.
+   A non-probe window is wide when a completed window returns at least 45 videos per day, or a short window is sampled;
+   the flag applies to its next visit. That visit reads one page first, then a second page may use spare quota, at most 15 times and
+-  only while the last 24 hours (including this run) have fewer than 80 searches. Phrase matching estimates the on-topic
+-  result count after classification; it does not stop search reads. One new phrase bypasses the 20-hour pause. A small
+-  exhausted or estimated on-topic set with a fresh anomaly can be flagged as an arch-anomaly; its chance is displayed
++  only while the quota day (Google refills the 100 searches at midnight Pacific time, worked out by hand, see
++  PACIFIC_QUOTA_DAY; the funnel is the ledger) has fewer than 80 searches including this run. Phrase matching
++  estimates the on-topic result count after classification; it does not stop search reads. One new phrase bypasses
++  the 20-hour pause. A small exhausted or estimated on-topic set with a fresh anomaly can be flagged as an arch-anomaly; its chance is displayed
+   beside the flag.
+ - Long videos: what YouTube's "Videos" tab shows. Shorts never count, live streams neither. They are read from the
+   channel's long-form playlist ("UULF" + the rest of its uploads playlist's id, undocumented), whose size is the
+@@ -142,7 +143,8 @@ DUE_SLACK_HOURS = 4        # runs are at least RUN_EVERY_HOURS (20) apart, not 2
+ SPLIT_DAYS = 1.25          # a longer window that was not read to the end is searched again from its start, short
+ WIDE_FOUND = 45            # a one-day window with this many videos, or not read to the end, marks a wide phrase
+ DEEP_PAGES = 2             # a wide phrase gets a page 2 when the budget allows (it also measures what page 1 misses) ...
+-DEEP_MAX, DEEP_UNTIL = 15, 80   # ... at most this many such searches a run, and only while the last 24 hours (this run included) hold fewer than DEEP_UNTIL
++DEEP_MAX, DEEP_UNTIL = 15, 80   # ... at most this many such searches a run, and only while the quota day (this run included) holds fewer than DEEP_UNTIL
++PACIFIC_QUOTA_DAY = True   # the quota day starts at the last midnight Pacific time, when Google refills the searches; False = the last 24 hours
+ NEW_PRIORITY = 3.0         # a never-searched phrase ranks like one that has waited 3 days
+ WEIGHT_MIN, WEIGHT_MAX = 0.5, 2.0   # the order of the queue moves at most so much by key_score
+ SMALL_PER_DAY, SMALL_VIDEOS = 5, 50   # a small result set (archanomaly): at most this many videos a day, and this many in all
+@@ -629,6 +631,31 @@ def hours_since_ok(folder: Path, now: datetime) -> float:
+     return (now - datetime.fromisoformat(path.read_text(encoding="utf-8-sig").strip())).total_seconds() / 3600
+ 
+ 
++def pacific_offset(at: datetime) -> int:
++    """Hours Pacific time is behind UTC at `at` (aware): 7 in summer time, from the second Sunday of March 10:00 UTC to the
++    first Sunday of November 09:00 UTC, else 8. Done by hand: Windows has no time zone database."""
++    at = at.astimezone(timezone.utc)
++    march = datetime(at.year, 3, 8, 10, tzinfo=timezone.utc)
++    march += timedelta(days=(6 - march.weekday()) % 7)
++    november = datetime(at.year, 11, 1, 9, tzinfo=timezone.utc)
++    november += timedelta(days=(6 - november.weekday()) % 7)
++    return 7 if march <= at < november else 8
++
++
++def quota_day_start(now: datetime) -> datetime:
++    """The last midnight Pacific time before `now`, in UTC: Google refills the 100 search calls then, not 24 hours after use."""
++    now = now.astimezone(timezone.utc)
++    start = (now - timedelta(hours=pacific_offset(now))).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=8)
++    return start - timedelta(hours=1) if pacific_offset(start) == 7 else start  # the offset of that midnight, not of `now`
++
++
++def searches_today(con: sqlite3.Connection, now: datetime) -> int:
++    """Search calls that earlier runs made since the last midnight Pacific time, from the funnel (the last 24 hours when
++    PACIFIC_QUOTA_DAY is off)."""
++    after, since = (">=", quota_day_start(now)) if PACIFIC_QUOTA_DAY else (">", now - timedelta(hours=24))
++    return con.execute("SELECT COALESCE(SUM(searches), 0) FROM funnel WHERE run_at %s ?" % after, (stamp(since),)).fetchone()[0]
++
++
+ def api(endpoint: str, **params) -> dict:
+     """One YouTube Data API call, after the pause. The single place every call goes through, so a 429 or a spent quota
+     is made loud here, whoever asked. A call that fails for a reason that may pass is made again (RETRIES): a 5xx, a
+@@ -1916,8 +1943,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+             prepare(con)
+             memory, weights = search_memory(con)
+             last = con.execute("SELECT max(run_at) FROM runs WHERE complete = 1").fetchone()[0]
+-            before = con.execute("SELECT COALESCE(SUM(searches), 0) FROM funnel WHERE run_at > ?",
+-                                  (stamp(now - timedelta(hours=24)),)).fetchone()[0]
++            before = searches_today(con, now)
+         new_phrase = any(keyword not in memory for keyword in searched)
+         if last and not new_phrase and now - datetime.fromisoformat(last) < timedelta(hours=RUN_EVERY_HOURS):
+             log.info("Ничего делать не нужно: полный поиск уже был %.1f ч назад, "
+@@ -1956,7 +1982,6 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+     def read_page(keyword, index):
+         nonlocal search_error, failed_index, complete, quota_hit, search_requests
+         found_by.setdefault(keyword, {})  # T0-FIX: retain a successful empty visit before a later request hits quota.
+-        search_requests += 1
+         try:
+             ids, token, _ = search_page(keyword, windows[keyword][0].astimezone(timezone.utc).strftime(API_TIME),
+                                         windows[keyword][1].astimezone(timezone.utc).strftime(API_TIME),
+@@ -1970,6 +1995,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+             else:
+                 stage["cut"].add(keyword)
+             return False
++        search_requests += 1  # only a whole answer spent a search: a refused call did not
+         stage["pages"][keyword] += 1
+         tokens[keyword] = token
+         if stage["pages"][keyword] == 1:
+@@ -2037,6 +2063,12 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+              len(order), len(searched), sum(probe for _, _, _, probe in plan), search_requests, SEARCH_BUDGET,
+              len(found_by), len(video_ids),
+              "; известные фразы просят не меньше %.0f поисков в сутки" % asked if asked else "")
++    if PACIFIC_QUOTA_DAY:
++        reset = quota_day_start(quota_day_start(now) + timedelta(hours=30))
++        log.info("Квота поиска, сутки по Тихому океану: до этого запуска потрачено %d, в этом %d, остаток по журналу %d из %d; "
++                 "сброс в %s по часам этого ПК, через %.1f ч", before, search_requests,
++                 max(0, SEARCH_BUDGET - before - search_requests), SEARCH_BUDGET, reset.astimezone().strftime("%H:%M"),
++                 (reset - now).total_seconds() / 3600)
+ 
+     banned_ids = resolve_channels(banned)
+     videos = classify_videos(list(video_ids), blacklist, ta)
+diff --git a/test_finder.py b/test_finder.py
+index 11d0145..104056f 100644
+--- a/test_finder.py
++++ b/test_finder.py
+@@ -1440,6 +1440,46 @@ class HoursSinceOkTest(unittest.TestCase):
+             self.assertEqual(finder.hours_since_ok(folder, NOW + timedelta(hours=5, minutes=30)), 5.5)  # file not rewritten
+ 
+ 
++class QuotaDayTest(unittest.TestCase):
++    """The search quota is refilled at midnight Pacific time (07:00 UTC in summer time, else 08:00), worked out by hand."""
++
++    def test_summer_time_starts_on_the_second_sunday_of_march_and_ends_on_the_first_sunday_of_november(self):
++        at = lambda *parts: datetime(*parts, tzinfo=timezone.utc)
++        for when, hours in ((at(2026, 3, 8, 9, 59), 8), (at(2026, 3, 8, 10, 0), 7), (at(2026, 10, 10, 12, 0), 7),
++                            (at(2026, 11, 1, 8, 59), 7), (at(2026, 11, 1, 9, 0), 8), (at(2026, 12, 1, 0, 0), 8),
++                            (at(2027, 3, 14, 9, 59), 8), (at(2027, 3, 14, 10, 0), 7),
++                            (at(2027, 11, 7, 8, 59), 7), (at(2027, 11, 7, 9, 0), 8)):
++            self.assertEqual(finder.pacific_offset(when), hours, when)
++
++    def test_the_quota_day_starts_at_the_last_midnight_pacific_time(self):
++        at = lambda *parts: datetime(*parts, tzinfo=timezone.utc)
++        for now, start in ((at(2026, 10, 10, 12, 0), at(2026, 10, 10, 7, 0)),
++                           (at(2026, 10, 10, 6, 59), at(2026, 10, 9, 7, 0)),
++                           (at(2026, 10, 10, 7, 0), at(2026, 10, 10, 7, 0)),
++                           (at(2026, 12, 10, 7, 59), at(2026, 12, 9, 8, 0)),
++                           (at(2026, 12, 10, 8, 0), at(2026, 12, 10, 8, 0)),
++                           (at(2026, 3, 8, 7, 59), at(2026, 3, 7, 8, 0)),    # the day summer time begins has 23 hours
++                           (at(2026, 3, 8, 12, 0), at(2026, 3, 8, 8, 0)),
++                           (at(2026, 3, 9, 6, 59), at(2026, 3, 8, 8, 0)),
++                           (at(2026, 3, 9, 7, 0), at(2026, 3, 9, 7, 0)),
++                           (at(2026, 11, 1, 12, 0), at(2026, 11, 1, 7, 0)),  # the day it ends has 25
++                           (at(2026, 11, 2, 7, 59), at(2026, 11, 1, 7, 0)),
++                           (at(2026, 11, 2, 8, 0), at(2026, 11, 2, 8, 0))):
++            self.assertEqual(finder.quota_day_start(now), start, now)
++
++    def test_searches_today_counts_the_funnel_from_that_midnight_on(self):
++        con = sqlite3.connect(":memory:")
++        finder.prepare(con)
++        for run_at, searches in (("2026-10-10T06:59:59+00:00", 40), ("2026-10-10T07:00:00+00:00", 30),
++                                 ("2026-10-10T09:00:00+00:00", None), ("2026-10-10T10:00:00+00:00", 5)):
++            con.execute("INSERT INTO funnel (run_at, keyword, found, blacklisted, ta, live_or_bad, too_short, qualified,"
++                        " channels, anomalies, cut, searches) VALUES (?, 'k', 0, 0, 0, 0, 0, 0, 0, 0, 0, ?)",
++                        (run_at, searches))
++        self.assertEqual(finder.searches_today(con, datetime(2026, 10, 10, 12, 0, tzinfo=timezone.utc)), 35)
++        self.assertEqual(finder.searches_today(con, datetime(2026, 10, 10, 6, 0, tzinfo=timezone.utc)), 75)
++        con.close()
++
++
+ class RunCase(unittest.TestCase):
+     """Base of the run() tests: a temp folder and a fake API with a few channels. Has no tests of its own."""
+ 
+@@ -1729,15 +1769,15 @@ class CursorRunMatrixTests(RunCase):
+                          (2, 50, 100, 0))
+ 
+ 
+-    def test_wide_second_page_stops_when_this_run_reaches_eighty_in_rolling_day(self):
++    def test_wide_second_page_stops_when_this_run_reaches_eighty_in_the_pacific_day(self):
+         ids = ["wide_%03d" % n for n in range(125)]
+         published = NOW - timedelta(days=2) - timedelta(hours=12)
+         self.seed_visit("wide", NOW - timedelta(days=3),
+                         NOW - timedelta(days=4), NOW - timedelta(days=3),
+                         found=50, exhausted=1)
+-        spent_at = NOW - timedelta(hours=23)
++        spent_at = NOW - timedelta(hours=1)  # NOW is 20:00 Pacific time (Oct 6): the day began at 07:00 UTC on Oct 6
+         self.seed_visit("spent", spent_at, NOW - timedelta(days=10),
+-                        NOW - timedelta(days=9), searches=79)
++                        NOW - timedelta(days=9), searches=79, complete=0)  # an incomplete run: the 20 hour pause is not on
+         self.fake = FakeAPI(search={("wide", None): dated(ids, published)})
+ 
+         self.run_finder(["wide"], NOW)
+@@ -1748,6 +1788,57 @@ class CursorRunMatrixTests(RunCase):
+         self.assertNotIn("pageToken", calls[0])
+         self.assertEqual(row["searches"], 1)
+ 
++    def test_searches_before_the_last_midnight_pacific_time_are_a_new_quota_day_not_a_rolling_one(self):
++        ids = ["wide_%03d" % n for n in range(125)]
++        published = NOW - timedelta(days=2) - timedelta(hours=12)
++        self.seed_visit("wide", NOW - timedelta(days=3),
++                        NOW - timedelta(days=4), NOW - timedelta(days=3),
++                        found=50, exhausted=1)
++        self.seed_visit("spent", NOW - timedelta(hours=23), NOW - timedelta(days=10),
++                        NOW - timedelta(days=9), searches=79)  # 04:00 UTC on Oct 6: before 07:00, yesterday's quota
++        self.fake = FakeAPI(search={("wide", None): dated(ids, published)})
++
++        self.run_finder(["wide"], NOW)
++
++        self.assertEqual([call.get("pageToken") for call in self.search_calls()], [None, "50"])
++
++    def test_the_last_24_hours_count_again_when_the_pacific_day_is_off(self):
++        ids = ["wide_%03d" % n for n in range(125)]
++        published = NOW - timedelta(days=2) - timedelta(hours=12)
++        self.seed_visit("wide", NOW - timedelta(days=3),
++                        NOW - timedelta(days=4), NOW - timedelta(days=3),
++                        found=50, exhausted=1)
++        self.seed_visit("spent", NOW - timedelta(hours=23), NOW - timedelta(days=10),
++                        NOW - timedelta(days=9), searches=79)
++        self.fake = FakeAPI(search={("wide", None): dated(ids, published)})
++
++        with mock.patch.object(finder, "PACIFIC_QUOTA_DAY", False), self.assertLogs("finder", level="INFO") as logs:
++            self.run_finder(["wide"], NOW)
++
++        self.assertEqual([call.get("pageToken") for call in self.search_calls()], [None])
++        self.assertFalse([r for r in logs.records if r.getMessage().startswith("Квота поиска, сутки по Тихому океану")])
++
++    def test_the_log_says_how_many_searches_are_left_and_when_the_quota_comes_back(self):
++        self.seed_visit("spent", NOW - timedelta(hours=1), NOW - timedelta(days=10),
++                        NOW - timedelta(days=9), searches=10)
++        self.fake = FakeAPI(search={("a", None): search_page(["v_new"], "a2"), ("a", "a2"): search_page(["v_young"])})
++
++        with self.assertLogs("finder", level="INFO") as logs:
++            self.run_finder(["a"], NOW)
++
++        line = [r.getMessage() for r in logs.records if r.getMessage().startswith("Квота поиска, сутки по Тихому океану")]
++        self.assertEqual(len(line), 1)
++        self.assertIn("потрачено 10, в этом 2, остаток по журналу 88 из 100; сброс в", line[0])
++        self.assertTrue(line[0].endswith("через 4.0 ч"))  # NOW is 03:00 UTC: the reset is at 07:00 UTC, midnight Pacific time
++
++    def test_a_refused_search_is_not_counted_as_spent(self):
++        self.fake = FakeAPI(search={("a", None): search_page(["v_new"], "a2"), ("a", "a2"): ("error", 429, "rateLimitExceeded")})
++
++        with self.assertLogs("finder", level="INFO") as logs:
++            self.run_finder(["a"], NOW)
++
++        self.assertIn("потрачено поисков 1 из 100", [r.getMessage() for r in logs.records if r.getMessage().startswith("Поиск:")][0])
++
+     def test_search_budget_is_one_hundred_and_budget_use_is_not_a_quota_error(self):
+         keywords = ["budget_%03d" % n for n in range(finder.SEARCH_BUDGET + 1)]
+         self.fake = FakeAPI(search={(keyword, None): [] for keyword in keywords})

@@ -1,0 +1,275 @@
+diff --git a/finder.py b/finder.py
+index fa6311e..c6044eb 100644
+--- a/finder.py
++++ b/finder.py
+@@ -94,12 +94,14 @@ their long videos, in four tabs by age and by how many long videos they have.
+   finds each tab by a permanent key sent with it, so the tabs may be renamed. A tag such as "Индия" is a human word;
+   what it stands for (countries, languages, words; format in the file) is in `tags_ta.txt` and `tags_white.txt` and is
+   unrolled behind the scenes into rules. The order of the white column is the priority.
+-- Outputs: `аномалии.xlsx` (27-column sheet "Фразы" with each phrase's first-seen date, cumulative searches and
+-  videos, average and normalized views, key_score, its window and per-run search/new-anomaly/crawl figures, and
+-  growth; the four tabs of the newest run, then one sheet per run, newest first, with every channel's subscribers,
+-  age, long videos, score, most viewed 20+ minute music video as of that run, white-list tag, source, first-added
+-  date, and tabs), `finder.db` (snapshots, phrase visits, view metrics, and 30 days of suggestion hits), `finder.log` (with the API calls each run spent),
+-  `last_ok.txt` (the last successful run, for the 30-hour alarm).
++- Outputs: `аномалии.xlsx` (31-column sheet "Фразы" with each phrase's first-seen date, cumulative searches and
++  videos, average and normalized views, key_score, its window and per-run search/new-anomaly/crawl figures, growth,
++  and its yield: new anomalies per 100 searches and per 1000 videos, "Урожай ×" (that per search over the whole
++  list's, smoothed with 5 pseudo-searches; 1.0 = an average phrase) and the channels per 100 videos of the visit;
++  the four tabs of the newest run, then one sheet per run, newest first, with every channel's subscribers, age, long
++  videos, score, most viewed 20+ minute music video as of that run, white-list tag, source, first-added date, and
++  tabs), `finder.db` (snapshots, phrase visits, view metrics, and 30 days of suggestion hits), `finder.log` (with the
++  API calls each run spent), `last_ok.txt` (the last successful run, for the 30-hour alarm).
+ - Suggestions: "Подсказки" ranks tag phrases shared by at least two anomaly channels over the last 14 days, with the
+   total matching channels, anomaly share, first-seen date retained for 30 days, and one example URL. It never adds
+   a search phrase automatically. Each run logs its top five suggestions (or "нет") and the share of qualified videos
+@@ -194,8 +196,11 @@ PHRASE_HEAD = ["Дата поиска", "Фраза", "Дата добавлен
+                "Просмотры к норме", "key_score", "Найдено видео", "Чёрный список ключевиков", "Чёрный список ЦА",
+                "Стрим или без данных", "Короче 20 минут", "Подошло", "Каналов", "Аномалий", "Прервано",
+                "Поисков в запуске", "Окно с", "Окно по", "Выдача целиком", "Видео в сутки", "Новых аномалий",
+-               "Через обход", "Архианомалия", "Рост числа новых видео"]
+-PHRASE_WIDTHS = [17, 25, 14, 11, 11, 13, 14, 12, 10, 15, 25, 19, 21, 17, 10, 10, 10, 10, 12, 16, 16, 12, 11, 11, 10, 14, 15]
++               "Через обход", "Архианомалия", "Рост числа новых видео",
++               "Новых на 100 поисков", "Новых на 1000 видео", "Урожай ×", "Каналов на 100 видео"]
++PHRASE_WIDTHS = [17, 25, 14, 11, 11, 13, 14, 12, 10, 15, 25, 19, 21, 17, 10, 10, 10, 10, 12, 16, 16, 12, 11, 11, 10, 14, 15,
++                 13, 13, 10, 13]
++YIELD_PRIOR_SEARCHES = 5   # "Урожай ×": every phrase starts with this many pseudo-searches at the average yield of the whole list (0: the raw yield)
+ ACTIVE_DAYS = 30           # the typical figures count the phrases visited in the last 30 days
+ NARROW_PER_DAY = 10        # the scorecard calls a phrase narrow at this many videos a day or fewer
+ SUGGEST_TOP = 20
+@@ -1079,7 +1084,7 @@ def funnel_rows(now, found_by, windows, stage, videos, big_ids, anomaly_ids, kno
+ 
+ def fresh_totals():
+     return {"run_at": "", "searches": 0, "found": 0, "views_n": 0, "views_sum": 0, "ratio_n": 0, "ratio_sum": 0.0,
+-            "ex_found": 0, "ex_days": 0.0, "best": 0.0}
++            "ex_found": 0, "ex_days": 0.0, "best": 0.0, "new": 0.0}
+ 
+ def phrase_rows(con, until=None):
+     """(rows, last). rows: one dict per visit of the funnel (rows of before this version have no window and are left out),
+@@ -1098,6 +1103,7 @@ def phrase_rows(con, until=None):
+         t["run_at"] = row["run_at"]
+         t["searches"] += row["searches"]
+         t["found"] += row["found"]
++        t["new"] += (row["new_anomalies"] or 0) + (row["crawl_anomalies"] or 0)  # as Итоги count the finds
+         for key in ("views_n", "views_sum", "ratio_n", "ratio_sum"):
+             t[key] += row[key] or 0
+         if row["days"] > 0:
+@@ -1133,11 +1139,22 @@ def search_memory(con):
+     memory = {k: cursor_after(visit_of(r)) for k, r in newest.items()}
+     return memory, {k: weight_of(key_score(t, typical)) for k, t in last.items()}
+ 
++def yield_cells(t, base):
++    """Three of the last four cells of «Фразы», from the running totals `t` of a phrase (see phrase_rows): new anomalies
++    (search and crawl, as Итоги count them) per 100 searches and per 1000 videos read, and "Урожай ×": the phrase's yield
++    per search with YIELD_PRIOR_SEARCHES pseudo-searches at `base` added, over `base`, the new anomalies per search of the
++    whole list (1.0 = an average phrase; empty while the list has found nothing)."""
++    seen = t["searches"] + YIELD_PRIOR_SEARCHES
++    return [round(100 * t["new"] / t["searches"], 1) if t["searches"] else None,
++            round(1000 * t["new"] / t["found"], 1) if t["found"] else None,
++            round((t["new"] + YIELD_PRIOR_SEARCHES * base) / seen / base, 2) if base and seen else None]
++
+ def phrase_sheet_of(con):
+     """The tab «Фразы» as write_xlsx and push_sheets take a sheet: (name, widths, [head, *rows]). The block of the newest run
+     lists every phrase visited in the last ACTIVE_DAYS days: the ones not searched in that run with "Поисков в запуске" 0."""
+     rows, last = phrase_rows(con)
+     typical = typical_rate(last)
++    base = sum(t["new"] for t in last.values()) / max(1, sum(t["searches"] for t in last.values()))  # new anomalies per search, all phrases
+     history, cells, last_to = defaultdict(list), {}, {}
+     for row in rows:
+         t, to = row["t"], datetime.fromisoformat(row["window_to"])
+@@ -1155,7 +1172,8 @@ def phrase_sheet_of(con):
+             round(row["core"] / row["days"], 1) if row["core"] is not None and row["days"] > 0 else None,
+             round(row["new_anomalies"] or 0, 2), round(row["crawl_anomalies"] or 0, 2),
+             "да (случайно в %.0f%%)" % (100 * luck) if arch else "",
+-            growth(history[row["keyword"]], to)]}
++            growth(history[row["keyword"]], to), *yield_cells(t, base),
++            round(100 * row["channels"] / row["qualified"], 1) if row["qualified"] else None]}  # the channels of the visit
+     con.row_factory = sqlite3.Row
+     newest = (con.execute("SELECT MAX(run_at) FROM funnel").fetchone() or [None])[0]
+     phrase_dates = {k: (first, latest) for k, first, latest in con.execute(
+@@ -1168,7 +1186,7 @@ def phrase_sheet_of(con):
+             out.append((r["run_at"], bool(c and c["arch"]), c["score"] if c else 0.0, r["keyword"], c["luck"] if c else 1.0,
+                         [label(r["run_at"]), r["keyword"], added[r["keyword"]], *(c["left"] if c else [None] * 6), r["found"], r["blacklisted"],
+                          r["ta"], r["live_or_bad"], r["too_short"], r["qualified"], r["channels"], r["anomalies"],
+-                         "да" if r["cut"] else "", *(c["right"] if c else [None] * 9)]))
++                         "да" if r["cut"] else "", *(c["right"] if c else [None] * 13)]))
+         visited = {x[3] for x in out if x[0] == newest}
+         active_since = (datetime.fromisoformat(newest) - timedelta(days=ACTIVE_DAYS)).isoformat(timespec="seconds")
+         for keyword, (_, latest) in phrase_dates.items():
+@@ -1180,7 +1198,8 @@ def phrase_sheet_of(con):
+                              round(t["views_sum"] / t["views_n"]) if t["views_n"] else None,
+                              round(t["ratio_sum"] / t["ratio_n"], 2) if t["ratio_n"] else None, round(score, 2),
+                              *[None] * 9, 0, None, None, "", None, None, None, "",
+-                             growth(history[keyword], last_to.get(keyword, datetime.fromisoformat(latest)))]))
++                             growth(history[keyword], last_to.get(keyword, datetime.fromisoformat(latest))),
++                             *yield_cells(t, base), None]))
+     out.sort(key=lambda x: x[3])                                       # phrase, then the keys below (each sort is stable)
+     out.sort(key=lambda x: -x[2])                                      # key_score, the big first
+     out.sort(key=lambda x: x[4])                                       # the least likely by luck first (1.0 for the rest)
+diff --git a/test_finder.py b/test_finder.py
+index c2d7907..8b8422e 100644
+--- a/test_finder.py
++++ b/test_finder.py
+@@ -29,8 +29,10 @@ PHRASE_HEADER = ["Дата поиска", "Фраза", "Дата добавле
+                  "Просмотров в среднем", "Просмотры к норме", "key_score", "Найдено видео", "Чёрный список ключевиков",
+                  "Чёрный список ЦА", "Стрим или без данных", "Короче 20 минут", "Подошло", "Каналов", "Аномалий",
+                  "Прервано", "Поисков в запуске", "Окно с", "Окно по", "Выдача целиком", "Видео в сутки",
+-                 "Новых аномалий", "Через обход", "Архианомалия", "Рост числа новых видео"]
+-PHRASE_WIDTHS = [17, 25, 14, 11, 11, 13, 14, 12, 10, 15, 25, 19, 21, 17, 10, 10, 10, 10, 12, 16, 16, 12, 11, 11, 10, 14, 15]
++                 "Новых аномалий", "Через обход", "Архианомалия", "Рост числа новых видео", "Новых на 100 поисков",
++                 "Новых на 1000 видео", "Урожай ×", "Каналов на 100 видео"]
++PHRASE_WIDTHS = [17, 25, 14, 11, 11, 13, 14, 12, 10, 15, 25, 19, 21, 17, 10, 10, 10, 10, 12, 16, 16, 12, 11, 11, 10, 14, 15,
++                 13, 13, 10, 13]
+ SUGGEST_HEADER = ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных", "Пример канала"]
+ SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45]
+ ANOMALY_HEADER = ["Score", "*", "Ссылка на канал", "Подписчики", "Возраст (дни)", "Всего видео", "Просмотры топ-видео",
+@@ -2025,7 +2027,7 @@ class CursorRunMatrixTests(RunCase):
+                   for row in phrase_sheet[1:] if row[0] == run_label]
+         arch_col = finder.PHRASE_HEAD.index("Архианомалия")
+         self.assertEqual([row[1] for row in active], ["lofi", "jazz"])
+-        self.assertEqual([len(row) for row in active], [27, 27])
++        self.assertEqual([len(row) for row in active], [31, 31])
+         self.assertTrue(active[0][arch_col])
+         self.assertFalse(active[1][arch_col])
+         stored = {row["keyword"]: row for row in self.query(
+@@ -2592,7 +2594,7 @@ class RefreshTest(RunCase):
+ 
+ 
+ class CursorWorkbookContractTest(unittest.TestCase):
+-    def test_phrase_sheet_has_27_cells_first_seen_dates_and_the_newest_active_block(self):
++    def test_phrase_sheet_has_31_cells_first_seen_dates_and_the_newest_active_block(self):
+         with tempfile.TemporaryDirectory() as tmp:
+             folder = Path(tmp)
+             db = folder / "finder.db"
+@@ -2633,9 +2635,9 @@ class CursorWorkbookContractTest(unittest.TestCase):
+         name, widths, rows = sheets[0]
+ 
+         self.assertEqual(name, "Фразы")
+-        self.assertEqual(len(finder.PHRASE_HEAD), 27)
++        self.assertEqual(len(finder.PHRASE_HEAD), 31)
+         self.assertEqual(widths, finder.PHRASE_WIDTHS)
+-        self.assertTrue(all(len(row) == 27 for row in rows))
++        self.assertTrue(all(len(row) == 31 for row in rows))
+         newest = {row[1]: row for row in rows[1:] if row[0] == finder.label(finder.stamp(latest))}
+         self.assertEqual(set(newest), {"quiet", "x", "y"})
+         self.assertEqual(newest["x"][2], finder.label(finder.stamp(oldest))[:10])
+@@ -6606,12 +6608,12 @@ class MigrationTest(unittest.TestCase):
+         self.assertTrue(all(v is None for v in values))
+         self.assertEqual(M.phrase_rows(con), ([], {}))
+         name, widths, rows = M.phrase_sheet_of(con)
+-        self.assertEqual((name, len(widths), rows[0]), ("Фразы", 27, M.PHRASE_HEAD))
+-        self.assertEqual(len(rows[1]), 27)
++        self.assertEqual((name, len(widths), rows[0]), ("Фразы", 31, M.PHRASE_HEAD))
++        self.assertEqual(len(rows[1]), 31)
+         self.assertEqual(rows[1][:3], [finder.label(finder.stamp(BOOK_NOW)), "old phrase", finder.label(finder.stamp(BOOK_NOW))[:10]])
+         self.assertEqual(rows[1][3:9], [None] * 6)
+         self.assertEqual(rows[1][9:18], [12, 0, 0, 0, 0, 8, 0, 0, "да"])
+-        self.assertEqual(rows[1][18:], [None] * 9)
++        self.assertEqual(rows[1][18:], [None] * 13)
+         con.execute("INSERT INTO video_views VALUES (?, ?, ?, ?, ?)", (finder.stamp(BOOK_NOW), "v", 2.5, 100, 1))
+         M.prepare(con)
+         self.assertEqual(tuple(con.execute("SELECT age, views, full FROM video_views").fetchone()), (2.5, 100, 1))
+@@ -6637,10 +6639,10 @@ class BookTest(unittest.TestCase):
+                          [(finder.stamp(old), "a"), (finder.stamp(old), "b"), (finder.stamp(BOOK_NOW), "a")])
+         self.assertEqual(rows[0]["t"], dict(run_at=finder.stamp(old), searches=1, found=12,
+                          views_n=2, views_sum=301, ratio_n=2, ratio_sum=3,
+-                         ex_found=6, ex_days=3, best=4))
++                         ex_found=6, ex_days=3, best=4, new=0))
+         self.assertEqual(last["a"], dict(run_at=finder.stamp(BOOK_NOW), searches=3, found=112,
+                          views_n=3, views_sum=1201, ratio_n=3, ratio_sum=6,
+-                         ex_found=6, ex_days=3, best=50))
++                         ex_found=6, ex_days=3, best=50, new=0))
+         self.assertEqual(last["b"]["found"], 7)
+         self.assertEqual(M.phrase_rows(self.con, until=finder.stamp(old))[1]["a"], rows[0]["t"])
+         last["a"]["found"] = 999
+@@ -6693,7 +6695,7 @@ class BookTest(unittest.TestCase):
+         book_add_row(self.con, BOOK_NOW, "current", window_from=BOOK_NOW - timedelta(days=1), window_to=BOOK_NOW, found=1, core=1)
+         name, widths, table = M.phrase_sheet_of(self.con)
+         self.assertEqual((name, widths, table[0]), ("Фразы", M.PHRASE_WIDTHS, M.PHRASE_HEAD))
+-        self.assertTrue(all(len(r) == 27 for r in table))
++        self.assertTrue(all(len(r) == 31 for r in table))
+         latest = {r[1]: r for r in table[1:] if r[0] == finder.label(finder.stamp(BOOK_NOW))}
+         self.assertEqual(set(latest), {"current", "quiet"})
+         quiet = latest["quiet"]
+@@ -6712,12 +6714,13 @@ class BookTest(unittest.TestCase):
+                   if r[0] == finder.label(finder.stamp(BOOK_NOW))}
+         self.assertEqual(set(latest), {"new", "legacy"})
+         row = latest["legacy"]
+-        self.assertEqual(len(row), 27)
++        self.assertEqual(len(row), 31)
+         self.assertEqual(row[2], finder.label(finder.stamp(first))[:10])
+         # Totals start at v5, so no v5 visits mean zero, not 17 old videos.
+         self.assertEqual(row[3:9], [0, 0, 0, None, None, 1.0])
+         self.assertEqual(row[18], 0)
+-        self.assertEqual(row[-1], "")
++        self.assertEqual(row[26], "")
++        self.assertEqual(row[27:], [None, None, None, None])  # no new anomalies in the list: no "Урожай ×"
+ 
+     def test_sheet_sorts_raw_run_time_then_arch_luck_score_and_phrase(self):
+         common = dict(window_from=BOOK_NOW - timedelta(days=1), window_to=BOOK_NOW, found=4,
+@@ -6747,12 +6750,41 @@ class BookTest(unittest.TestCase):
+                 found=50, exhausted=0)
+         table = M.phrase_sheet_of(self.con)[2]
+         latest = {r[1]: r for r in table[1:] if r[0] == finder.label(finder.stamp(BOOK_NOW))}
+-        self.assertEqual(table[0][-1], "Рост числа новых видео")
++        self.assertEqual(table[0][26], "Рост числа новых видео")
+         self.assertEqual(latest["growing"][21:23], ["да", 4.0])
+-        self.assertEqual(latest["growing"][-1], 2.0)
++        self.assertEqual(latest["growing"][26], 2.0)
+         self.assertEqual(latest["topic"][21:23], ["по теме", 3.0])
+         self.assertEqual(latest["sample"][21:23], ["нет", None])
+-        self.assertEqual(latest["sample"][-1], "")
++        self.assertEqual(latest["sample"][26], "")
++
++    def test_yield_cells_are_per_search_per_video_and_a_smoothed_multiplier(self):
++        t = {"new": 3.0, "searches": 4, "found": 200}
++        # 75 per 100 searches, 15 per 1000 videos; (3 + 5 * 0.5) / (4 + 5) = 0.611 a search over the list's 0.5 = 1.22
++        self.assertEqual(M.yield_cells(t, 0.5), [75.0, 15.0, 1.22])
++        self.assertEqual(M.yield_cells({"new": 0.0, "searches": 0, "found": 0}, 0.5), [None, None, 1.0])  # nothing known: average
++        self.assertEqual(M.yield_cells(t, 0.0), [75.0, 15.0, None])  # the list has found nothing yet: no multiplier
++        with patch.object(M, "YIELD_PRIOR_SEARCHES", 0):
++            self.assertEqual(M.yield_cells(t, 0.5)[2], 1.5)  # the raw yield: 0.75 over 0.5
++            self.assertEqual(M.yield_cells({"new": 0.0, "searches": 0, "found": 0}, 0.5), [None, None, None])  # nothing searched: no division
++
++    def test_running_totals_add_up_new_anomalies_of_the_search_and_of_the_crawl(self):
++        old = BOOK_NOW - timedelta(days=5)
++        book_add_row(self.con, old, "a", window_from=old - timedelta(days=3), window_to=old, new_anomalies=1.5, crawl_anomalies=0.5)
++        book_add_row(self.con, BOOK_NOW, "a", window_from=BOOK_NOW - timedelta(days=2), window_to=BOOK_NOW, new_anomalies=None)
++        rows, last = M.phrase_rows(self.con)
++        self.assertEqual([r["t"]["new"] for r in rows], [2.0, 2.0])
++        self.assertEqual(last["a"]["new"], 2.0)
++
++    def test_the_sheet_ends_with_the_yield_of_the_phrase_and_the_channels_of_the_visit(self):
++        for keyword, searches, found, new in (("rich", 2, 100, 4.0), ("poor", 2, 100, 0.0)):
++            book_add_row(self.con, BOOK_NOW, keyword, window_from=BOOK_NOW - timedelta(days=2), window_to=BOOK_NOW,
++                         searches=searches, found=found, qualified=80, channels=20, new_anomalies=new)
++        table = M.phrase_sheet_of(self.con)[2]
++        self.assertEqual(table[0][27:], ["Новых на 100 поисков", "Новых на 1000 видео", "Урожай ×", "Каналов на 100 видео"])
++        rows = {r[1]: r for r in table[1:]}
++        # the list found 4 in 4 searches: 1.0 a search. rich: (4 + 5) / (2 + 5) = 1.29; poor: 5 / 7 = 0.71
++        self.assertEqual(rows["rich"][27:], [200.0, 40.0, 1.29, 25.0])
++        self.assertEqual(rows["poor"][27:], [0.0, 0.0, 0.71, 25.0])
+ 
+     def test_old_cumulative_cells_stay_fixed_when_typical_rate_changes(self):
+         old = BOOK_NOW - timedelta(days=1)
+@@ -6789,7 +6821,7 @@ class BookTest(unittest.TestCase):
+         self.assertIn("последние 7 суток 0, на 100 поисков 0.0 (поисков 0)", lines[0])
+         self.assertEqual(M.phrase_rows(self.con)[1]["nullable"]["searches"], 0)
+         row = M.phrase_sheet_of(self.con)[2][1]
+-        self.assertEqual(len(row), 27)
++        self.assertEqual(len(row), 31)
+         self.assertEqual(row[18], 0)
+ 
+     def test_incomplete_window_is_displayed_as_legacy_and_not_scored(self):
+@@ -6797,9 +6829,9 @@ class BookTest(unittest.TestCase):
+         self.assertEqual(M.phrase_rows(self.con), ([], {}))
+         self.assertEqual(M.scorecard(self.con), [])
+         row = M.phrase_sheet_of(self.con)[2][1]
+-        self.assertEqual(len(row), 27)
++        self.assertEqual(len(row), 31)
+         self.assertEqual(row[3:9], [None] * 6)
+-        self.assertEqual(row[18:], [None] * 9)
++        self.assertEqual(row[18:], [None] * 13)
+     def test_scorecard_reports_numeric_week_month_windows_flags_and_pages(self):
+         end = BOOK_NOW - timedelta(days=2)
+         for phrase, days, cells in [

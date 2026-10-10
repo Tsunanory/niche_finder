@@ -1,0 +1,50 @@
+diff --git a/finder.py b/finder.py
+index 1af750d..ff80a67 100644
+--- a/finder.py
++++ b/finder.py
+@@ -1733,10 +1733,6 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
+             except NETWORK_ERRORS as err:
+                 skip(err)
+                 continue
+-            with con:
+-                con.execute("UPDATE crawled SET links_at = ?, playlists_at = ? WHERE channel_id = ?",
+-                            (links, lists, channel_id))
+-            read[channel_id] = (links, lists)
+             opened += 1
+             streak = 0
+             for ch in found:
+@@ -1776,6 +1772,10 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
+                                 credit[keyword] += 1 / len(roots)
+                 if depth + 1 < CRAWL_DEPTH and ch["music"]:
+                     push(ch["channel_id"], ch["url"], rank, young, depth + 1, roots)
++            with con:  # only now: a refusal in the middle of the kids leaves the channel due, so the next run asks again
++                con.execute("UPDATE crawled SET links_at = ?, playlists_at = ? WHERE channel_id = ?",
++                            (links, lists, channel_id))
++            read[channel_id] = (links, lists)
+             if opened % 50 == 0:
+                 log.info("Обход: открыто каналов %d, в очереди %d, аномалий %d, потрачено единиц %d",
+                          opened, len(queue), saved, sum(CALLS.values()) - CALLS["search"])
+diff --git a/test_finder.py b/test_finder.py
+index 1cfe65c..11d0145 100644
+--- a/test_finder.py
++++ b/test_finder.py
+@@ -3033,6 +3033,19 @@ class CrawlTest(RunCase):
+         self.assertEqual(self.query("SELECT complete FROM runs"), [{"complete": 1}])
+         self.assertEqual(self.funnel()["t"]["anomalies"], 1)  # the funnel is the search's: the crawl has no row in it
+ 
++    def test_a_refusal_in_the_middle_of_the_kids_leaves_the_channel_due_for_the_next_run(self):
++        for name in ("K1", "K2", "K3"):
++            self.add(name)
++        self.feature("seed", "K1", "K2", "K3")
++        self.raise_on[("playlistItems", "UULF_K2")] = http_error(429, "rateLimitExceeded")  # K2's check is refused
++        self.run_finder()
++        self.assertEqual(set(self.snapshots()), {"C_seed", "C_K1"})
++        self.assertEqual(self.query("SELECT links_at FROM crawled WHERE channel_id = 'C_seed'"), [{"links_at": None}])
++        self.raise_on.clear()
++        later = NOW + timedelta(hours=21)
++        self.run_finder(now=later)
++        self.assertEqual(set(self.snapshots(later)), {"C_seed", "C_K1", "C_K2", "C_K3"})  # the kids were not given up for 14 days
++
+     def test_the_run_sheet_shows_the_crawled_channel_with_its_source_as_a_link(self):
+         self.add("kid", subs=3000, age=30)
+         self.feature("seed", "kid")

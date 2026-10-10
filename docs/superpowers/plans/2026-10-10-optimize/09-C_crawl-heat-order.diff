@@ -1,0 +1,217 @@
+diff --git a/finder.py b/finder.py
+index d2cd872..c9fcb6b 100644
+--- a/finder.py
++++ b/finder.py
+@@ -43,7 +43,9 @@ their long videos, in four tabs by age and by how many long videos they have.
+   UNITS_PER_RUN non-search units. Channels it meets that fit as above are saved as anomalies too, with the channel
+   that features them as their source ("Найден через"); a channel that does not fit is only walked on from (not when
+   it hits the black list of TA or its top video's title is black-listed, nor when a young channel has no long videos).
+-  The white list of TA decides the order of the walk: its channels are opened first. A channel that fails
++  The white list of TA decides the order of the walk: its channels are opened first; among equals, the channels
++  that were ever an anomaly come first, then those an anomaly links to,
++  and the log says how many of each were opened and what they gave (CRAWL_HEAT = False: the plain order). A channel that fails
+   with an error is skipped and counted; only a refusal (below) or 5 errors in a row stop the walk.
+   When the day's search quota is already spent and the database holds a channel to check again, the run does not
+   stop: it checks the known channels again (young ones, and old ones with a recent first long video) and crawls
+@@ -285,6 +287,8 @@ def prepare(con: sqlite3.Connection) -> None:
+     for column, kind in FUNNEL_V5:
+         if column not in have:
+             con.execute("ALTER TABLE funnel ADD COLUMN %s %s" % (column, kind))
++    if "parent" not in {r[1] for r in con.execute("PRAGMA table_info(crawled)")}:
++        con.execute("ALTER TABLE crawled ADD COLUMN parent TEXT")  # the channel whose links or playlists led here
+     con.execute(SUGGEST_SQL)
+ 
+ 
+@@ -1679,6 +1683,9 @@ def resolve_channels(entries) -> set[str]:
+     return ids
+ 
+ 
++CRAWL_HEAT = True  # open the channels near an anomaly first, after the white rank; False = the plain order
++
++
+ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist: list[str], ta: dict, white: list,
+           cutoff: datetime, run_at: str, credit: Counter | None = None) -> int:
+     """Walk outward from the found channels through the channels they feature, and save the new anomalies it meets:
+@@ -1688,7 +1695,8 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
+     `seeds` are (channel id, url, white rank, young, roots) of the channels the search stage ended with; `roots` are
+     the phrases whose videos led to the channel. `seen` holds every channel id already looked at and grows with every id
+     the walk meets, so nothing is checked twice. The queue serves
+-    the white list first (the best rank), then young channels before old, then the shallow before the deep. A channel
++    the white list first (the best rank), then the channels near an anomaly (heat 0: a channel that was ever an anomaly;
++    1: one an anomaly links to; 2: the rest), then young channels before old, then the shallow before the deep. A channel
+     that passes channels.list is walked on from while CRAWL_DEPTH has steps left and YouTube does not rule out music for
+     it; young or old, since an old channel may feature young ones, and an old channel that fails its check (it has no
+     anomaly in it) is walked on from all the same. A hit of the black list of TA, a black-listed title of its top video,
+@@ -1714,6 +1722,7 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
+     terms = [term.casefold() for term in blacklist]
+     # T0-FIX: an older anomaly can be found through a new seed; it is rechecked but is not a new crawl discovery.
+     previously_stored = {cid for (cid,) in con.execute("SELECT DISTINCT channel_id FROM snapshots")}
++    hot = set(previously_stored)  # the anomalies so far, this run's included: the channels near them are the likeliest finds
+     read = {cid: (links, lists) for cid, links, lists in con.execute(
+         "SELECT channel_id, links_at, playlists_at FROM crawled")}
+     since = datetime.fromisoformat(run_at) - timedelta(days=REVISIT_DAYS)
+@@ -1722,23 +1731,26 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
+     queue: list[tuple] = []
+     counter = itertools.count()  # ties go to the earlier one, and the ids are never compared
+ 
+-    def push(channel_id, url, rank, young, depth, roots):
++    def push(channel_id, url, rank, young, depth, roots, parent=None):
+         """Queue a channel whose links or playlists are due: the unread links first, then the playlists. It goes to the
+         table at once, so a channel the budget leaves unreached waits there for the next run."""
+         links, lists = read.get(channel_id, (None, None))
+         if due(links) or due(lists):
+-            heapq.heappush(queue, (not due(links), rank, not young, depth, next(counter), channel_id, url, roots))
++            heat = 2 if not CRAWL_HEAT else 0 if channel_id in hot else 1 if parent in hot else 2
++            heapq.heappush(queue, (not due(links), rank, heat, not young, depth, next(counter), channel_id, url, roots))
+             with con:
+-                con.execute("INSERT OR IGNORE INTO crawled (channel_id, url, rank, young) VALUES (?, ?, ?, ?)",
+-                            (channel_id, url, rank, int(young)))
++                con.execute("INSERT OR IGNORE INTO crawled (channel_id, url, rank, young, parent) VALUES (?, ?, ?, ?, ?)",
++                            (channel_id, url, rank, int(young), parent))
+ 
+     for channel_id, url, rank, young, roots in seeds:
+         push(channel_id, url, rank, young, 0, roots)
+     seeded = {seed[0] for seed in seeds}
+-    for channel_id, url, rank, young in con.execute("SELECT channel_id, url, rank, young FROM crawled").fetchall():
++    for channel_id, url, rank, young, parent in con.execute(
++            "SELECT channel_id, url, rank, young, parent FROM crawled").fetchall():
+         if channel_id not in seeded:
+-            push(channel_id, url, rank, bool(young), 0, ())
++            push(channel_id, url, rank, bool(young), 0, (), parent)
+     opened = saved = skipped = streak = lists_read = 0
++    opened_by, checked_by, found_by = Counter(), Counter(), Counter()  # by heat: channels opened, their kids checked, anomalies saved
+     why = "в очереди ничего не осталось"
+ 
+     def skip(err: Exception) -> None:
+@@ -1766,7 +1778,7 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
+             if spent >= UNITS_PER_RUN:
+                 why = "исчерпан бюджет единиц (%d)" % UNITS_PER_RUN
+                 break
+-            _, _, _, depth, _, channel_id, url, roots = heapq.heappop(queue)
++            _, _, heat, _, depth, _, channel_id, url, roots = heapq.heappop(queue)
+             links, lists = read.get(channel_id, (None, None))
+             try:
+                 kids = []
+@@ -1783,6 +1795,8 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
+                 skip(err)
+                 continue
+             opened += 1
++            opened_by[heat] += 1
++            checked_by[heat] += len(found)
+             streak = 0
+             for ch in found:
+                 if any(term in ch["title"].casefold() for term in terms):
+@@ -1816,11 +1830,13 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
+                                  top["title"], top["published_at"], url, white_title(white, rank), result["videos"],
+                                  result["oldest"])).rowcount
+                         saved += added
++                        found_by[heat] += added
++                        hot.add(ch["channel_id"])
+                         if added and credit is not None and ch["channel_id"] not in previously_stored:
+                             for keyword in roots:
+                                 credit[keyword] += 1 / len(roots)
+                 if depth + 1 < CRAWL_DEPTH and ch["music"]:
+-                    push(ch["channel_id"], ch["url"], rank, young, depth + 1, roots)
++                    push(ch["channel_id"], ch["url"], rank, young, depth + 1, roots, channel_id)
+             with con:  # only now: a refusal in the middle of the kids leaves the channel due, so the next run asks again
+                 con.execute("UPDATE crawled SET links_at = ?, playlists_at = ? WHERE channel_id = ?",
+                             (links, lists, channel_id))
+@@ -1833,6 +1849,8 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
+     log.info("Обход закончен: открыто каналов %d, аномалий %d, пропущено из-за ошибок %d, остановка: %s",
+              opened, saved, skipped, why)
+     log.info("Плейлисты прочитаны у каналов: %d; ждут следующего запуска каналов: %d", lists_read, len(queue))
++    log.info("Очередь обхода по близости к аномалиям (сами, их ссылки, прочие): открыто %s, проверено каналов %s, находок %s",
++             *("/".join(str(counts[h]) for h in range(3)) for counts in (opened_by, checked_by, found_by)))
+     return saved
+ 
+ 
+diff --git a/test_finder.py b/test_finder.py
+index a3132d6..791865b 100644
+--- a/test_finder.py
++++ b/test_finder.py
+@@ -3305,6 +3305,67 @@ class CrawlTest(RunCase):
+         self.assertEqual(stats["crawled"], 3)
+         self.assertEqual([r[2] for r in self.sheet(NOW)[1:]], [url("C_C"), url("C_G"), url("C_B"), url("C_seed")])
+ 
++    def test_among_equal_ranks_a_channel_that_was_an_anomaly_is_opened_before_a_young_plain_one(self):
++        self.fake.search[("t", None)] = search_page(["u_seed", "u_S", "u_P"])
++        self.add_old("S", subs=3000)                                        # old, first long video 40 days ago: an anomaly
++        self.add("P")                                                       # young, but no long video: not an anomaly
++        self.fake.playlists[("UULF_P", None)] = ("error", 404, "playlistNotFound")
++        self.run_finder()
++        self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_S", "C_P"])  # P is young, yet S was an anomaly
++
++    def test_crawl_heat_off_keeps_the_plain_order(self):
++        self.fake.search[("t", None)] = search_page(["u_seed", "u_S", "u_P"])
++        self.add_old("S", subs=3000)
++        self.add("P")
++        self.fake.playlists[("UULF_P", None)] = ("error", 404, "playlistNotFound")
++        with mock.patch.object(finder, "CRAWL_HEAT", False):
++            self.run_finder()
++        self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_P", "C_S"])  # young P before old S, as before
++
++    def test_a_channel_an_anomaly_links_to_goes_before_a_plain_seed_that_is_nearer_the_search(self):
++        self.fake.search[("t", None)] = search_page(["u_seed", "u_Q"])
++        self.add("Q", age=200)                                              # a plain seed of the search
++        self.add("A", age=200)                                              # featured by the anomaly C_seed, one step out
++        self.feature("seed", "A")
++        self.run_finder()
++        self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_A", "C_Q"])
++        self.assertEqual(self.query("SELECT parent FROM crawled WHERE channel_id = 'C_A'"), [{"parent": "C_seed"}])
++        self.assertEqual(self.query("SELECT parent FROM crawled WHERE channel_id = 'C_Q'"), [{"parent": None}])
++
++    def test_the_kids_of_an_anomaly_the_walk_has_just_found_are_hot_too(self):
++        self.add("P1", age=200, title="USA Piano")                          # plain, the USA: opened before A1
++        self.add("A1")                                                      # young: an anomaly the walk finds
++        self.add("kidP", age=200)
++        self.add("kidA", age=200)
++        self.feature("seed", "P1", "A1")
++        self.feature("P1", "kidP")
++        self.feature("A1", "kidA")
++        self.run_finder(white=WHITE)
++        # kidP was queued first, but it is a kid of a plain channel; kidA is a kid of the anomaly A1
++        self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_P1", "C_A1", "C_kidA", "C_kidP"])
++
++    def test_the_log_counts_what_was_opened_and_found_by_nearness_to_an_anomaly(self):
++        self.add("K")                                                       # a young anomaly the seed features
++        self.add("O", age=200)                                              # a plain old channel it features too
++        self.feature("seed", "K", "O")
++        self.run_finder()
++        line = next(text for _, text in self.logs if text.startswith("Очередь обхода"))
++        self.assertEqual(line, "Очередь обхода по близости к аномалиям (сами, их ссылки, прочие): "
++                               "открыто 2/1/0, проверено каналов 2/0/0, находок 1/0/0")
++
++    def test_a_queued_channel_comes_back_from_the_table_with_its_parent_and_its_heat(self):
++        fake = FakeAPI()
++        with closing(sqlite3.connect(":memory:")) as con:
++            finder.prepare(con)
++            con.execute("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at) VALUES (?, 'C_hot', 'u', 1, 'f')",
++                        (finder.stamp(NOW),))
++            for name, parent in (("C_plain", None), ("C_kid", "C_hot")):  # the plain one was queued first
++                con.execute("INSERT INTO crawled (channel_id, url, rank, young, parent) VALUES (?, ?, 3, 0, ?)",
++                            (name, url(name), parent))
++            with mock.patch.object(finder, "api", fake):
++                finder.crawl(con, [], set(), [], finder.NO_TA, [], NOW - timedelta(days=90), finder.stamp(NOW))
++        self.assertEqual(fake.sections_requested(), ["C_kid", "C_plain"])
++
+     def test_the_white_rank_of_a_young_channel_is_the_better_of_its_own_and_its_uploads(self):
+         self.add("T", video_title="Musique douce")                          # France, by its top video only
+         self.add("U", title="USA", video_title="Musique douce")             # the USA by its title beats France
+@@ -4117,6 +4178,17 @@ class PrepareTest(unittest.TestCase):
+                 self.assertEqual(sorted(self.columns(con)[-4:]), sorted(self.LATE))
+                 self.assertEqual(self.columns(con).count(have), 1)
+ 
++    def test_an_old_crawled_table_gets_the_parent_column_and_keeps_its_rows(self):
++        with closing(sqlite3.connect(":memory:")) as con:
++            con.execute("CREATE TABLE crawled (channel_id TEXT PRIMARY KEY, url TEXT NOT NULL, rank INTEGER NOT NULL,"
++                        " young INTEGER NOT NULL, links_at TEXT, playlists_at TEXT)")
++            con.execute("INSERT INTO crawled VALUES ('C_old', 'https://x', 0, 1, '2026-10-06T03:00:00+00:00', NULL)")
++            finder.prepare(con)
++            finder.prepare(con)  # a second time finds nothing to add
++            self.assertEqual([r[1] for r in con.execute("PRAGMA table_info(crawled)")][-1], "parent")
++            self.assertEqual(con.execute("SELECT channel_id, links_at, parent FROM crawled").fetchall(),
++                             [("C_old", "2026-10-06T03:00:00+00:00", None)])
++
+     def test_a_workbook_rebuild_prepares_an_old_database_too(self):
+         with tempfile.TemporaryDirectory() as tmp:
+             folder = Path(tmp)

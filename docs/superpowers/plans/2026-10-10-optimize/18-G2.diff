@@ -1,0 +1,58 @@
+diff --git a/finder.py b/finder.py
+index 974e98b..fb221de 100644
+--- a/finder.py
++++ b/finder.py
+@@ -105,8 +105,9 @@ their long videos, in four tabs by age and by how many long videos they have.
+ - Suggestions: "Подсказки" ranks tag phrases shared by at least two anomaly channels over the last 14 days by how many
+   times more often than the usual share their channels are anomalies ("Чаще обычного ×", smoothed with 10 pseudo-channels
+   at the usual share, so a broad tag of 5 in 85 does not outrank 4 in 7), with the total matching channels, anomaly
+-  share, first-seen date retained for 30 days, and one example URL. It never adds a search phrase automatically.
+-  Each run logs its top five suggestions (or "нет") and the share of qualified videos carrying at least one usable tag.
++  share, first-seen date retained for 30 days, and one example URL. A tag that spells a phrase without spaces
++  ("outlawcountry") is not offered. It never adds a search phrase automatically. Each run logs its top five suggestions
++  (or "нет") and the share of qualified videos carrying at least one usable tag.
+ - Scorecard: `finder.log` includes the numbered "Итоги" lines for recent search results, topic coverage, small sets,
+   key_score cohorts, channel growth/crawl counts, the phrases that took many searches without a new anomaly (Итоги 10),
+   and (Итоги 11) the growth of channels with a high and a low reach.
+@@ -1401,7 +1402,8 @@ def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
+     start = stamp(now - timedelta(days=SUGGEST_DAYS))
+     keep_start = stamp(now - timedelta(days=SUGGEST_KEEP_DAYS))
+     end = stamp(now)
+-    phrase_keys = [phrase.casefold() for phrase in phrases]
++    squash = lambda text: re.sub(r"[\W_]+", "", text.casefold())  # the tag "outlawcountry" is the phrase "outlaw country"
++    phrase_keys = [squash(phrase) for phrase in phrases]
+     rows = con.execute(
+         "SELECT term, COUNT(DISTINCT CASE WHEN anomaly = 1 THEN channel_id END), "
+         "COUNT(DISTINCT channel_id) FROM suggest_hits WHERE run_at >= ? AND run_at <= ? GROUP BY term",
+@@ -1414,7 +1416,7 @@ def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
+     out = []
+     for term, anomaly_channels, channels in rows:
+         term = term.casefold()
+-        if any(term in phrase for phrase in phrase_keys) or blocked(term):
++        if any(squash(term) in key for key in phrase_keys) or blocked(term):
+             continue
+         if anomaly_channels < SUGGEST_MIN_CHANNELS:
+             continue
+diff --git a/test_finder.py b/test_finder.py
+index 8293780..9c4f4e3 100644
+--- a/test_finder.py
++++ b/test_finder.py
+@@ -6572,6 +6572,18 @@ class FindsTest(unittest.TestCase):
+         self.assertEqual(finder.finds_cell(found, "3"), "banjo (1.5 видео в сутки, архианомалия), fiddle (2 видео в сутки)")
+ 
+ 
++    def test_a_tag_written_without_spaces_is_the_phrase_it_spells(self):
++        con = database()
++        self.addCleanup(con.close)
++        for term in ("outlawcountry", "dark_country", "outlawcountry music", "red dirt"):
++            hit(con, "2026-10-09T12:00:00+00:00", term, "a1", 1)
++            hit(con, "2026-10-09T12:00:00+00:00", term, "a2", 1)
++
++        got = M.suggestions(con, datetime.fromisoformat("2026-10-09T12:00:00+00:00"), ["Outlaw Country", "dark country"],
++                          lambda term: False)
++
++        self.assertEqual({r["term"] for r in got}, {"outlawcountry music", "red dirt"})
++
+ class FindsRunTest(RunCase):
+     def test_a_run_remembers_the_phrase_of_each_anomaly_and_shows_it_in_its_sheet_and_tabs(self):
+         self.run_finder(["a"], NOW)

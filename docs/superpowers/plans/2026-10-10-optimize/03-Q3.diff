@@ -1,0 +1,133 @@
+diff --git a/finder.py b/finder.py
+index 4c301d9..1af750d 100644
+--- a/finder.py
++++ b/finder.py
+@@ -187,7 +187,7 @@ RETRIES = 2  # a call that fails for a reason that may pass (a 5xx, a dropped co
+ CRAWL_DEPTH = 4  # steps of "featured channels" away from the found channels; 0 turns the crawl off
+ UNITS_PER_RUN = 8000  # of the 10,000 daily non-search units: the crawl stops once the run has spent this many
+ REVISIT_DAYS = 14  # a channel's featured links, and its playlists, are read again only this many days after the last read
+-CRAWL_ERRORS_IN_A_ROW = 5  # the crawl skips a channel that fails with an error, and stops after this many in a row
++CRAWL_ERRORS_IN_A_ROW = 5  # the crawl, and the check of the channels the search found, skip a channel that fails with an error, and stop after this many in a row
+ FROM_SEARCH = "поиск"  # the source of a channel the search phrases found (the other source is a channel's url)
+ MAX_RUN_SHEETS = 90
+ STALE_HOURS = 30  # no successful run for longer than this is an error
+@@ -2061,15 +2061,25 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+         ta_channels |= ta_seen
+         snapshots, stopped = [], set()
+         ranks = {}
++        failed_in_a_row = 0
+         for index, ch in enumerate(big, 1):
+             try:
+                 result = check_channel(ch, cutoff, ta, white)
+             except NETWORK_ERRORS as err:
+-                log.warning("Ничего делать не нужно: проверка каналов остановлена на %d из %d (%s), "
+-                            "проверенные сохранены", index, len(big), error_reason(err))
+                 complete = False
+-                stopped.update(c["channel_id"] for c in big[index - 1:])
+-                break
++                failed_in_a_row += 1
++                if is_refusal(err) or failed_in_a_row >= CRAWL_ERRORS_IN_A_ROW:  # a refusal, or the API is down: stop
++                    log.warning("Ничего делать не нужно: проверка каналов остановлена на %d из %d (%s), "
++                                "проверенные сохранены", index, len(big), error_reason(err))
++                    stopped.update(c["channel_id"] for c in big[index - 1:])
++                    break
++                # one bad answer (a 500, a timeout, a 403 on a suspended channel) costs the windows of this channel's
++                # phrases only, not the searches of the whole day
++                log.warning("Канал не проверен: %s (%s); окна его фраз прочитаю заново, иду дальше",
++                            ch["url"], error_reason(err))
++                stopped.add(ch["channel_id"])
++                continue
++            failed_in_a_row = 0
+             if result is None:
+                 continue
+             cid = ch["channel_id"]
+diff --git a/test_finder.py b/test_finder.py
+index 6c00128..1cfe65c 100644
+--- a/test_finder.py
++++ b/test_finder.py
+@@ -47,6 +47,7 @@ QUOTA_INFO = "Ничего делать не нужно: квота поиска
+ RECENT_INFO = "Ничего делать не нужно: полный поиск уже был %.1f ч назад, следующий не раньше чем через %d ч после него"
+ SEARCH_STOPPED = "Ничего делать не нужно: поиск остановлен на фразе %d из %d (%s), продолжаю с найденным: видео %d"
+ CHECKS_STOPPED = "Ничего делать не нужно: проверка каналов остановлена на %d из %d (%s), проверенные сохранены"
++SKIPPED_CHECK = "Канал не проверен: %s (%s); окна его фраз прочитаю заново, иду дальше"
+ LOCKED = "Закройте аномалии.xlsx в Excel: таблица открыта и не обновилась; данные сохранены, следующий запуск её перепишет"
+ ALL_DROPPED = "Исправьте keywords.txt, blacklist.txt или tags_ta.txt: все фразы (%d) попали в чёрные списки"
+ COUNTER_INFO = ("Расход этого запуска: поисковых запросов %d (лимит 100 в сутки на весь проект), "
+@@ -2161,19 +2162,54 @@ class RunTest(RunCase):
+         self.assertFalse(stats["quota_hit"])
+         self.assertEqual(set(self.snapshots()), {"C_new", "C_young"})
+ 
+-    def test_channel_checks_stop_at_an_error_and_keep_confirmed_anomalies(self):
++    def test_a_channel_whose_check_fails_is_skipped_and_the_others_are_checked(self):
+         self.fake.playlists[("UULF_old", None)] = ("error", 503, "backendError")  # 2nd of the 4 big channels
+         with self.assertLogs("finder", level="WARNING") as logs:
+             stats = self.run_finder(["a"], NOW)
+         self.assertEqual([(r.levelno, r.getMessage()) for r in logs.records],
+-                         [(logging.WARNING, CHECKS_STOPPED % (2, 4, "backendError"))])
+-        self.assertEqual((stats["channels"], stats["anomalies"]), (4, 1))
+-        self.assertEqual(set(self.snapshots()), {"C_new"})  # the one confirmed before the error is stored
+-        self.assertEqual([r[2] for r in self.sheet(NOW)[1:]], ["https://www.youtube.com/@newlofi"])
+-        self.assertEqual(self.fake.playlists_requested(), ["UULF_new", "UULF_old"])  # the 3rd and 4th are never requested
+-        self.assertEqual(self.query("SELECT run_at FROM runs"), [{"run_at": finder.stamp(NOW)}])
++                         [(logging.WARNING, SKIPPED_CHECK % ("https://www.youtube.com/channel/C_old", "backendError"))])
++        self.assertEqual((stats["channels"], stats["anomalies"]), (4, 2))
++        self.assertEqual(set(self.snapshots()), {"C_new", "C_young"})  # the 3rd and 4th are checked after the error
++        self.assertEqual(self.fake.playlists_requested(), ["UULF_new", "UULF_old", "UULF_many", "UULF_young"])
++        self.assertEqual(self.query("SELECT complete FROM runs"), [{"complete": 0}])
++
++    def test_only_the_phrases_of_a_skipped_channel_are_read_again(self):
++        self.fake.search = {("a", None): search_page(["v_new"]), ("b", None): search_page(["v_young"])}
++        self.fake.playlists[("UULF_new", None)] = ("error", 503, "backendError")
++        with self.assertLogs("finder", level="WARNING"):
++            self.run_finder(["a", "b"], NOW)
++        self.assertEqual(list(self.funnel()), ["b"])  # the probe of "a" holds the skipped channel: it leaves no row
++        self.assertEqual(set(self.snapshots()), {"C_young"})
++        self.fake.playlists[("UULF_new", None)] = page(["2026-09-30T00:00:00Z", "2026-08-20T10:00:00Z"], ids=["v_new", "u_new_a"])
++        self.fake.calls.clear()
++        self.run_finder(["a", "b"], NOW + timedelta(hours=1))
++        self.assertEqual(self.searches(), ["a"])  # "b" was done
++        self.assertEqual(set(self.snapshots(NOW + timedelta(hours=1))), {"C_new", "C_young"})
++
++    def run_seven(self, failing, code=503, reason="backendError"):
++        """Seven young channels A to G; the long-video playlist of each channel in `failing` answers with an error."""
++        self.fake = young_channels(*[(name, 2000, 10, 20) for name in "ABCDEFG"])
++        for name in failing:
++            self.fake.playlists[("UULF_" + name, None)] = ("error", code, reason)
++        with self.assertLogs("finder", level="WARNING") as logs:
++            self.run_finder(["t"], NOW)
++        return [r.getMessage() for r in logs.records]
++
++    def test_five_failed_checks_in_a_row_stop_the_checks(self):
++        self.assertEqual(self.run_seven("ABCDE")[-1], CHECKS_STOPPED % (5, 7, "backendError"))
++        self.assertEqual(self.fake.playlists_requested(), ["UULF_" + name for name in "ABCDE"])
++
++    def test_a_good_check_between_failures_resets_the_count(self):
++        messages = self.run_seven("ABCEF")  # D is fine: never five failures in a row
++        self.assertEqual(len(messages), 5)
++        self.assertFalse(any(message.startswith("Ничего делать не нужно: проверка") for message in messages))
++        self.assertEqual(len(self.fake.playlists_requested()), 7)
++
++    def test_a_refusal_stops_the_checks_at_once(self):
++        self.assertEqual(self.run_seven("B", 429, "rateLimitExceeded")[-1], CHECKS_STOPPED % (2, 7, "rateLimitExceeded"))
++        self.assertEqual(self.fake.playlists_requested(), ["UULF_A", "UULF_B"])
+ 
+-    def test_a_network_error_in_top_video_stops_the_checks_too(self):
++    def test_a_network_error_in_top_video_skips_that_channel_too(self):
+         self.fake = young_channels(("A", 2000, 10, 20), ("B", 3000, 10, 20), ("C", 4000, 10, 20))
+         inner = self.fake
+ 
+@@ -2185,10 +2221,10 @@ class RunTest(RunCase):
+         with mock.patch.object(finder, "api", flaky), self.assertLogs("finder", level="WARNING") as logs:
+             stats = finder.run(["t"], [], self.folder, NOW)
+         self.assertEqual([(r.levelno, r.getMessage()) for r in logs.records],
+-                         [(logging.WARNING, CHECKS_STOPPED % (2, 3, "backendError"))])
+-        self.assertEqual((stats["channels"], stats["anomalies"]), (3, 1))
+-        self.assertEqual(set(self.snapshots()), {"C_A"})  # confirmed before the error: kept; B has none; C never checked
+-        self.assertEqual(inner.playlists_requested(), ["UULF_A", "UULF_B"])
++                         [(logging.WARNING, SKIPPED_CHECK % ("https://www.youtube.com/channel/C_B", "backendError"))])
++        self.assertEqual((stats["channels"], stats["anomalies"]), (3, 2))
++        self.assertEqual(set(self.snapshots()), {"C_A", "C_C"})  # B has none; C is checked after it
++        self.assertEqual(inner.playlists_requested(), ["UULF_A", "UULF_B", "UULF_C"])
+         self.assertTrue((self.folder / "last_ok.txt").exists())
+ 
+     def test_malformed_api_items_never_abort_the_run(self):

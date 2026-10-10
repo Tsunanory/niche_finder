@@ -1,0 +1,402 @@
+diff --git a/finder.py b/finder.py
+index 30f64a6..f40d6b9 100644
+--- a/finder.py
++++ b/finder.py
+@@ -41,10 +41,13 @@ their long videos, in four tabs by age and by how many long videos they have.
+   Охват / 25 times Разгон, each kept between 1/4 and 4 (an empty Разгон counts as 1.0): under 1 the subscribers were not
+   earned by views, over 2 the algorithm carries the channel. "Стабильность": the median views of the channel's long
+   music uploads over the top video's (read with it, no extra call): near 1 every upload pulls, near 0 one hit carries it.
+-- Finds: the last column, "Найден фразами", names up to 3 phrases whose results held the channel (the table `finds`, one
+-  row per run, channel and phrase), each with its videos a day when the size of its result set is known and
+-  "архианомалия" when it was flagged: a small set holding a young channel is the live niche. A channel that only the
+-  crawl found has none.
++- Finds: the column "Найден фразами" (after "Дата добавления") names up to 3 phrases whose results held the channel
++  (the table `finds`, one row per run, channel and phrase), each with its videos a day when the size of its result set
++  is known and "архианомалия" when it was flagged: a small set holding a young channel is the live niche. A channel
++  that only the crawl found has none.
++- Views and likes: the last two columns. "Score по просмотрам" is the Score with the channel's total views in place of
++  its subscribers, and "Лайков на 1000 просмотров" is the likes of its top video per 1000 views: both come from fields
++  that channels.list and videos.list already return (no extra unit), stored in `snapshots`; older rows leave them empty.
+ - Tabs: "Аномалии 1" young channels with at most 30 long videos, "Аномалии 2" young ones with under 270, "Аномалии 3"
+   old ones with at most 30, "Аномалии 4" old ones with under 270; so a young channel with 30 videos is on 1 and 2.
+   Each tab shows the newest run's channels that fit it. A channel is old when it was created 90 or more days before
+@@ -272,6 +275,8 @@ CREATE TABLE IF NOT EXISTS snapshots (
+   videos INTEGER,  -- its long videos (the "Videos" tab: no Shorts, no live streams); NULL in rows of before v4
+   oldest_at TEXT,  -- the date of its first long video: an old channel's age; NULL in rows of before v4
+   median_views INTEGER,  -- the median views of its long music uploads (top_video reads them all anyway); NULL in older rows
++  channel_views INTEGER,  -- the channel's total views (channels.list, Shorts included); NULL in older rows
++  top_likes INTEGER,  -- the likes of its top video (NULL: hidden, or an older row)
+   PRIMARY KEY (run_at, channel_id)
+ );
+ CREATE TABLE IF NOT EXISTS funnel (
+@@ -302,7 +307,7 @@ def prepare(con: sqlite3.Connection) -> None:
+     con.executescript(SCHEMA)
+     have = {r[1] for r in con.execute("PRAGMA table_info(snapshots)")}
+     for column, kind in (("source", "TEXT"), ("white", "TEXT"), ("videos", "INTEGER"), ("oldest_at", "TEXT"),
+-                         ("median_views", "INTEGER")):
++                         ("median_views", "INTEGER"), ("channel_views", "INTEGER"), ("top_likes", "INTEGER")):
+         if column not in have:
+             con.execute("ALTER TABLE snapshots ADD COLUMN %s %s" % (column, kind))
+     have = {r[1] for r in con.execute("PRAGMA table_info(funnel)")}
+@@ -327,6 +332,11 @@ def parse_duration(iso: str) -> int:
+     return ((days * 24 + hours) * 60 + minutes) * 60 + seconds
+ 
+ 
++def count(value) -> int | None:
++    """A count of the API's statistics (a string of digits) as a number; None when it is missing or hidden."""
++    return int(value) if str(value).isdigit() else None
++
++
+ def stamp(dt: datetime) -> str:
+     return dt.isoformat(timespec="seconds")
+ 
+@@ -1501,7 +1511,7 @@ def big_channels(channel_ids: list[str], ta: dict | None = None, white: list = (
+                     topics = (ch.get("topicDetails") or {}).get("topicCategories")
+                     about = snippet["title"] + " " + str(snippet.get("description") or "")
+                     big.append({"channel_id": cid, "title": snippet["title"], "subs": subs,
+-                                "video_count": video_count, "created": created,
++                                "video_count": video_count, "created": created, "views": count(stats.get("viewCount")),
+                                 "uploads": ch["contentDetails"]["relatedPlaylists"]["uploads"],
+                                 "url": "https://www.youtube.com/" + path,
+                                 "white": white_rank(white, about, [snippet.get("defaultLanguage")],
+@@ -1592,7 +1602,8 @@ def top_video(video_ids: list[str], ta: dict | None = None, white: list = ()) ->
+             if duration >= MIN_DURATION and snippet.get("categoryId") == MUSIC_CATEGORY:
+                 views_all.append(views)
+                 if not best or views > best["views"]:
+-                    best = {"title": title, "views": views, "published_at": published_at}
++                    best = {"title": title, "views": views, "published_at": published_at,
++                            "likes": count(v["statistics"].get("likeCount"))}
+     return {**best, **({"median": statistics.median_low(views_all)} if views_all else {}), "white": rank}
+ 
+ 
+@@ -1847,11 +1858,11 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
+                         with con:
+                             added = con.execute(
+                                 "INSERT OR IGNORE INTO snapshots (run_at, channel_id, url, subs, first_video_at,"
+-                                " top_views, top_title, top_published_at, source, white, videos, oldest_at, median_views)"
+-                                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
++                                " top_views, top_title, top_published_at, source, white, videos, oldest_at, median_views,"
++                                " channel_views, top_likes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                 (run_at, ch["channel_id"], ch["url"], ch["subs"], stamp(ch["created"]), top["views"],
+                                  top["title"], top["published_at"], url, white_title(white, rank), result["videos"],
+-                                 result["oldest"], top.get("median"))).rowcount
++                                 result["oldest"], top.get("median"), ch.get("views"), top.get("likes"))).rowcount
+                         saved += added
+                         found_by[heat] += added
+                         hot.add(ch["channel_id"])
+@@ -1881,8 +1892,8 @@ HEAT_HEAD = ["Heat", "Разгон", "Охват", "Просмотры за су
+ HEAT_WIDTHS = [8, 9, 9, 12, 12]
+ ANOMALY_HEAD = ["Score", "*", *HEAT_HEAD, "Ссылка на канал", "Подписчики", "Возраст (дни)", "Всего видео",
+                 "Просмотры топ-видео", "Название топ-видео", "Дата топ-видео", "Белый список ЦА", "Найден через",
+-                "Дата добавления", "Найден фразами"]
+-ANOMALY_WIDTHS = [9, 3, *HEAT_WIDTHS, 45, 13, 14, 12, 20, 60, 15, 16, 45, 14, 50]
++                "Дата добавления", "Найден фразами", "Score по просмотрам", "Лайков на 1000 просмотров"]
++ANOMALY_WIDTHS = [9, 3, *HEAT_WIDTHS, 45, 13, 14, 12, 20, 60, 15, 16, 45, 14, 50, 14, 14]
+ 
+ 
+ def heat_cells(s: dict, run_time: datetime, trail: list) -> list:
+@@ -1919,7 +1930,7 @@ def anomaly_row(s: dict) -> list:
+     star = "*" if s["top_views"] is not None and s["top_views"] < s["subs"] else ""
+     return [round(s["score"], 1), star, *s["heat"], s["url"], s["subs"], s["age"], s["videos"], s["top_views"],
+             s["top_title"], s["top_published_at"] and s["top_published_at"][:10], s["white"], s["source"] or FROM_SEARCH,
+-            s["added"], s["phrases"]]
++            s["added"], s["phrases"], *s["reach"]]
+ 
+ 
+ def finds_of(con: sqlite3.Connection) -> dict[str, list]:
+@@ -1996,6 +2007,8 @@ def write_table(folder: Path, push: bool = False, white_order=(), *, now: dateti
+                 s["tabs"] = tabs_of(created, s["videos"], run_time)
+                 s["heat"] = heat_cells(s, run_time, trail[s["channel_id"]])
+                 s["phrases"] = finds_cell(traced.get(s["channel_id"], []), run_at)
++                s["reach"] = [None if s["channel_views"] is None else round(score(s["channel_views"], s["age"], s["videos"]), 1),
++                              round(1000 * s["top_likes"] / s["top_views"], 1) if s["top_likes"] is not None and s["top_views"] else None]
+             snapshots.sort(key=lambda s: (priority.get(s["white"], len(priority)), -s["score"], -s["subs"]))
+             if not runs:  # the newest run: its four tabs
+                 tabs = [(tab_name, ANOMALY_WIDTHS,
+@@ -2266,7 +2279,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+                 source = FROM_SEARCH if cid in found_channels else known.get(cid, FROM_SEARCH)
+                 snapshots.append((stamp(now), cid, ch["url"], ch["subs"], stamp(ch["created"]), top["views"],
+                                   top["title"], top["published_at"], source, white_title(white, result["white"]),
+-                                  result["videos"], result["oldest"], top.get("median")))
++                                  result["videos"], result["oldest"], top.get("median"), ch.get("views"), top.get("likes")))
+ 
+         for v in qualified.values():
+             if v["channel_id"] in ta_channels:
+@@ -2304,8 +2317,8 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+         with con:
+             con.execute("INSERT INTO runs (run_at, complete) VALUES (?, ?)", (stamp(now), int(complete)))
+             con.executemany("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views, top_title,"
+-                            " top_published_at, source, white, videos, oldest_at, median_views)"
+-                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", snapshots)
++                            " top_published_at, source, white, videos, oldest_at, median_views, channel_views, top_likes)"
++                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", snapshots)
+             con.executemany("INSERT INTO funnel (" + ", ".join(FUNNEL_COLUMNS) + ") VALUES (" +
+                             ", ".join("?" for _ in FUNNEL_COLUMNS) + ")", funnel)
+             con.executemany("INSERT OR REPLACE INTO video_views (run_at, video_id, age, views, full) VALUES (?, ?, ?, ?, ?)",
+diff --git a/test_finder.py b/test_finder.py
+index 69859b9..76f4f59 100644
+--- a/test_finder.py
++++ b/test_finder.py
+@@ -35,8 +35,8 @@ SUGGEST_HEADER = ["Подсказка", "Дата добавления", "Ано
+ SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45]
+ ANOMALY_HEADER = ["Score", "*", "Ссылка на канал", "Подписчики", "Возраст (дни)", "Всего видео", "Просмотры топ-видео",
+                   "Название топ-видео", "Дата топ-видео", "Белый список ЦА", "Найден через", "Дата добавления",
+-                  "Найден фразами"]
+-ANOMALY_WIDTHS = [9, 3, 45, 13, 14, 12, 20, 60, 15, 16, 45, 14, 50]
++                  "Найден фразами", "Score по просмотрам", "Лайков на 1000 просмотров"]
++ANOMALY_WIDTHS = [9, 3, 45, 13, 14, 12, 20, 60, 15, 16, 45, 14, 50, 14, 14]
+ RUN_HEADER = [*ANOMALY_HEADER, "Вкладки"]  # a run's own sheet in the workbook: all its rows, and the tabs each fits
+ RUN_WIDTHS = [*ANOMALY_WIDTHS, 10]
+ HEAT_HEADER = ["Heat", "Разгон", "Охват", "Просмотры за сутки", "Стабильность"]  # the five columns after "*"
+@@ -210,11 +210,13 @@ def search_page(ids, next_token=None):
+ 
+ 
+ def video(vid, channel_id, duration, live="none", title=None, channel_title=None, views=0,
+-          published="2026-10-06T12:00:00Z", tags=None, language=None, audio_language=None, category="10"):
+-    """A videos.list item; `category` is its categoryId ("10" is music), left out when None."""
++          published="2026-10-06T12:00:00Z", tags=None, language=None, audio_language=None, category="10", likes=None):
++    """A videos.list item; `category` is its categoryId ("10" is music), left out when None; `likes` are left out when None."""
+     item = {"id": vid, "contentDetails": {"duration": duration}, "statistics": {"viewCount": str(views)},
+             "snippet": {"channelId": channel_id, "title": title or vid, "liveBroadcastContent": live,
+                         "publishedAt": published}}
++    if likes is not None:
++        item["statistics"]["likeCount"] = str(likes)
+     if category is not None:
+         item["snippet"]["categoryId"] = category
+     if channel_title:
+@@ -229,10 +231,13 @@ def video(vid, channel_id, duration, live="none", title=None, channel_title=None
+ 
+ 
+ def channel(cid, subs, uploads, video_count=10, hidden=False, title=None, custom_url=None, country=None,
+-            language=None, created=None, description=None, topics=None):
++            language=None, created=None, description=None, topics=None, views=None):
+     """A channels.list item; `created` is its creation date, 10 days before NOW unless given. `topics` are the
+-    topicDetails.topicCategories (none by default: the key is absent, as for a channel YouTube has not classified)."""
++    topicDetails.topicCategories (none by default: the key is absent, as for a channel YouTube has not classified);
++    `views` is its total view count (absent by default)."""
+     stats = {"hiddenSubscriberCount": hidden, "videoCount": str(video_count)}
++    if views is not None:
++        stats["viewCount"] = str(views)
+     if not hidden:
+         stats["subscriberCount"] = str(subs)
+     item = {"id": cid, "snippet": {"title": title or cid, "publishedAt": created or ago(10)}, "statistics": stats,
+@@ -848,7 +853,7 @@ class BigChannelsTest(unittest.TestCase):
+         self.assertEqual(flagged, set())  # no list, nothing flagged
+         self.assertEqual(big[0], {"channel_id": "C_1000", "title": "C_1000", "subs": 1000, "video_count": 10,
+                                   "created": datetime.fromisoformat(ago(10)), "uploads": "UU2",
+-                                  "url": "https://www.youtube.com/channel/C_1000", "white": 0, "music": True})
++                                  "url": "https://www.youtube.com/channel/C_1000", "white": 0, "music": True, "views": None})
+ 
+     def test_the_link_is_the_handle_page_for_an_at_handle_else_the_channel_page(self):
+         null_url = channel("C_null", 5000, "UU5")
+@@ -945,6 +950,14 @@ class BigChannelsTest(unittest.TestCase):
+                          [(logging.INFO, "Пропущено каналов без нужных полей: 2, первые 10: C_nosnippet,C_nulltitle")])
+ 
+ 
++class ChannelViewsTest(unittest.TestCase):
++    def test_the_total_views_of_a_channel_are_kept_and_a_missing_count_is_none(self):
++        items = [channel("C_a", 2000, "UU_a", views=123456), channel("C_b", 2000, "UU_b")]
++        with mock.patch.object(finder, "api", FakeAPI(channels={i["id"]: i for i in items})):
++            big, _ = finder.big_channels([i["id"] for i in items])
++        self.assertEqual({c["channel_id"]: c["views"] for c in big}, {"C_a": 123456, "C_b": None})
++
++
+ class WhiteRankTest(unittest.TestCase):
+     def test_the_rank_is_the_index_of_the_first_tag_that_matches_and_the_length_when_none_does(self):
+         cases = [("Best of USA", 0), ("Deutsch lernen", 1), ("Musique douce", 2), ("Piano for sleep", 3),
+@@ -1237,7 +1250,7 @@ class CheckChannelTest(unittest.TestCase):
+         fake = self.world("x", page([ago(5), ago(200)], ids=["u1", "u2"]))  # a young channel may show old re-uploads
+         result = self.check(fake, candidate("x", 10))
+         self.assertEqual(result, {"videos": 2, "oldest": finder.stamp(datetime.fromisoformat(ago(200))), "white": 3,
+-                                  "top": {"title": "Top", "views": 50, "published_at": "2026-10-06T12:00:00Z", "median": 10, "white": 3}})
++                                  "top": {"title": "Top", "views": 50, "published_at": "2026-10-06T12:00:00Z", "median": 10, "likes": None, "white": 3}})
+         self.assertEqual(fake.playlists_requested(), ["UULF_x"])
+         self.assertEqual(fake.ids_requested("videos"), ["u1", "u2"])
+ 
+@@ -1303,6 +1316,12 @@ class CheckChannelTest(unittest.TestCase):
+             self.check(no_videos, candidate("x", 10))
+ 
+ 
++class CountTest(unittest.TestCase):
++    def test_a_statistics_count_is_a_string_of_digits_and_anything_else_is_nothing(self):
++        self.assertEqual([finder.count(v) for v in ("123", 45, "0", "", None, "abc", "-3", "1.5")],
++                         [123, 45, 0, None, None, None, None, None])
++
++
+ class ScoreTest(unittest.TestCase):
+     def test_subscribers_per_day_per_square_root_of_the_long_videos(self):
+         self.assertAlmostEqual(finder.score(5000, 40, 10), 39.528, places=3)
+@@ -1352,7 +1371,7 @@ class TopVideoTest(unittest.TestCase):
+     def test_the_most_viewed_video_of_20_minutes_or_more_wins(self):
+         items = [video("v_short", "C", "PT3M", views=10 ** 6), video("v_long", "C", "PT30M", views=500, title="Long"),
+                  video("v_mid", "C", "PT25M", views=900, title="Mid", published="2026-09-30T08:00:00Z")]
+-        self.assertEqual(top(items), {"title": "Mid", "views": 900, "published_at": "2026-09-30T08:00:00Z", "median": 500, "white": 0})
++        self.assertEqual(top(items), {"title": "Mid", "views": 900, "published_at": "2026-09-30T08:00:00Z", "median": 500, "likes": None, "white": 0})
+ 
+     def test_the_20_minute_floor_is_inclusive_and_a_tie_goes_to_the_first(self):
+         self.assertEqual(top([video("v_1199", "C", "PT19M59S", views=5)]), {"white": 0})
+@@ -1425,6 +1444,14 @@ class TopVideoTest(unittest.TestCase):
+             finder.top_video(["v1"])
+ 
+ 
++class TopLikesTest(unittest.TestCase):
++    def test_the_likes_are_those_of_the_top_video_and_hidden_likes_are_none(self):
++        items = [video("a", "C", "PT2H", views=100, likes=7), video("b", "C", "PT2H", views=900, likes=45),
++                 video("c", "C", "PT2H", views=500)]
++        self.assertEqual(top(items)["likes"], 45)
++        self.assertIsNone(top(items[2:])["likes"])
++
++
+ class AgeAndLabelTest(unittest.TestCase):
+     def test_age_is_whole_days_and_at_least_one(self):
+         first = datetime(2026, 8, 20, 10, 0, tzinfo=timezone.utc)
+@@ -1518,7 +1545,7 @@ class RunCase(unittest.TestCase):
+                 ("b", None): ("error", 403, "quotaExceeded"),
+             },
+             videos={
+-                "v_new": video("v_new", "C_new", "PT2H", title='Rain, "Lofi" & Chill', views=900,
++                "v_new": video("v_new", "C_new", "PT2H", title='Rain, "Lofi" & Chill', views=900, likes=45,
+                                published="2026-09-30T00:00:00Z"),
+                 "u_new_a": video("u_new_a", "C_new", "PT3M", views=10 ** 6, published="2026-08-20T10:00:00Z"),
+                 "v_short": video("v_short", "C_short", "PT15M", published="2026-09-30T00:00:00Z"),
+@@ -1531,7 +1558,7 @@ class RunCase(unittest.TestCase):
+             },
+             channels={
+                 "C_new": channel("C_new", 2500, "UU_new", video_count=12, title="New Lofi Channel",
+-                                 custom_url="@newlofi", created="2026-08-20T10:00:00Z"),
++                                 custom_url="@newlofi", created="2026-08-20T10:00:00Z", views=123456),
+                 "C_old": channel("C_old", 50000, "UU_old", created="2025-01-01T00:00:00Z"),
+                 "C_small": channel("C_small", 500, "UU_small"),
+                 "C_hidden": channel("C_hidden", None, "UU_hidden", hidden=True, title="Hidden Subs Channel"),
+@@ -1566,7 +1593,7 @@ class RunCase(unittest.TestCase):
+         return read_xlsx(self.folder / finder.TABLE)
+ 
+     def sheet(self, now):
+-        return [core(padded(r, 14 + len(HEAT_HEADER))) for r in dict(self.book())[finder.label(finder.stamp(now))]]
++        return [core(padded(r, 16 + len(HEAT_HEADER))) for r in dict(self.book())[finder.label(finder.stamp(now))]]
+ 
+     def store(self, *rows):
+         """Snapshots of the run NOW written straight to the database. A row is (channel id, subscribers, age in days,
+@@ -2087,12 +2114,14 @@ class RunTest(RunCase):
+             "run_at": run_at, "channel_id": "C_new", "url": "https://www.youtube.com/@newlofi", "subs": 2500,
+             "first_video_at": "2026-08-20T10:00:00+00:00", "top_views": 900, "top_title": 'Rain, "Lofi" & Chill',
+             "top_published_at": "2026-09-30T00:00:00Z", "source": "поиск", "white": None,  # the 3-minute upload never
+-            "videos": 2, "oldest_at": "2026-08-20T10:00:00+00:00", "median_views": 900})  # becomes the top, but is counted
++            "videos": 2, "oldest_at": "2026-08-20T10:00:00+00:00", "median_views": 900,  # becomes the top, but is counted
++            "channel_views": 123456, "top_likes": 45})
+         self.assertEqual(snaps["C_young"], {
+             "run_at": run_at, "channel_id": "C_young", "url": url("C_young"), "subs": 1800,
+             "first_video_at": "2026-09-01T00:00:00+00:00", "top_views": 77, "top_title": "v_young",
+             "top_published_at": "2026-09-25T00:00:00Z", "source": "поиск", "white": None,
+-            "videos": 1, "oldest_at": "2026-09-25T00:00:00+00:00", "median_views": 77})
++            "videos": 1, "oldest_at": "2026-09-25T00:00:00+00:00", "median_views": 77,
++            "channel_views": None, "top_likes": None})
+         # "b" failed before it found anything, so only "a" has a funnel row
+         self.assertEqual(self.query("SELECT run_at, keyword, found, blacklisted, ta, live_or_bad, too_short, qualified, channels, anomalies, cut FROM funnel"), [{
+             "run_at": run_at, "keyword": "a", "found": 8, "blacklisted": 0, "ta": 0, "live_or_bad": 1,
+@@ -2660,8 +2689,8 @@ class AddedDateWorkbookTest(unittest.TestCase):
+             for tab_name in TAB_NAMES:
+                 rows = book[tab_name]
+                 self.assertEqual(rows[0], finder.ANOMALY_HEAD)
+-                # the empty last cell, «Найден фразами», is not written
+-                self.assertTrue(all(len(finder.ANOMALY_HEAD) - 1 <= len(row) <= len(finder.ANOMALY_HEAD) for row in rows))
++                # the empty last cells («Найден фразами», the two of views and likes) are not written
++                self.assertTrue(all(len(finder.ANOMALY_HEAD) - 3 <= len(row) <= len(finder.ANOMALY_HEAD) for row in rows))
+                 for row in map(core, rows[1:]):
+                     expected_at = instants[0] if row[2] == url("C_repeat") else instants[-1]
+                     self.assertEqual(row[11], finder.label(finder.stamp(expected_at))[:10], tab_name)
+@@ -2721,13 +2750,14 @@ class WorkbookTest(RunCase):
+         self.run_finder(["a"], NOW)
+         # both have more subscribers than their top video has views: the star
+         young = [50, "*", url("C_young"), 1800, 36, 1, 77, "v_young", "2026-09-25", None, "поиск", finder.label(finder.stamp(NOW))[:10],
+-                 "a (0.27 видео в сутки, архианомалия)"]  # 1800 / 36 / sqrt(1)
++                 "a (0.27 видео в сутки, архианомалия)", None, None]  # 1800 / 36 / sqrt(1)
+         new = [37.6, "*", "https://www.youtube.com/@newlofi", 2500, 47, 2, 900, 'Rain, "Lofi" & Chill', "2026-09-30",
+                None, "поиск", finder.label(finder.stamp(NOW))[:10],
+-               "a (0.27 видео в сутки, архианомалия)"]  # 2500 / 47 / sqrt(2) = 37.61: the two long videos count
++               "a (0.27 видео в сутки, архианомалия)", 1857.4, 50]  # 2500 / 47 / sqrt(2) = 37.61: the two long videos count;
++        # 123456 views / 47 / sqrt(2) = 1857.4; 45 likes on 900 views = 50 in a thousand
+         self.assertEqual(self.sheet(NOW), [RUN_HEADER, [*young, "1, 2"], [*new, "1, 2"]])
+         for number, rows in ((1, [young, new]), (2, [young, new]), (3, []), (4, [])):  # both are young: tabs 1 and 2
+-            self.assertEqual(self.tab(number), [ANOMALY_HEADER, *rows], number)
++            self.assertEqual([padded(r, 15) for r in self.tab(number)], [ANOMALY_HEADER, *rows], number)
+         with zipfile.ZipFile(self.folder / finder.TABLE) as z:
+             sheet = ET.fromstring(z.read("xl/worksheets/sheet7.xml"))  # the phrases, suggestions, four tabs, then the run
+         link = sheet.find(".//m:c[@r='%s3']" % chr(65 + URL), NS)  # the url comes after the columns of Heat
+@@ -2764,7 +2794,7 @@ class WorkbookTest(RunCase):
+         fresh = [50, "*", url("C_Fresh"), 3000, 60, 1]  # 3000 subscribers / 60 days since it was created
+         bought = [300, "*", url("C_Bought"), 9000, 30, 1]  # 9000 / 30 days since its first long video
+         self.assertEqual([r[:6] for r in self.sheet(NOW)[1:]], [bought, fresh])
+-        self.assertEqual([r[13] for r in self.sheet(NOW)[1:]], ["3, 4", "1, 2"])  # young and old never mix
++        self.assertEqual([r[15] for r in self.sheet(NOW)[1:]], ["3, 4", "1, 2"])  # young and old never mix
+         self.assertEqual([[r[:6] for r in self.tab(n)[1:]] for n in (1, 2, 3, 4)], [[fresh], [fresh], [bought], [bought]])
+ 
+     def test_a_channel_under_a_day_old_is_one_day_old_and_scores_its_subscribers(self):
+@@ -3149,6 +3179,8 @@ class CrawlTest(RunCase):
+ 
+     def test_a_young_music_channel_featured_by_a_found_channel_is_saved_with_its_parent_as_the_source(self):
+         self.add("kid", subs=3000, age=30, views=800)
++        self.fake.channels["C_kid"]["statistics"]["viewCount"] = "9000"
++        self.fake.videos["u_kid"]["statistics"]["likeCount"] = "12"
+         self.feature("seed", "kid")
+         stats = self.run_finder()
+         self.assertEqual((stats["anomalies"], stats["crawled"], stats["table"]), (1, 1, True))
+@@ -3158,7 +3190,8 @@ class CrawlTest(RunCase):
+             "run_at": finder.stamp(NOW), "channel_id": "C_kid", "url": url("C_kid"), "subs": 3000,
+             "first_video_at": finder.stamp(datetime.fromisoformat(ago(30))), "top_views": 800, "top_title": "song kid",
+             "top_published_at": "2026-10-06T12:00:00Z", "source": url("C_seed"), "white": None, "videos": 1,
+-            "oldest_at": finder.stamp(datetime.fromisoformat(ago(30))), "median_views": 800})
++            "oldest_at": finder.stamp(datetime.fromisoformat(ago(30))), "median_views": 800,
++            "channel_views": 9000, "top_likes": 12})
+         self.assertEqual(snaps["C_seed"]["source"], "поиск")
+         self.assertEqual(self.crawl_logs(), [CRAWL_DONE % (2, 1, 0, QUEUE_EMPTY)])  # the seed and the kid were opened
+         self.assertEqual(self.query("SELECT complete FROM runs"), [{"complete": 1}])
+@@ -3974,7 +4007,7 @@ class StarTest(RunCase):
+             con.execute("UPDATE runs SET run_at = ?", (finder.stamp(NOW - timedelta(days=1)),))
+         self.store(("C_new_run", 1000, 10, None, None, 1))
+         finder.write_table(self.folder)
+-        older = [core(padded(r, 14 + len(HEAT_HEADER))) for r in dict(self.book())[finder.label(finder.stamp(NOW - timedelta(days=1)))]]
++        older = [core(padded(r, 16 + len(HEAT_HEADER))) for r in dict(self.book())[finder.label(finder.stamp(NOW - timedelta(days=1)))]]
+         self.assertEqual(older[0][:3], ["Score", "*", "Ссылка на канал"])
+         self.assertEqual({r[2]: r[1] for r in older[1:]}, stars)
+         widths = layout(self.folder / finder.TABLE)[1]
+@@ -4096,7 +4129,7 @@ class TabSheetTest(RunCase):
+         finder.write_table(self.folder)
+         self.assertEqual([self.urls(n) for n in (1, 2, 3, 4)], [
+             [url("y30")], [url(c) for c in ("y30", "y31", "y269")], [url("o30")], [url(c) for c in ("o30", "o31", "o269")]])
+-        self.assertEqual({r[2]: r[13] for r in self.sheet(NOW)[1:]},  # the run's own sheet has them all, and says where
++        self.assertEqual({r[2]: r[15] for r in self.sheet(NOW)[1:]},  # the run's own sheet has them all, and says where
+                          {url("y30"): "1, 2", url("y31"): "2", url("y269"): "2", url("y270"): None,
+                           url("o30"): "3, 4", url("o31"): "4", url("o269"): "4", url("o270"): None})
+ 
+@@ -4228,7 +4261,7 @@ class PrepareTest(unittest.TestCase):
+   first_video_at TEXT NOT NULL, top_views INTEGER, top_title TEXT, top_published_at TEXT,
+   PRIMARY KEY (run_at, channel_id))"""
+     ROW = "INSERT INTO snapshots VALUES ('2026-10-06T03:00:00+00:00', 'C_old', 'https://x', 5000, '2026-09-01T00:00:00+00:00', 7, 't', 'p')"
+-    LATE = ["source", "white", "videos", "oldest_at", "median_views"]  # the columns that came after the first layout, in this order
++    LATE = ["source", "white", "videos", "oldest_at", "median_views", "channel_views", "top_likes"]  # the columns that came after the first layout, in this order
+ 
+     def columns(self, con):
+         return [r[1] for r in con.execute("PRAGMA table_info(snapshots)")]
+@@ -4309,7 +4342,7 @@ class PrepareTest(unittest.TestCase):
+             book = dict(read_xlsx(folder / finder.TABLE))
+             sheet = book[finder.label("2026-10-06T03:00:00+00:00")]
+             # NULL source: the search; NULL videos: counted as 1, so the score stays subscribers per day; no tab fits
+-            self.assertEqual(padded(core(padded(sheet[1], 14 + len(HEAT_HEADER))), 14), [142.9, "*", "https://x", 5000, 35, None, 7, "t", "p", None, "поиск", finder.label("2026-10-06T03:00:00+00:00")[:10], None, None])
++            self.assertEqual(padded(core(padded(sheet[1], 16 + len(HEAT_HEADER))), 16), [142.9, "*", "https://x", 5000, 35, None, 7, "t", "p", None, "поиск", finder.label("2026-10-06T03:00:00+00:00")[:10], None, None, None, None])
+             self.assertEqual([len(book[name]) for name in TAB_NAMES], [1, 1, 1, 1])  # the four tabs hold only a header
+ 
+ 
+@@ -5110,10 +5143,10 @@ class SheetsPushTest(RunCase):
+                          [(key, name, "replace", with_heat(ANOMALY_WIDTHS, HEAT_WIDTHS), with_heat(ANOMALY_HEADER)) for key, name in zip(TAB_KEYS, TAB_NAMES)])
+         self.assertNotIn("Аномалии", [t["name"] for t in payload["sheets"]])  # the old single tab is gone
+         young = with_heat([50, "*", '=HYPERLINK("%s")' % url("C_young"), 1800, 36, 1, 77, "v_young", "2026-09-25", "", "поиск", finder.label(finder.stamp(NOW))[:10],
+-                          "a (0.27 видео в сутки, архианомалия)"], [0.25, "", 0.0428, "", 1.0])  # a first sight has no trend; the reach 77 / 1800 is far below the norm
++                          "a (0.27 видео в сутки, архианомалия)", "", ""], [0.25, "", 0.0428, "", 1.0])  # a first sight has no trend; the reach 77 / 1800 is far below the norm
+         new = with_heat([37.6, "*", '=HYPERLINK("https://www.youtube.com/@newlofi")', 2500, 47, 2, 900, 'Rain, "Lofi" & Chill',
+                          "2026-09-30", "", "поиск", finder.label(finder.stamp(NOW))[:10],
+-                         "a (0.27 видео в сутки, архианомалия)"], [0.25, "", 0.36, "", 1.0])
++                         "a (0.27 видео в сутки, архианомалия)", 1857.4, 50.0], [0.25, "", 0.36, "", 1.0])
+         self.assertEqual([t["rows"][1:] for t in tabs], [[young, new], [young, new], [], []])  # both are young
+ 
+     def test_older_runs_stay_in_the_workbook_only_and_the_tabs_show_the_newest(self):

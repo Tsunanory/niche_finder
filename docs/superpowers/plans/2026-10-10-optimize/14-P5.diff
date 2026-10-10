@@ -1,0 +1,81 @@
+diff --git a/finder.py b/finder.py
+index f40d6b9..fa6311e 100644
+--- a/finder.py
++++ b/finder.py
+@@ -105,7 +105,7 @@ their long videos, in four tabs by age and by how many long videos they have.
+   a search phrase automatically. Each run logs its top five suggestions (or "нет") and the share of qualified videos
+   carrying at least one usable tag.
+ - Scorecard: `finder.log` includes the numbered "Итоги" lines for recent search results, topic coverage, small sets,
+-  key_score cohorts, and channel growth/crawl counts.
++  key_score cohorts, channel growth/crawl counts, and (Итоги 11) the growth of channels with a high and a low reach.
+ - Window diagnostic: `check_windows.py` compares one multi-day search with separate daily searches; it prints a plan
+   without API calls unless `--yes` is supplied.
+ - Search pages are kept: after every phrase the pages read so far go to `pending_search.json`. A run that dies before
+@@ -1268,8 +1268,32 @@ def scorecard(con):
+         lines.append("Итоги 9. Выдачи, не прочитанные до конца, за 28 суток (%d окон): первая страница: видео %d, новых аномалий %d (%.1f на 1000); "
+                      "вторая и дальше: видео %d, новых аномалий %d (%.1f на 1000)" % (
+                          len(deep), head, head_new, 1000 * head_new / max(1, head), tail, tail_new, 1000 * tail_new / max(1, tail)))
++    reach = reach_counts(con, now)
++    if reach:
++        lines.append("Итоги 11. Каналы-находки, впервые увиденные 14-28 суток назад, по охвату топ-видео при первой встрече: "
++                     "от %g просмотров на подписчика %d, у %d подписчиков стало больше на 30%% и более; меньше %d, у %d "
++                     "(пока в группе меньше 30 каналов, вывода нет)" % (REACH_NORM, *reach))
+     return lines
+ 
++def reach_counts(con, now):
++    """(channels with a reach of REACH_NORM or more, how many of them grew, the other channels, how many of them grew), or
++    None: the channels first seen 14 to 28 days ago and seen again, split by the views of the top video per subscriber
++    at the first sight, "grew" meaning 30 % more subscribers in the newest snapshot (as Итоги 7 count it). It tests
++    whether the column «Охват», and so Heat, picks the channels that really go on growing."""
++    first = {}
++    for run_at, channel_id, subs, views in con.execute(
++            "SELECT run_at, channel_id, subs, top_views FROM snapshots ORDER BY run_at"):
++        if channel_id in first:
++            first[channel_id][3:] = [run_at, subs]
++        else:
++            first[channel_id] = [run_at, subs, views / subs if views is not None and subs else None, run_at, subs]
++    day = lambda n: (now - timedelta(days=n)).isoformat(timespec="seconds")
++    mine = [v for v in first.values() if day(28) <= v[0] <= day(14) and v[3] > v[0] and v[2] is not None]
++    hot = [v for v in mine if v[2] >= REACH_NORM]
++    rest = [v for v in mine if v[2] < REACH_NORM]
++    grown = lambda part: sum(1 for v in part if v[4] >= 1.3 * v[1])
++    return (len(hot), grown(hot), len(rest), grown(rest)) if mine else None
++
+ def channel_lines(con, now):
+     """(grown, crawl) for Итоги 7 and 8, each None when there is nothing to say.
+     grown: (channels first seen 14 to 28 days ago and seen again, how many have 30 % more subscribers in their newest snapshot,
+diff --git a/test_finder.py b/test_finder.py
+index 76f4f59..c2d7907 100644
+--- a/test_finder.py
++++ b/test_finder.py
+@@ -6869,6 +6869,30 @@ class BookTest(unittest.TestCase):
+         self.assertIn("Итоги 7. Каналы-находки, впервые увиденные 14-28 суток назад: 3; у 2 подписчиков стало больше на 30% и более; без «*» при первой встрече 2", lines)
+         self.assertIn("Итоги 8. Каналы-находки за 28 суток, впервые увиденные: поиском 3, обходом 2 (доля обхода 40%)", lines)
+ 
++    def test_reach_counts_split_the_channels_by_the_reach_at_the_first_sight_and_count_who_grew(self):
++        for channel, age, first_subs, views, latest_subs in [   # the reach is the views of the top video per subscriber
++            ("hot_grown", 20, 1000, 30000, 1500), ("hot_flat", 20, 1000, 25000, 1100),
++            ("cold_grown", 20, 1000, 24000, 1300), ("cold_flat", 20, 1000, 100, 1000),
++            ("unknown_top", 20, 1000, None, 2000), ("not_revisited", 20, 1000, 90000, None),
++            ("too_old", 29, 1000, 90000, 2000), ("too_young", 13, 1000, 90000, 2000),
++        ]:
++            first = finder.stamp(BOOK_NOW - timedelta(days=age))
++            self.con.execute("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views) VALUES (?, ?, ?, ?, ?, ?)",
++                             (first, channel, "https://example.test/" + channel, first_subs, first, views))
++            if latest_subs is not None:
++                self.con.execute("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views) VALUES (?, ?, ?, ?, ?, ?)",
++                                 (finder.stamp(BOOK_NOW), channel, "https://example.test/" + channel, latest_subs, first, 1))
++        self.assertEqual(M.reach_counts(self.con, BOOK_NOW), (2, 1, 2, 1))  # 25 or more per subscriber is hot; 1300 of 1000 grew
++        book_add_row(self.con, BOOK_NOW, "current", window_from=BOOK_NOW - timedelta(days=1), window_to=BOOK_NOW)
++        line = next(s for s in M.scorecard(self.con) if s.startswith("Итоги 11."))
++        self.assertIn("от 25 просмотров на подписчика 2, у 1 подписчиков стало больше на 30% и более; меньше 2, у 1", line)
++        with patch.object(M, "REACH_NORM", 10 ** 9):  # nothing is hot: the other group alone is still shown
++            self.assertEqual(M.reach_counts(self.con, BOOK_NOW), (0, 0, 4, 2))
++
++    def test_reach_counts_are_none_without_a_channel_seen_again(self):
++        self.assertIsNone(M.reach_counts(self.con, BOOK_NOW))
++        self.assertFalse(any(s.startswith("Итоги 11.") for s in M.scorecard(self.con)))
++
+ def database():
+     con = sqlite3.connect(":memory:")
+     con.execute(M.SUGGEST_SQL)

@@ -1,0 +1,334 @@
+diff --git a/finder.py b/finder.py
+index fdb4d42..1ee1151 100644
+--- a/finder.py
++++ b/finder.py
+@@ -34,12 +34,13 @@ their long videos, in four tabs by age and by how many long videos they have.
+   channel and the date of its first long video for an old one (at least 1 day). A row of before v4 has no count of long
+   videos and counts as 1. The column "*" right after it holds a "*" when the channel has more subscribers than its top
+   video has views: its subscribers are most likely old, not earned by the new videos.
+-- Heat: four columns right after the "*"; Score and the order of the rows are never touched. "Охват": views of the top
++- Heat: five columns right after the "*"; Score and the order of the rows are never touched. "Охват": views of the top
+   video per subscriber. "Разгон": subscribers gained a day since the channel's snapshot that is 20 hours to 7 days old,
+   over its lifetime pace (subscribers / age), smoothed because the API rounds subscribers to 3 digits; 1.0 = as fast as
+   always, empty on a first sight. "Просмотры за сутки": views a day the top video gained over the same span. "Heat" =
+   Охват / 25 times Разгон, each kept between 1/4 and 4 (an empty Разгон counts as 1.0): under 1 the subscribers were not
+-  earned by views, over 2 the algorithm carries the channel.
++  earned by views, over 2 the algorithm carries the channel. "Стабильность": the median views of the channel's long
++  music uploads over the top video's (read with it, no extra call): near 1 every upload pulls, near 0 one hit carries it.
+ - Tabs: "Аномалии 1" young channels with at most 30 long videos, "Аномалии 2" young ones with under 270, "Аномалии 3"
+   old ones with at most 30, "Аномалии 4" old ones with under 270; so a young channel with 30 videos is on 1 and 2.
+   Each tab shows the newest run's channels that fit it. A channel is old when it was created 90 or more days before
+@@ -265,6 +266,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
+   white TEXT,  -- the title of the white-list tag it matched, or NULL
+   videos INTEGER,  -- its long videos (the "Videos" tab: no Shorts, no live streams); NULL in rows of before v4
+   oldest_at TEXT,  -- the date of its first long video: an old channel's age; NULL in rows of before v4
++  median_views INTEGER,  -- the median views of its long music uploads (top_video reads them all anyway); NULL in older rows
+   PRIMARY KEY (run_at, channel_id)
+ );
+ CREATE TABLE IF NOT EXISTS funnel (
+@@ -292,7 +294,8 @@ def prepare(con: sqlite3.Connection) -> None:
+     """Create the tables, and give a snapshots table of an older layout the columns it lacks, keeping its rows."""
+     con.executescript(SCHEMA)
+     have = {r[1] for r in con.execute("PRAGMA table_info(snapshots)")}
+-    for column, kind in (("source", "TEXT"), ("white", "TEXT"), ("videos", "INTEGER"), ("oldest_at", "TEXT")):
++    for column, kind in (("source", "TEXT"), ("white", "TEXT"), ("videos", "INTEGER"), ("oldest_at", "TEXT"),
++                         ("median_views", "INTEGER")):
+         if column not in have:
+             con.execute("ALTER TABLE snapshots ADD COLUMN %s %s" % (column, kind))
+     have = {r[1] for r in con.execute("PRAGMA table_info(funnel)")}
+@@ -1561,9 +1564,9 @@ def top_video(video_ids: list[str], ta: dict | None = None, white: list = ()) ->
+     list of TA: the channel is then out. Otherwise a dict with "white", the best rank on the white list over all the
+     uploads (title and tags, whatever their length or category), and, when there is one, the most viewed upload of
+     20 minutes or longer in the music category (the first wins a tie) as "title", "views" and "published_at", as of
+-    now."""
++    now, and the "median" views of all such uploads."""
+     ta = NO_TA if ta is None else ta
+-    best, rank = {}, len(white)
++    best, rank, views_all = {}, len(white), []
+     for i in range(0, len(video_ids), 50):
+         response = api("videos", part="contentDetails,statistics,snippet", id=",".join(video_ids[i:i + 50]))
+         for v in response.get("items", []):
+@@ -1579,10 +1582,11 @@ def top_video(video_ids: list[str], ta: dict | None = None, white: list = ()) ->
+                 rank = min(rank, white_rank(white, text, langs))
+             except BAD_ITEM:
+                 continue  # a malformed item is skipped, never fatal
+-            if (duration >= MIN_DURATION and snippet.get("categoryId") == MUSIC_CATEGORY
+-                    and (not best or views > best["views"])):
+-                best = {"title": title, "views": views, "published_at": published_at}
+-    return {**best, "white": rank}
++            if duration >= MIN_DURATION and snippet.get("categoryId") == MUSIC_CATEGORY:
++                views_all.append(views)
++                if not best or views > best["views"]:
++                    best = {"title": title, "views": views, "published_at": published_at}
++    return {**best, **({"median": statistics.median_low(views_all)} if views_all else {}), "white": rank}
+ 
+ 
+ def check_channel(ch: dict, cutoff: datetime, ta: dict | None, white: list) -> dict | None:
+@@ -1836,11 +1840,11 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
+                         with con:
+                             added = con.execute(
+                                 "INSERT OR IGNORE INTO snapshots (run_at, channel_id, url, subs, first_video_at,"
+-                                " top_views, top_title, top_published_at, source, white, videos, oldest_at)"
+-                                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
++                                " top_views, top_title, top_published_at, source, white, videos, oldest_at, median_views)"
++                                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                 (run_at, ch["channel_id"], ch["url"], ch["subs"], stamp(ch["created"]), top["views"],
+                                  top["title"], top["published_at"], url, white_title(white, rank), result["videos"],
+-                                 result["oldest"])).rowcount
++                                 result["oldest"], top.get("median"))).rowcount
+                         saved += added
+                         found_by[heat] += added
+                         hot.add(ch["channel_id"])
+@@ -1866,8 +1870,8 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
+     return saved
+ 
+ 
+-HEAT_HEAD = ["Heat", "Разгон", "Охват", "Просмотры за сутки"]
+-HEAT_WIDTHS = [8, 9, 9, 12]
++HEAT_HEAD = ["Heat", "Разгон", "Охват", "Просмотры за сутки", "Стабильность"]
++HEAT_WIDTHS = [8, 9, 9, 12, 12]
+ ANOMALY_HEAD = ["Score", "*", *HEAT_HEAD, "Ссылка на канал", "Подписчики", "Возраст (дни)", "Всего видео",
+                 "Просмотры топ-видео", "Название топ-видео", "Дата топ-видео", "Белый список ЦА", "Найден через",
+                 "Дата добавления"]
+@@ -1875,12 +1879,15 @@ ANOMALY_WIDTHS = [9, 3, *HEAT_WIDTHS, 45, 13, 14, 12, 20, 60, 15, 16, 45, 14]
+ 
+ 
+ def heat_cells(s: dict, run_time: datetime, trail: list) -> list:
+-    """The four cells HEAT_HEAD names, for the snapshot `s` (its "subs", "age", "top_views" and "top_published_at").
++    """The five cells HEAT_HEAD names, for the snapshot `s` (its "subs", "age", "top_views", "top_published_at" and
++    "median_views").
+     `trail`: the channel's snapshots as (time, subs, top views, date of the top video), oldest first; the baseline is
+     the oldest of them that is HEAT_MIN_HOURS to HEAT_DAYS days old at `run_time`. Score is never touched.
+     Разгон: subscribers gained a day since the baseline over the lifetime pace (subs / age), smoothed with
+     HEAT_PRIOR_DAYS days at that pace; 1.0 = as fast as always. Охват: views of the top video per subscriber.
+     Просмотры за сутки: views a day the top video gained since the baseline (empty when another video is on top now).
++    Стабильность: the median views of the channel's long music uploads over the top video's: near 1 every upload pulls,
++    near 0 one hit carries the channel (empty in rows of before median_views).
+     Heat: Охват / REACH_NORM times Разгон, each kept between 1/HEAT_CAP and HEAT_CAP; an unknown Разгон counts as 1.0."""
+     i = bisect_left(trail, (run_time - timedelta(days=HEAT_DAYS),))  # the oldest snapshot that is at most HEAT_DAYS old
+     base = trail[i] if i < len(trail) and run_time - trail[i][0] >= timedelta(hours=HEAT_MIN_HOURS) else None
+@@ -1895,7 +1902,9 @@ def heat_cells(s: dict, run_time: datetime, trail: list) -> list:
+             pace = max(0, views - base[2]) / days
+     band = lambda x: min(HEAT_CAP, max(1 / HEAT_CAP, x))
+     heat = None if reach is None else band(reach / REACH_NORM) * band(1.0 if momentum is None else momentum)
+-    return [None if x is None else float("%.3g" % x) for x in (heat, momentum, reach, pace)]  # 3 digits, like the API's subscribers
++    median = s.get("median_views")
++    stable = median / views if views and median is not None else None
++    return [None if x is None else float("%.3g" % x) for x in (heat, momentum, reach, pace, stable)]  # 3 digits, like the API's subscribers
+ 
+ 
+ def anomaly_row(s: dict) -> list:
+@@ -2221,7 +2230,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+                 source = FROM_SEARCH if cid in found_channels else known.get(cid, FROM_SEARCH)
+                 snapshots.append((stamp(now), cid, ch["url"], ch["subs"], stamp(ch["created"]), top["views"],
+                                   top["title"], top["published_at"], source, white_title(white, result["white"]),
+-                                  result["videos"], result["oldest"]))
++                                  result["videos"], result["oldest"], top.get("median")))
+ 
+         for v in qualified.values():
+             if v["channel_id"] in ta_channels:
+@@ -2258,8 +2267,8 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+         with con:
+             con.execute("INSERT INTO runs (run_at, complete) VALUES (?, ?)", (stamp(now), int(complete)))
+             con.executemany("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views, top_title,"
+-                            " top_published_at, source, white, videos, oldest_at)"
+-                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", snapshots)
++                            " top_published_at, source, white, videos, oldest_at, median_views)"
++                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", snapshots)
+             con.executemany("INSERT INTO funnel (" + ", ".join(FUNNEL_COLUMNS) + ") VALUES (" +
+                             ", ".join("?" for _ in FUNNEL_COLUMNS) + ")", funnel)
+             con.executemany("INSERT OR REPLACE INTO video_views (run_at, video_id, age, views, full) VALUES (?, ?, ?, ?, ?)",
+diff --git a/test_finder.py b/test_finder.py
+index 2600694..e564b42 100644
+--- a/test_finder.py
++++ b/test_finder.py
+@@ -38,8 +38,8 @@ ANOMALY_HEADER = ["Score", "*", "Ссылка на канал", "Подписч
+ ANOMALY_WIDTHS = [9, 3, 45, 13, 14, 12, 20, 60, 15, 16, 45, 14]
+ RUN_HEADER = [*ANOMALY_HEADER, "Вкладки"]  # a run's own sheet in the workbook: all its rows, and the tabs each fits
+ RUN_WIDTHS = [*ANOMALY_WIDTHS, 10]
+-HEAT_HEADER = ["Heat", "Разгон", "Охват", "Просмотры за сутки"]  # the four columns after "*"
+-HEAT_WIDTHS = [8, 9, 9, 12]
++HEAT_HEADER = ["Heat", "Разгон", "Охват", "Просмотры за сутки", "Стабильность"]  # the five columns after "*"
++HEAT_WIDTHS = [8, 9, 9, 12, 12]
+ URL = 2 + len(HEAT_HEADER)  # the column of the channel's link: after Score, "*" and the Heat columns
+ 
+ 
+@@ -1236,7 +1236,7 @@ class CheckChannelTest(unittest.TestCase):
+         fake = self.world("x", page([ago(5), ago(200)], ids=["u1", "u2"]))  # a young channel may show old re-uploads
+         result = self.check(fake, candidate("x", 10))
+         self.assertEqual(result, {"videos": 2, "oldest": finder.stamp(datetime.fromisoformat(ago(200))), "white": 3,
+-                                  "top": {"title": "Top", "views": 50, "published_at": "2026-10-06T12:00:00Z", "white": 3}})
++                                  "top": {"title": "Top", "views": 50, "published_at": "2026-10-06T12:00:00Z", "median": 10, "white": 3}})
+         self.assertEqual(fake.playlists_requested(), ["UULF_x"])
+         self.assertEqual(fake.ids_requested("videos"), ["u1", "u2"])
+ 
+@@ -1351,7 +1351,7 @@ class TopVideoTest(unittest.TestCase):
+     def test_the_most_viewed_video_of_20_minutes_or_more_wins(self):
+         items = [video("v_short", "C", "PT3M", views=10 ** 6), video("v_long", "C", "PT30M", views=500, title="Long"),
+                  video("v_mid", "C", "PT25M", views=900, title="Mid", published="2026-09-30T08:00:00Z")]
+-        self.assertEqual(top(items), {"title": "Mid", "views": 900, "published_at": "2026-09-30T08:00:00Z", "white": 0})
++        self.assertEqual(top(items), {"title": "Mid", "views": 900, "published_at": "2026-09-30T08:00:00Z", "median": 500, "white": 0})
+ 
+     def test_the_20_minute_floor_is_inclusive_and_a_tie_goes_to_the_first(self):
+         self.assertEqual(top([video("v_1199", "C", "PT19M59S", views=5)]), {"white": 0})
+@@ -2086,12 +2086,12 @@ class RunTest(RunCase):
+             "run_at": run_at, "channel_id": "C_new", "url": "https://www.youtube.com/@newlofi", "subs": 2500,
+             "first_video_at": "2026-08-20T10:00:00+00:00", "top_views": 900, "top_title": 'Rain, "Lofi" & Chill',
+             "top_published_at": "2026-09-30T00:00:00Z", "source": "поиск", "white": None,  # the 3-minute upload never
+-            "videos": 2, "oldest_at": "2026-08-20T10:00:00+00:00"})                       # becomes the top, but is counted
++            "videos": 2, "oldest_at": "2026-08-20T10:00:00+00:00", "median_views": 900})  # becomes the top, but is counted
+         self.assertEqual(snaps["C_young"], {
+             "run_at": run_at, "channel_id": "C_young", "url": url("C_young"), "subs": 1800,
+             "first_video_at": "2026-09-01T00:00:00+00:00", "top_views": 77, "top_title": "v_young",
+             "top_published_at": "2026-09-25T00:00:00Z", "source": "поиск", "white": None,
+-            "videos": 1, "oldest_at": "2026-09-25T00:00:00+00:00"})
++            "videos": 1, "oldest_at": "2026-09-25T00:00:00+00:00", "median_views": 77})
+         # "b" failed before it found anything, so only "a" has a funnel row
+         self.assertEqual(self.query("SELECT run_at, keyword, found, blacklisted, ta, live_or_bad, too_short, qualified, channels, anomalies, cut FROM funnel"), [{
+             "run_at": run_at, "keyword": "a", "found": 8, "blacklisted": 0, "ta": 0, "live_or_bad": 1,
+@@ -3154,7 +3154,7 @@ class CrawlTest(RunCase):
+             "run_at": finder.stamp(NOW), "channel_id": "C_kid", "url": url("C_kid"), "subs": 3000,
+             "first_video_at": finder.stamp(datetime.fromisoformat(ago(30))), "top_views": 800, "top_title": "song kid",
+             "top_published_at": "2026-10-06T12:00:00Z", "source": url("C_seed"), "white": None, "videos": 1,
+-            "oldest_at": finder.stamp(datetime.fromisoformat(ago(30)))})
++            "oldest_at": finder.stamp(datetime.fromisoformat(ago(30))), "median_views": 800})
+         self.assertEqual(snaps["C_seed"]["source"], "поиск")
+         self.assertEqual(self.crawl_logs(), [CRAWL_DONE % (2, 1, 0, QUEUE_EMPTY)])  # the seed and the kid were opened
+         self.assertEqual(self.query("SELECT complete FROM runs"), [{"complete": 1}])
+@@ -3862,9 +3862,10 @@ class HeatTest(RunCase):
+     T = datetime(2026, 10, 9, 12, tzinfo=timezone.utc)
+     TOP = "2026-09-20T00:00:00Z"
+ 
+-    def cells(self, trail=(), subs=2000, age=40, views=50000, published=TOP):
+-        """heat_cells of a channel of `age` days with `subs` and a top video of `views`; trail: (hours ago, subs, views)."""
+-        snapshot = {"subs": subs, "age": age, "top_views": views, "top_published_at": published}
++    def cells(self, trail=(), subs=2000, age=40, views=50000, published=TOP, median=None):
++        """heat_cells of a channel of `age` days with `subs`, a top video of `views` and uploads of `median` views;
++        trail: (hours ago, subs, views)."""
++        snapshot = {"subs": subs, "age": age, "top_views": views, "top_published_at": published, "median_views": median}
+         trail = [(self.T - timedelta(hours=h), s, v, self.TOP) for h, s, v in trail]
+         return finder.heat_cells(snapshot, self.T, trail)
+ 
+@@ -3875,16 +3876,16 @@ class HeatTest(RunCase):
+         self.assertEqual(finder.HEAT_HEAD, HEAT_HEADER)
+ 
+     def test_without_an_earlier_snapshot_only_the_reach_counts(self):
+-        self.assertEqual(self.cells(), [1.0, None, 25.0, None])  # 50 000 views / 2000 subscribers = the norm
+-        self.assertEqual(self.cells(views=None), [None, None, None, None])  # no top video known: nothing to say
+-        self.assertEqual(self.cells([(10, 1900, 40000)]), [1.0, None, 25.0, None])  # 10 hours old: too fresh
++        self.assertEqual(self.cells(), [1.0, None, 25.0, None, None])  # 50 000 views / 2000 subscribers = the norm
++        self.assertEqual(self.cells(views=None), [None] * 5)  # no top video known: nothing to say
++        self.assertEqual(self.cells([(10, 1900, 40000)]), [1.0, None, 25.0, None, None])  # 10 hours old: too fresh
+ 
+     def test_a_channel_as_fast_as_ever_has_a_razgon_of_one(self):
+         # 50 subscribers a day for 40 days; 100 gained in the 2 days since the baseline: 1.0. The top video: 5000 views a day
+-        self.assertEqual(self.cells([(48, 1900, 40000)]), [1.0, 1.0, 25.0, 5000.0])
++        self.assertEqual(self.cells([(48, 1900, 40000)]), [1.0, 1.0, 25.0, 5000.0, None])
+ 
+     def test_a_faster_channel_has_a_razgon_above_one_and_heat_multiplies_it(self):
+-        self.assertEqual(self.cells([(48, 1600, 40000)]), [3.0, 3.0, 25.0, 5000.0])  # (400 + 50) / (50 * (2 + 1))
++        self.assertEqual(self.cells([(48, 1600, 40000)]), [3.0, 3.0, 25.0, 5000.0, None])  # (400 + 50) / (50 * (2 + 1))
+         self.assertEqual(self.cells([(48, 1600, 40000)], views=10 ** 7)[0], 12.0)  # reach 5000: capped at 4, times 3
+ 
+     def test_a_short_span_is_pulled_to_one_and_lost_subscribers_do_not_count_below_zero(self):
+@@ -3892,7 +3893,7 @@ class HeatTest(RunCase):
+         self.assertEqual(self.cells([(24, 2100, 49000)])[1], 0.5)   # 100 lost count as none
+ 
+     def test_a_cheap_top_video_pulls_heat_to_the_floor(self):
+-        self.assertEqual(self.cells(views=10), [0.25, None, 0.005, None])  # old subscribers: reach 0.005
++        self.assertEqual(self.cells(views=10), [0.25, None, 0.005, None, None])  # old subscribers: reach 0.005
+         self.assertEqual(self.cells([(48, 1600, 5)], views=10)[0], 0.75)   # 0.25 for the reach times 3 for the pace
+ 
+     def test_the_baseline_is_the_oldest_snapshot_between_20_hours_and_7_days(self):
+@@ -3901,6 +3902,12 @@ class HeatTest(RunCase):
+         self.assertEqual(self.cells(trail)[1], 0.968)  # (200 + 50) / (50 * (4.1667 + 1))
+         self.assertEqual(self.cells(trail)[3], 4800.0)  # 20 000 views in 4.1667 days
+ 
++    def test_stability_is_the_median_over_the_top_and_empty_without_a_median(self):
++        self.assertEqual(self.cells(median=10000)[4], 0.2)     # one hit carries the channel: 10 000 of 50 000
++        self.assertEqual(self.cells(median=50000)[4], 1.0)     # every upload pulls like the top one
++        self.assertEqual(self.cells(median=0)[4], 0.0)
++        self.assertEqual(self.cells(views=0, median=0)[4], None)  # no views at all: nothing to divide
++
+     def test_a_new_top_video_has_no_pace(self):
+         snapshot = {"subs": 2000, "age": 40, "top_views": 50000, "top_published_at": "2026-10-01T00:00:00Z"}
+         trail = [(self.T - timedelta(hours=48), 1900, 40000, self.TOP)]
+@@ -3908,7 +3915,7 @@ class HeatTest(RunCase):
+ 
+     def test_the_constants_switch_the_trend_and_the_cap_off(self):
+         with mock.patch.object(finder, "HEAT_DAYS", 0):
+-            self.assertEqual(self.cells([(48, 1600, 40000)]), [1.0, None, 25.0, None])
++            self.assertEqual(self.cells([(48, 1600, 40000)]), [1.0, None, 25.0, None, None])
+         with mock.patch.object(finder, "HEAT_CAP", 1.0):
+             self.assertEqual(self.cells([(48, 1600, 40000)], views=10 ** 7)[0], 1.0)
+ 
+@@ -3929,10 +3936,10 @@ class HeatTest(RunCase):
+         self.assertEqual(row[:2], [50, None])  # 2000 / 40: the score is what it was
+         lifetime = 2000 / 40
+         momentum = (100 + lifetime) / (lifetime * (26 / 24 + 1))
+-        self.assertEqual(row[2:URL], [float("%.3g" % momentum), float("%.3g" % momentum), 25.0, float("%.3g" % (10000 / (26 / 24)))])
++        self.assertEqual(row[2:URL], [float("%.3g" % momentum), float("%.3g" % momentum), 25.0, float("%.3g" % (10000 / (26 / 24))), None])  # no median stored
+         self.assertEqual(book[finder.label(finder.stamp(NOW))][1][2:URL], row[2:URL])  # the run's own sheet agrees
+         older = book[finder.label(finder.stamp(NOW - timedelta(hours=26)))][1]
+-        self.assertEqual(older[2:URL], [0.842, None, 21.1, None])  # as of that run, nothing earlier: no trend, 40 000 / 1900 views a subscriber
++        self.assertEqual(older[2:URL], [0.842, None, 21.1, None, None])  # as of that run, nothing earlier: no trend, 40 000 / 1900 views a subscriber
+ 
+ 
+ class StarTest(RunCase):
+@@ -4216,7 +4223,7 @@ class PrepareTest(unittest.TestCase):
+   first_video_at TEXT NOT NULL, top_views INTEGER, top_title TEXT, top_published_at TEXT,
+   PRIMARY KEY (run_at, channel_id))"""
+     ROW = "INSERT INTO snapshots VALUES ('2026-10-06T03:00:00+00:00', 'C_old', 'https://x', 5000, '2026-09-01T00:00:00+00:00', 7, 't', 'p')"
+-    LATE = ["source", "white", "videos", "oldest_at"]  # the columns that came after the first layout, in this order
++    LATE = ["source", "white", "videos", "oldest_at", "median_views"]  # the columns that came after the first layout, in this order
+ 
+     def columns(self, con):
+         return [r[1] for r in con.execute("PRAGMA table_info(snapshots)")]
+@@ -4224,7 +4231,7 @@ class PrepareTest(unittest.TestCase):
+     def test_a_fresh_database_has_the_late_columns_at_the_end_of_snapshots(self):
+         with closing(sqlite3.connect(":memory:")) as con:
+             finder.prepare(con)
+-            self.assertEqual(self.columns(con)[-4:], self.LATE)
++            self.assertEqual(self.columns(con)[-len(self.LATE):], self.LATE)
+             self.assertEqual({r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")},
+                              {"runs", "snapshots", "funnel", "video_views", "suggest_hits", "crawled"})
+             self.assertEqual({r[1]: r[2] for r in con.execute("PRAGMA table_info(snapshots)")}["videos"], "INTEGER")
+@@ -4249,7 +4256,7 @@ class PrepareTest(unittest.TestCase):
+             con.execute(self.ROW)
+             finder.prepare(con)
+             finder.prepare(con)  # a second time finds nothing to add
+-            self.assertEqual(self.columns(con)[-4:], self.LATE)
++            self.assertEqual(self.columns(con)[-len(self.LATE):], self.LATE)
+             self.assertEqual(con.execute("SELECT channel_id, subs, top_views, source, white, videos, oldest_at FROM snapshots").fetchall(),
+                              [("C_old", 5000, 7, None, None, None, None)])
+             self.assertEqual({r[1]: r[2] for r in con.execute("PRAGMA table_info(snapshots)")}["videos"], "INTEGER")
+@@ -4261,7 +4268,7 @@ class PrepareTest(unittest.TestCase):
+             con.execute("ALTER TABLE snapshots ADD COLUMN white TEXT")
+             con.execute(self.ROW.replace("'p')", "'p', 'поиск', 'США')"))
+             finder.prepare(con)
+-            self.assertEqual(self.columns(con)[-4:], self.LATE)
++            self.assertEqual(self.columns(con)[-len(self.LATE):], self.LATE)
+             self.assertEqual(con.execute("SELECT source, white, videos, oldest_at FROM snapshots").fetchall(),
+                              [("поиск", "США", None, None)])
+ 
+@@ -4271,7 +4278,7 @@ class PrepareTest(unittest.TestCase):
+                 con.execute(self.OLD_SNAPSHOTS)
+                 con.execute("ALTER TABLE snapshots ADD COLUMN %s TEXT" % have)
+                 finder.prepare(con)
+-                self.assertEqual(sorted(self.columns(con)[-4:]), sorted(self.LATE))
++                self.assertEqual(sorted(self.columns(con)[-len(self.LATE):]), sorted(self.LATE))
+                 self.assertEqual(self.columns(con).count(have), 1)
+ 
+     def test_an_old_crawled_table_gets_the_parent_column_and_keeps_its_rows(self):
+@@ -5098,9 +5105,9 @@ class SheetsPushTest(RunCase):
+                          [(key, name, "replace", with_heat(ANOMALY_WIDTHS, HEAT_WIDTHS), with_heat(ANOMALY_HEADER)) for key, name in zip(TAB_KEYS, TAB_NAMES)])
+         self.assertNotIn("Аномалии", [t["name"] for t in payload["sheets"]])  # the old single tab is gone
+         young = with_heat([50, "*", '=HYPERLINK("%s")' % url("C_young"), 1800, 36, 1, 77, "v_young", "2026-09-25", "", "поиск", finder.label(finder.stamp(NOW))[:10]],
+-                          [0.25, "", 0.0428, ""])  # a first sight has no trend; the reach 77 / 1800 is far below the norm
++                          [0.25, "", 0.0428, "", 1.0])  # a first sight has no trend; the reach 77 / 1800 is far below the norm
+         new = with_heat([37.6, "*", '=HYPERLINK("https://www.youtube.com/@newlofi")', 2500, 47, 2, 900, 'Rain, "Lofi" & Chill',
+-                         "2026-09-30", "", "поиск", finder.label(finder.stamp(NOW))[:10]], [0.25, "", 0.36, ""])
++                         "2026-09-30", "", "поиск", finder.label(finder.stamp(NOW))[:10]], [0.25, "", 0.36, "", 1.0])
+         self.assertEqual([t["rows"][1:] for t in tabs], [[young, new], [young, new], [], []])  # both are young
+ 
+     def test_older_runs_stay_in_the_workbook_only_and_the_tabs_show_the_newest(self):

@@ -1,0 +1,314 @@
+diff --git a/finder.py b/finder.py
+index fb221de..4715642 100644
+--- a/finder.py
++++ b/finder.py
+@@ -115,7 +115,8 @@ their long videos, in four tabs by age and by how many long videos they have.
+   without API calls unless `--yes` is supplied.
+ - Search pages are kept: after every phrase the pages read so far go to `pending_search.json`. A run that dies before
+   it saves them (a crash, a closed lid, a refusal in the next stage) leaves the file, and the next run uses those pages
+-  instead of buying the same windows again (PENDING_FILE = "" turns it off). A saved run deletes it.
++  instead of buying the same windows again (PENDING_FILE = "" turns it off). A saved run deletes it. The pages count
++  against the budget of the run that uses them only when they were bought on its quota day.
+ - A complete run (no search or channel-check error) is done at most once per 20 hours unless a phrase is new; an
+   incomplete one does not count, so the next run carries on. The crawl comes after the run is saved and does not change that.
+ - The last lines of a run are its summary (with the channels per tab), the API calls it spent and the long-video
+@@ -217,6 +218,7 @@ SUGGEST_HEAD = ["Подсказка", "Дата добавления", "Аном
+ SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45, 14]
+ SUGGEST_PRIOR = 10         # a tag starts with this many pseudo-channels at the usual anomaly share, so 2 of 2 does not outrank 4 of 7
+ SUGGEST_BY_LIFT = True     # rank by "Чаще обычного ×"; False: by the number of anomaly channels, then their share (as before)
++SUGGEST_SQUASH = True  # a tag that spells a phrase without spaces or in another Unicode form is not offered; False = the plain substring test
+ 
+ _STOP_WORDS = frozenset((
+     "music mix playlist songs song best top new full album hour hours hr live official video audio relaxing relax "
+@@ -230,7 +232,7 @@ UNITS_PER_RUN = 8000  # of the 10,000 daily non-search units: the crawl stops on
+ CRAWL_MINUTES = 90  # the crawl also stops this many minutes after it began: PAUSE is fixed, so the calls set the pace; 0 = no limit
+ CRAWL_DRY = 300  # ... and after this many opened channels in a row without a new anomaly; 0 = never
+ REVISIT_DAYS = 14  # a channel's featured links, and its playlists, are read again only this many days after the last read
+-CRAWL_ERRORS_IN_A_ROW = 5  # the crawl, and the check of the channels the search found, skip a channel that fails with an error, and stop after this many in a row
++CRAWL_ERRORS_IN_A_ROW = 5  # the crawl, and the check of the channels the search found, skip a channel that fails with an error, and stop after this many in a row; 1 = stop at the first error, as before
+ FROM_SEARCH = "поиск"  # the source of a channel the search phrases found (the other source is a channel's url)
+ MAX_RUN_SHEETS = 90
+ FINDS_SHOWN = 3  # phrases named in the column "Найден фразами" of a channel; 0 leaves the cell empty
+@@ -711,6 +713,14 @@ def searches_today(con: sqlite3.Connection, now: datetime) -> int:
+     return con.execute("SELECT COALESCE(SUM(searches), 0) FROM funnel WHERE run_at %s ?" % after, (stamp(since),)).fetchone()[0]
+ 
+ 
++def same_quota_day(at: str, now: datetime) -> bool:
++    """True when search pages bought at `at` (a stamp; "" = unknown) use up the searches of the quota day of `now`."""
++    if not at:
++        return True
++    then = datetime.fromisoformat(at)
++    return quota_day_start(then) == quota_day_start(now) if PACIFIC_QUOTA_DAY else now - then < timedelta(hours=24)
++
++
+ def api(endpoint: str, **params) -> dict:
+     """One YouTube Data API call, after the pause. The single place every call goes through, so a 429 or a spent quota
+     is made loud here, whoever asked. A call that fails for a reason that may pass is made again (RETRIES): a 5xx, a
+@@ -807,7 +817,8 @@ def keep_search(folder: Path, found_by: dict, windows: dict, stage: dict) -> Non
+         return
+     visits = {k: {"from": windows[k][0].isoformat(), "to": windows[k][1].isoformat(), "probe": windows[k][2],
+                   "pages": stage["pages"][k], "head": stage["head"].get(k, len(ids)), "ended": k in stage["exhausted"],
+-                  "cut": k in stage["cut"], "ids": list(ids)} for k, ids in found_by.items()}
++                  "cut": k in stage["cut"], "at": stage.get("at", {}).get(k, ""), "ids": list(ids)}
++              for k, ids in found_by.items()}
+     tmp = folder / (PENDING_FILE + ".tmp")
+     try:
+         tmp.write_text(json.dumps(visits, ensure_ascii=False), encoding="utf-8")
+@@ -815,7 +826,10 @@ def keep_search(folder: Path, found_by: dict, windows: dict, stage: dict) -> Non
+     except OSError as err:
+         log.info("Не удалось записать %s (%s): при сбое страницы поиска этого запуска пропадут", PENDING_FILE, error_reason(err))
+     finally:
+-        tmp.unlink(missing_ok=True)
++        try:
++            tmp.unlink(missing_ok=True)
++        except OSError:  # Windows: a held .tmp must not kill the run; it is overwritten next time
++            pass
+ 
+ 
+ def load_search(folder: Path, searched: list[str]) -> dict[str, dict]:
+@@ -827,7 +841,8 @@ def load_search(folder: Path, searched: list[str]) -> dict[str, dict]:
+         data = json.loads((folder / PENDING_FILE).read_text(encoding="utf-8"))
+         return {k: {"from": datetime.fromisoformat(v["from"]), "to": datetime.fromisoformat(v["to"]),
+                     "probe": bool(v["probe"]), "pages": int(v["pages"]), "head": int(v["head"]),
+-                    "ended": bool(v["ended"]), "cut": bool(v["cut"]), "ids": [str(i) for i in v["ids"]]}
++                    "ended": bool(v["ended"]), "cut": bool(v["cut"]), "at": str(v.get("at") or ""),
++                    "ids": [str(i) for i in v["ids"]]}
+                 for k, v in data.items() if k in searched}
+     except (OSError, *BAD_ITEM):
+         return {}
+@@ -1402,7 +1417,8 @@ def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
+     start = stamp(now - timedelta(days=SUGGEST_DAYS))
+     keep_start = stamp(now - timedelta(days=SUGGEST_KEEP_DAYS))
+     end = stamp(now)
+-    squash = lambda text: re.sub(r"[\W_]+", "", text.casefold())  # the tag "outlawcountry" is the phrase "outlaw country"
++    squash = (lambda text: re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", text).casefold())) if SUGGEST_SQUASH \
++        else str.casefold  # the tag "outlawcountry" is the phrase "outlaw country"
+     phrase_keys = [squash(phrase) for phrase in phrases]
+     rows = con.execute(
+         "SELECT term, COUNT(DISTINCT CASE WHEN anomaly = 1 THEN channel_id END), "
+@@ -2155,6 +2171,11 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+             memory, weights = search_memory(con)
+             last = con.execute("SELECT max(run_at) FROM runs WHERE complete = 1").fetchone()[0]
+             before = searches_today(con, now)
++            newest = con.execute("SELECT max(run_at) FROM runs").fetchone()[0] or ""
++            saved = [k for k, v in resumed.items() if v["at"] and v["at"] <= newest]  # a saved run has them in the table already
++            if saved:
++                log.info("Файл %s остался от сохранённого запуска: его страницы не беру (фраз %d)", PENDING_FILE, len(saved))
++                resumed = {k: v for k, v in resumed.items() if k not in saved}
+         new_phrase = any(keyword not in memory for keyword in searched)
+         if last and not new_phrase and now - datetime.fromisoformat(last) < timedelta(hours=RUN_EVERY_HOURS):
+             log.info("Ничего делать не нужно: полный поиск уже был %.1f ч назад, "
+@@ -2167,7 +2188,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+     found_by: dict[str, dict[str, None]] = {}
+     video_ids: dict[str, None] = {}
+     windows, let_go = {}, {}
+-    stage = {"pages": Counter(), "head": {}, "exhausted": set(), "cut": set()}
++    stage = {"pages": Counter(), "head": {}, "exhausted": set(), "cut": set(), "at": {}}  # "at": when its first page was bought
+     complete, quota_hit, stale = True, False, False
+     search_error, failed_index = None, 0
+     search_requests = 0
+@@ -2186,10 +2207,12 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+             stage["cut"].add(keyword)
+         found_by[keyword] = dict.fromkeys(v["ids"])
+         video_ids.update(found_by[keyword])
+-        search_requests += v["pages"]
++        stage["at"][keyword] = v["at"]
++        search_requests += v["pages"] if same_quota_day(v["at"], now) else 0  # pages of an earlier quota day cost today nothing
+     if resumed:
+         log.warning("Ничего делать не нужно: прошлый запуск не успел сохранить поиск, беру его страницы "
+-                    "(фраз %d, видео %d, поисков %d) и не ищу их заново", len(resumed), len(video_ids), search_requests)
++                    "(фраз %d, видео %d, поисков %d) и не ищу их заново", len(resumed), len(video_ids),
++                    sum(v["pages"] for v in resumed.values()))
+ 
+     def read_page(keyword, index):
+         nonlocal search_error, failed_index, complete, quota_hit, search_requests
+@@ -2209,6 +2232,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+             return False
+         search_requests += 1  # only a whole answer spent a search: a refused call did not
+         stage["pages"][keyword] += 1
++        stage["at"].setdefault(keyword, stamp(now))
+         tokens[keyword] = token
+         if stage["pages"][keyword] == 1:
+             stage["head"][keyword] = len(ids)
+@@ -2398,7 +2422,10 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+             con.execute("DELETE FROM suggest_hits WHERE run_at < ?",
+                         (stamp(now - timedelta(days=SUGGEST_KEEP_DAYS)),))
+         if PENDING_FILE:
+-            (folder / PENDING_FILE).unlink(missing_ok=True)  # saved: nothing left to resume
++            try:
++                (folder / PENDING_FILE).unlink(missing_ok=True)  # saved: nothing left to resume
++            except OSError:  # Windows: a held file must not kill a saved run; the next run sees the run in the table and skips the file
++                pass
+ 
+         tagged = sum(bool(candidate_terms(v)) for v in qualified.values())
+         tag_share = tagged / len(qualified) if qualified else 0.0
+diff --git a/test_finder.py b/test_finder.py
+index 9c4f4e3..e8e61b4 100644
+--- a/test_finder.py
++++ b/test_finder.py
+@@ -7151,6 +7151,34 @@ class SuggestionsTests(unittest.TestCase):
+         self.assertEqual(got[0]["example_url"], "https://example.test/a1-new")
+ 
+ 
++class SuggestionSpellingTest(unittest.TestCase):
++    """G2 (a tag that spells a phrase without spaces is not offered) x the Unicode forms a tag can come in."""
++
++    def test_a_tag_in_another_unicode_form_of_an_existing_phrase_is_not_offered(self):
++        con = database()
++        self.addCleanup(con.close)
++        run_at = "2026-10-09T12:00:00+00:00"
++        tags = ("cafe\u0301 lofi", "caf\u00e9 lofi", "\uff4c\uff4f\uff46\uff49 beats", "red dirt")  # decomposed, composed, full-width
++        for tag in tags:
++            for channel in ("a1", "a2"):
++                hit(con, run_at, tag, channel, 1)
++        got = finder.suggestions(con, datetime.fromisoformat(run_at), ["caf\u00e9 lofi", "lofi beats"], lambda term: False)
++        self.assertEqual([row["term"] for row in got], ["red dirt"])
++
++    def test_with_the_squash_off_a_tag_without_spaces_is_offered_again(self):
++        con = database()
++        self.addCleanup(con.close)
++        run_at = "2026-10-09T12:00:00+00:00"
++        for tag in ("outlawcountry", "outlaw"):
++            for channel in ("a1", "a2"):
++                hit(con, run_at, tag, channel, 1)
++        args = (con, datetime.fromisoformat(run_at), ["outlaw country"], lambda term: False)
++        self.assertEqual(finder.suggestions(*args), [])
++        with mock.patch.object(finder, "SUGGEST_SQUASH", False):
++            got = finder.suggestions(*args)
++        self.assertEqual([row["term"] for row in got], ["outlawcountry"])  # "outlaw" is still a part of the phrase
++
++
+ class SuggestSheetTests(unittest.TestCase):
+     def test_writes_date_after_term_and_formats_share_as_percent(self):
+         con = database()
+@@ -7397,6 +7425,130 @@ class ResumeSearchTest(RunCase):
+             self.run_finder(["a"], NOW + timedelta(hours=1))
+         self.assertEqual(self.searches(), ["a"])
+ 
++    def run_while_the_file_is_held(self, now):
++        """Windows: a virus scanner or a sync client can hold pending_search.json, and its .tmp, for a moment."""
++        unlink = Path.unlink
++
++        def held(path, *args, **kwargs):
++            if path.name.startswith(finder.PENDING_FILE):
++                raise PermissionError(13, "The process cannot access the file")
++            return unlink(path, *args, **kwargs)
++
++        with mock.patch.object(Path, "unlink", held):
++            return self.run_finder(["a"], now)
++
++    def test_a_file_held_by_another_process_does_not_kill_the_run(self):
++        self.fake.search = {("a", None): search_page(["v_new"])}
++        stats = self.run_while_the_file_is_held(NOW)
++        self.assertEqual((stats["keywords"], self.funnel()["a"]["found"]), (1, 1))  # the run is saved
++        self.assertTrue((self.folder / finder.PENDING_FILE).exists())  # the file it could not delete
++
++    def test_a_file_left_by_a_saved_run_is_not_read_again(self):
++        self.fake.search = {("a", None): search_page(["v_new"])}
++        self.run_while_the_file_is_held(NOW)
++        first = self.funnel()["a"]
++        self.fake.calls.clear()
++        self.run_finder(["a"], NOW + timedelta(days=8))  # the next window is due: the probe found one video in 30 days
++        self.assertEqual(self.searches(), ["a"])  # a new window, not the saved one again
++        newest = self.query("SELECT * FROM funnel WHERE keyword = 'a' ORDER BY run_at DESC LIMIT 1")[0]
++        self.assertGreaterEqual(newest["window_from"], first["window_to"])  # the phrase went on, not back
++
++    def test_a_file_left_by_a_saved_run_that_resumed_it_is_not_read_again_either(self):
++        self.fake.search = {("a", None): search_page(["v_new"])}
++        self.search_then_die(http_error(503, "backendError"))
++        self.run_while_the_file_is_held(NOW + timedelta(hours=1))  # saves the pages of the dead run; the file stays
++        first = self.funnel()["a"]
++        self.fake.calls.clear()
++        self.run_finder(["a"], NOW + timedelta(days=8))
++        self.assertEqual(self.searches(), ["a"])
++        newest = self.query("SELECT * FROM funnel WHERE keyword = 'a' ORDER BY run_at DESC LIMIT 1")[0]
++        self.assertGreaterEqual(newest["window_from"], first["window_to"])
++
++
++class ResumedPagesBudgetTest(RunCase):
++    """W1 (pending_search.json) x Q5 (the quota day is a Pacific day): pages a dead run bought count against the budget
++    of the run that uses them only while they belong to the same quota day."""
++
++    def die_after_the_searches(self, keywords, now=NOW):
++        inner = self.fake
++
++        def broken(endpoint, **params):
++            if endpoint == "videos":
++                raise http_error(503, "backendError")
++            return inner(endpoint, **params)
++
++        with mock.patch.object(finder, "api", broken), self.assertRaises(Exception):
++            finder.run(list(keywords), [], self.folder, now)
++
++    def setUp(self):
++        super().setUp()
++        self.fake.search = {("a", None): search_page(["v_new"]), ("b", None): search_page(["v_young"]),
++                            ("c", None): search_page([])}
++
++    def test_pages_bought_on_the_same_quota_day_are_charged_to_the_run_that_uses_them(self):
++        with mock.patch.object(finder, "SEARCH_BUDGET", 2):
++            self.die_after_the_searches(("a", "b"))
++        self.fake.calls.clear()
++        with mock.patch.object(finder, "SEARCH_BUDGET", 2):
++            self.run_finder(["a", "b", "c"], NOW + timedelta(hours=1))
++        self.assertEqual(self.searches(), [])  # the day's two searches are the dead run's: none left for "c"
++
++    def test_pages_bought_on_an_earlier_quota_day_cost_the_new_day_nothing(self):
++        with mock.patch.object(finder, "SEARCH_BUDGET", 2):
++            self.die_after_the_searches(("a", "b"))
++        self.fake.calls.clear()
++        later = NOW + timedelta(days=1)  # 03:00 UTC: the next day in Pacific time too (the day turns at 07:00 UTC)
++        self.assertNotEqual(finder.quota_day_start(later), finder.quota_day_start(NOW))
++        with mock.patch.object(finder, "SEARCH_BUDGET", 2):
++            self.run_finder(["a", "b", "c"], later)
++        self.assertEqual(self.searches(), ["c"])  # the budget of the new day is whole
++
++    def test_with_the_rolling_day_the_pages_count_for_24_hours(self):
++        for hours, expected in ((23, []), (25, ["c"])):
++            with self.subTest(hours=hours):
++                self.tearDown_folder()
++                with mock.patch.object(finder, "PACIFIC_QUOTA_DAY", False), mock.patch.object(finder, "SEARCH_BUDGET", 2):
++                    self.die_after_the_searches(("a", "b"))
++                    self.fake.calls.clear()
++                    self.run_finder(["a", "b", "c"], NOW + timedelta(hours=hours))
++                self.assertEqual(self.searches(), expected)
++
++    def tearDown_folder(self):
++        """A clean folder for the next sub test."""
++        for path in self.folder.iterdir():
++            path.unlink()
++
++    def test_a_file_of_an_older_version_without_the_time_counts_as_today(self):
++        with mock.patch.object(finder, "SEARCH_BUDGET", 2):
++            self.die_after_the_searches(("a", "b"))
++        path = self.folder / finder.PENDING_FILE
++        data = json.loads(path.read_text(encoding="utf-8"))
++        for visit in data.values():
++            del visit["at"]
++        path.write_text(json.dumps(data), encoding="utf-8")
++        self.fake.calls.clear()
++        with mock.patch.object(finder, "SEARCH_BUDGET", 2):
++            self.run_finder(["a", "b", "c"], NOW + timedelta(days=1))
++        self.assertEqual(self.searches(), [])  # unknown: the safe side
++
++    def test_a_phrase_searched_by_the_resumed_run_carries_its_own_time_into_the_file(self):
++        with mock.patch.object(finder, "SEARCH_BUDGET", 2):
++            self.die_after_the_searches(("a", "b"))
++        later = NOW + timedelta(days=1)
++        inner = self.fake
++
++        def dies_after_c(endpoint, **params):
++            if endpoint == "videos":
++                raise http_error(503, "backendError")
++            return inner(endpoint, **params)
++
++        with mock.patch.object(finder, "api", dies_after_c), mock.patch.object(finder, "SEARCH_BUDGET", 3), \
++                self.assertRaises(Exception):
++            finder.run(["a", "b", "c"], [], self.folder, later)
++        data = json.loads((self.folder / finder.PENDING_FILE).read_text(encoding="utf-8"))
++        self.assertEqual({k: v["at"] for k, v in data.items()},
++                         {"a": finder.stamp(NOW), "b": finder.stamp(NOW), "c": finder.stamp(later)})
++
+ 
+ if __name__ == "__main__":
+     unittest.main()

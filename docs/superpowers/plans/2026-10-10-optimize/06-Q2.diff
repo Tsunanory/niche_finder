@@ -1,0 +1,212 @@
+diff --git a/finder.py b/finder.py
+index 6f0c8de..7f01f68 100644
+--- a/finder.py
++++ b/finder.py
+@@ -13,7 +13,9 @@ their long videos, in four tabs by age and by how many long videos they have.
+ - Search: each phrase keeps a cursor. A new phrase probes the 30 days ending 48 hours before the run (at most 2 pages);
+   an unfinished probe restarts at its start with one-day windows. Later windows are sized for about 30 results, from
+   1 to 7 days; overdue phrases catch up in windows of up to 8 days, and work older than 30 days is let go. The queue
+-  favors phrases that have waited longest, adjusted by key_score, and each run uses at most 100 search requests.
++  favors phrases that have waited longest, adjusted by key_score, and each run uses at most 100 search requests: the
++  first pass gives every due phrase one page, and only then do second and later pages take what is left, in the
++  order of the queue (a second page finds about a quarter of what a first one does; FIRST_PASS_PAGES).
+   A non-probe window is wide when a completed window returns at least 45 videos per day, or a short window is sampled;
+   the flag applies to its next visit. That visit reads one page first, then a second page may use spare quota, at most 15 times and
+   only while the quota day (Google refills the 100 searches at midnight Pacific time, worked out by hand, see
+@@ -135,6 +137,7 @@ PROBE_PAGES = 2            # the probe reads at most this many pages: a sample w
+ MIN_WINDOW_DAYS = 1        # a later window holds about PAGE_FILL videos and is this many whole days ...
+ MAX_WINDOW_DAYS = 7        # ... from 1 to 7
+ MAX_SEARCH_PAGES = 5       # pages a window longer than a day may take to be read to the end
++FIRST_PASS_PAGES = 1       # every due phrase gets this many pages before any phrase gets more: page 2 is worth a quarter of page 1; 5 = the old order
+ PAGE_FILL = 30             # videos a window should hold: 60 % of a page, the rest is room for bursts
+ CATCH_UP_VIDEOS = 150      # a phrase that is behind reads windows of about this many videos (3 pages) ...
+ MAX_CATCH_UP_DAYS = 8      # ... and of at most this many days
+@@ -1961,6 +1964,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+     search_error, failed_index = None, 0
+     search_requests = 0
+     tokens = {}
++    later = {}  # phrase -> (its index in the plan, the pages it may take in all)
+     order = [keyword for keyword, _, _, _ in plan]
+     for keyword, v in resumed.items():  # paid for by a run that died: used as if read now
+         windows[keyword] = (v["from"], v["to"], v["probe"])
+@@ -2013,7 +2017,8 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+             let_go[keyword] = max(0.0, (start - old["cursor"]).total_seconds() / 86400)
+         days = (stop - start).total_seconds() / 86400
+         page_limit = pages_wanted(days, probe, bool(old and old["wide"]))
+-        while stage["pages"][keyword] < page_limit:
++        later[keyword] = (index, page_limit)
++        while stage["pages"][keyword] < min(page_limit, FIRST_PASS_PAGES):
+             if search_requests >= SEARCH_BUDGET:
+                 break
+             if not read_page(keyword, index):
+@@ -2025,6 +2030,17 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime,
+         if search_error:
+             break
+ 
++    if not search_error:  # the next pages, from what the first pass left, in the order of the queue
++        for keyword, (index, page_limit) in later.items():
++            while tokens.get(keyword) and stage["pages"][keyword] < page_limit and search_requests < SEARCH_BUDGET:
++                if not read_page(keyword, index):
++                    break
++                if not tokens[keyword]:
++                    stage["exhausted"].add(keyword)
++            keep_search(folder, found_by, windows, stage)
++            if search_error:
++                break
++
+     if not search_error:
+         deep = [keyword for keyword, _, _, _ in plan if memory.get(keyword, {}).get("wide")]
+         random.shuffle(deep)
+diff --git a/test_e2e_cursor.py b/test_e2e_cursor.py
+index 1795b13..1454a72 100644
+--- a/test_e2e_cursor.py
++++ b/test_e2e_cursor.py
+@@ -474,15 +474,16 @@ class CursorEndToEndTest(unittest.TestCase):
+             first_day = [call for call in world.search_requests if call["at"] == T0]
+             self.assertEqual(len(first_day), 31)
+             self.assertEqual(sum(call["accepted"] for call in first_day), 30)
+-            self.assertEqual(first_day[29]["q"], "target")
+-            self.assertIsNone(first_day[29]["token"])
+-            self.assertEqual(first_day[30]["q"], "target")
+-            self.assertIsNotNone(first_day[30]["token"])
++            # every phrase has its first page before any phrase has a second one; the refusal comes on a second page
++            self.assertEqual(sorted(call["q"] for call in first_day[:len(rates)]), sorted(rates))
++            self.assertTrue(all(call["token"] is None for call in first_day[:len(rates)]))
++            self.assertTrue(all(call["token"] is not None for call in first_day[len(rates):]))
++            self.assertFalse(first_day[30]["accepted"])
+             self.assertEqual(world.search_attempts[T0.date()], 31)
+             quota_row = db_rows(
+                 folder,
+-                "SELECT probe, cut FROM funnel WHERE run_at = ? AND keyword = 'target'",
+-                (finder.stamp(T0),),
++                "SELECT probe, cut FROM funnel WHERE run_at = ? AND keyword = ?",
++                (finder.stamp(T0), first_day[30]["q"]),
+             )
+             self.assertEqual(quota_row, [(1, 1)])
+             self.assertEqual(db_rows(folder, "SELECT complete FROM runs WHERE run_at = ?", (finder.stamp(T0),)),
+diff --git a/test_finder.py b/test_finder.py
+index 104056f..2a5136a 100644
+--- a/test_finder.py
++++ b/test_finder.py
+@@ -2175,12 +2175,12 @@ class RunTest(RunCase):
+         self.assertEqual((stats["quota_hit"], self.funnel()["a"]["probe"]), (False, 0))
+         self.assertEqual(self.funnel()["a"]["searches"], 5)
+ 
+-    def test_each_due_phrase_finishes_its_window_before_the_next_phrase(self):
++    def test_every_due_phrase_gets_its_first_page_before_any_phrase_gets_a_second(self):
+         self.fake.search = {("a", None): search_page(["v_new"], "a2"),
+                             ("a", "a2"): search_page(["v_young"]), ("b", None): search_page(["v_new"])}
+         stats = self.run_finder(["a", "b"], NOW)
+         calls = [p for ep, p in self.fake.calls if ep == "search"]
+-        self.assertEqual([p["q"] for p in calls], ["a", "a", "b"])
++        self.assertEqual([p["q"] for p in calls], ["a", "b", "a"])
+         self.assertEqual({(p["publishedAfter"], p["publishedBefore"]) for p in calls},
+                          {("2026-09-05T03:00:00Z", "2026-10-05T03:00:00Z")})
+         self.assertFalse(stats["quota_hit"])
+@@ -2216,9 +2216,9 @@ class RunTest(RunCase):
+             stats = self.run_finder(["a", "d", "c"], NOW)
+         self.assertEqual([r.getMessage() for r in logs.records], [SEARCH_STOPPED % (2, 3, "rateLimitExceeded", 8)])
+         self.assertTrue(stats["quota_hit"])
+-        self.assertEqual(stats["keywords"], 2)
++        self.assertEqual(stats["keywords"], 3)  # all three had their first page: the second page of d is what failed
+         rows = self.funnel()
+-        self.assertEqual(list(rows), ["a", "d"])  # c was never searched
++        self.assertEqual(sorted(rows), ["a", "c", "d"])
+         self.assertEqual((rows["a"]["cut"], rows["d"]["cut"]), (0, 1))
+         self.assertEqual(rows["d"]["found"], 2)  # what the first page returned still counts
+ 
+@@ -2232,7 +2232,7 @@ class RunTest(RunCase):
+         stats, messages = self.run_with_search_error_on_b(http_error(429, "rateLimitExceeded"))
+         self.assertEqual(messages, [SEARCH_STOPPED % (2, 3, "rateLimitExceeded", 8)])
+         self.assertTrue(stats["quota_hit"])  # an exhausted search bucket answers 429 rateLimitExceeded, not "quota"
+-        self.assertEqual(self.searches(), ["a", "a"])  # b raised, c never searched
++        self.assertEqual(self.searches(), ["a"])  # b raised on its first page, c never searched, a's second page is not tried
+         self.assertEqual(set(self.snapshots()), {"C_new", "C_young"})
+ 
+     def test_other_http_errors_mid_run_are_not_quota(self):
+@@ -2780,6 +2780,7 @@ class WorkbookTest(RunCase):
+         self.assertEqual(len(self.query("SELECT * FROM runs")), 3)  # the database keeps all of them
+ 
+     def test_two_runs_with_the_same_label_give_one_sheet_the_newer(self):
++        self.fake.search[("a", None)] = search_page(["v_new", "v_young"])  # one page: "a" is read to the end in the first pass
+         with self.assertLogs("finder", level="WARNING"):
+             self.run_finder(["a", "b"], NOW)  # "b" hits the spent quota: an incomplete run, so another may follow
+         self.fake.channels["C_new"] = channel("C_new", 2600, "UU_new", video_count=12, custom_url="@newlofi")
+@@ -2795,7 +2796,7 @@ class WorkbookTest(RunCase):
+         self.fake.search[("d", None)] = search_page(["v_new", "v_old"], "d2")
+         self.fake.search[("d", "d2")] = ("error", 429, "rateLimitExceeded")  # the second page fails
+         with self.assertLogs("finder", level="WARNING"):
+-            self.run_finder(["a", "d", "c"], NOW)
++            self.run_finder(["a", "d"], NOW)
+         self.run_finder(["a"], (NOW + timedelta(days=7)))
+         now_label, later_label = finder.label(finder.stamp(NOW)), finder.label(finder.stamp((NOW + timedelta(days=7))))
+         self.assertEqual([self.phrases()[0], *[r[:2] + r[9:18] for r in self.phrases()[1:]]], [PHRASE_HEADER,
+@@ -4276,6 +4277,7 @@ class RecentRunTest(RunCase):
+         self.assertEqual(self.complete_flags(), [0, 1])
+ 
+     def test_a_search_error_on_a_phrase_that_found_nothing_also_makes_the_run_incomplete(self):
++        self.fake.search[("a", None)] = search_page(["v_new"])  # one page: "a" is read to the end in the first pass
+         with self.assertLogs("finder", level="WARNING"):
+             self.run_finder(["a", "b"], NOW)
+         self.assertEqual(({r["cut"] for r in self.query("SELECT cut FROM funnel")}, self.complete_flags()), ({0}, [0]))
+@@ -4309,6 +4311,44 @@ class RecentRunTest(RunCase):
+         self.assertEqual(self.complete_flags(), [1])
+ 
+ 
++class FirstPassTest(RunCase):
++    """FIRST_PASS_PAGES: every due phrase gets its first page before any phrase gets a second."""
++
++    def two_pages(self, *names):
++        self.fake.search = {}
++        for name in names:
++            self.fake.search[(name, None)] = search_page(["v_new"], name + "2")
++            self.fake.search[(name, name + "2")] = search_page(["v_young"])
++
++    def test_a_small_budget_buys_a_first_page_for_every_phrase_not_two_for_the_first(self):
++        self.two_pages("a", "b", "c")
++        with mock.patch.object(finder, "SEARCH_BUDGET", 3):
++            stats = self.run_finder(["a", "b", "c"], NOW)
++        self.assertEqual(self.searches(), ["a", "b", "c"])
++        self.assertEqual({k: r["searches"] for k, r in self.funnel().items()}, {"a": 1, "b": 1, "c": 1})
++        self.assertEqual(stats["keywords"], 3)
++
++    def test_what_the_first_pass_leaves_goes_to_second_pages_in_the_order_of_the_queue(self):
++        self.two_pages("a", "b", "c")
++        with mock.patch.object(finder, "SEARCH_BUDGET", 5):
++            self.run_finder(["a", "b", "c"], NOW)
++        self.assertEqual(self.searches(), ["a", "b", "c", "a", "b"])
++        self.assertEqual({k: r["searches"] for k, r in self.funnel().items()}, {"a": 2, "b": 2, "c": 1})
++
++    def test_a_phrase_that_ended_on_its_first_page_takes_no_second(self):
++        self.fake.search = {("a", None): search_page(["v_new"]), ("b", None): search_page(["v_new"], "b2"),
++                            ("b", "b2"): search_page(["v_young"])}
++        self.run_finder(["a", "b"], NOW)
++        self.assertEqual(self.searches(), ["a", "b", "b"])
++        self.assertEqual(self.funnel()["a"]["exhausted"], 1)
++
++    def test_five_first_pass_pages_bring_back_the_old_order(self):
++        self.two_pages("a", "b")
++        with mock.patch.object(finder, "FIRST_PASS_PAGES", 5):
++            self.run_finder(["a", "b"], NOW)
++        self.assertEqual(self.searches(), ["a", "a", "b", "b"])
++
++
+ class ExcelLockTest(RunCase):
+     def test_a_workbook_open_in_excel_is_a_warning_and_the_next_run_catches_up(self):
+         with mock.patch.object(finder.os, "replace", side_effect=PermissionError), \
+@@ -6853,6 +6893,15 @@ class ResumeSearchTest(RunCase):
+         self.assertEqual(rows["a"]["window_to"], finder.stamp(NOW - timedelta(hours=finder.INDEX_LAG_HOURS)))  # the window of the dead run
+         self.assertFalse((self.folder / finder.PENDING_FILE).exists())  # saved: nothing left to resume
+ 
++    def test_the_second_pages_of_the_second_pass_are_kept_too(self):
++        self.fake.search = {("a", None): search_page(["v_new"], "a2"), ("a", "a2"): search_page(["v_young"])}
++        self.search_then_die(http_error(503, "backendError"))
++        kept = json.loads((self.folder / finder.PENDING_FILE).read_text(encoding="utf-8"))
++        self.assertEqual((kept["a"]["pages"], kept["a"]["ids"]), (2, ["v_new", "v_young"]))  # the page bought after the first pass
++        self.fake.calls.clear()
++        self.run_finder(["a"], NOW + timedelta(hours=1))
++        self.assertEqual(self.searches(), [])
++
+     def test_a_refusal_in_the_next_stage_loses_nothing_either(self):
+         self.fake.search = {("a", None): search_page(["v_new"])}
+         self.search_then_die(http_error(403, "quotaExceeded"))

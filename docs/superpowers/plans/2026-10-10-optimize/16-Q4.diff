@@ -1,0 +1,66 @@
+diff --git a/finder.py b/finder.py
+index c6044eb..b63986b 100644
+--- a/finder.py
++++ b/finder.py
+@@ -107,7 +107,8 @@ their long videos, in four tabs by age and by how many long videos they have.
+   a search phrase automatically. Each run logs its top five suggestions (or "нет") and the share of qualified videos
+   carrying at least one usable tag.
+ - Scorecard: `finder.log` includes the numbered "Итоги" lines for recent search results, topic coverage, small sets,
+-  key_score cohorts, channel growth/crawl counts, and (Итоги 11) the growth of channels with a high and a low reach.
++  key_score cohorts, channel growth/crawl counts, the phrases that took many searches without a new anomaly (Итоги 10),
++  and (Итоги 11) the growth of channels with a high and a low reach.
+ - Window diagnostic: `check_windows.py` compares one multi-day search with separate daily searches; it prints a plan
+   without API calls unless `--yes` is supplied.
+ - Search pages are kept: after every phrase the pages read so far go to `pending_search.json`. A run that dies before
+@@ -203,6 +204,7 @@ PHRASE_WIDTHS = [17, 25, 14, 11, 11, 13, 14, 12, 10, 15, 25, 19, 21, 17, 10, 10,
+ YIELD_PRIOR_SEARCHES = 5   # "Урожай ×": every phrase starts with this many pseudo-searches at the average yield of the whole list (0: the raw yield)
+ ACTIVE_DAYS = 30           # the typical figures count the phrases visited in the last 30 days
+ NARROW_PER_DAY = 10        # the scorecard calls a phrase narrow at this many videos a day or fewer
++DEAD_SEARCHES = 12         # the scorecard names a phrase that took this many searches in ACTIVE_DAYS days without one new anomaly; 0 = off
+ SUGGEST_TOP = 20
+ SUGGEST_MIN_CHANNELS = 2
+ SUGGEST_DAYS = 14
+@@ -1287,6 +1289,17 @@ def scorecard(con):
+         lines.append("Итоги 9. Выдачи, не прочитанные до конца, за 28 суток (%d окон): первая страница: видео %d, новых аномалий %d (%.1f на 1000); "
+                      "вторая и дальше: видео %d, новых аномалий %d (%.1f на 1000)" % (
+                          len(deep), head, head_new, 1000 * head_new / max(1, head), tail, tail_new, 1000 * tail_new / max(1, tail)))
++    spent = defaultdict(lambda: [0, 0.0])                              # per phrase of the last ACTIVE_DAYS days: searches, new anomalies
++    for r in rows:
++        if age(r) < ACTIVE_DAYS:
++            spent[r["keyword"]][0] += r["searches"]
++            spent[r["keyword"]][1] += (r["new_anomalies"] or 0) + (r["crawl_anomalies"] or 0)
++    dead = sorted(((n, k) for k, (n, found) in spent.items() if DEAD_SEARCHES and n >= DEAD_SEARCHES and not found), reverse=True)
++    if dead:
++        lines.append("Итоги 10. Фразы, на которые за %d суток ушло %d поисков и больше без единой новой аномалии: %s; на них %d поисков из %d "
++                     "(убирать ли их из списка, решаете вы)" % (
++                         ACTIVE_DAYS, DEAD_SEARCHES, ", ".join("%s (%d)" % (k, n) for n, k in dead[:5]),
++                         sum(n for n, _ in dead), sum(n for n, _ in spent.values())))
+     reach = reach_counts(con, now)
+     if reach:
+         lines.append("Итоги 11. Каналы-находки, впервые увиденные 14-28 суток назад, по охвату топ-видео при первой встрече: "
+diff --git a/test_finder.py b/test_finder.py
+index 8b8422e..fe5571e 100644
+--- a/test_finder.py
++++ b/test_finder.py
+@@ -6863,6 +6863,21 @@ class BookTest(unittest.TestCase):
+         self.assertIn("у 17% найденных видео; меньше всего у: retry (0%), topic (10%), sample (20%)", lines[4])
+         self.assertIn("(2 окон): первая страница: видео 100, новых аномалий 4 (40.0 на 1000); вторая и дальше: видео 60, новых аномалий 2 (33.3 на 1000)", lines[5])
+ 
++    def test_scorecard_names_the_phrases_that_took_many_searches_without_a_new_anomaly(self):
++        for days_ago, searches in ((1, 5), (3, 4), (6, 3)):
++            at = BOOK_NOW - timedelta(days=days_ago)
++            for phrase, own, crawl in (("dead", 0, 0), ("alive", 0, 0.5), ("few", 0, 0)):
++                book_add_row(self.con, at, phrase, window_from=at - timedelta(days=1), window_to=at,
++                        searches=searches - (1 if phrase == "few" else 0), new_anomalies=own,
++                        crawl_anomalies=crawl if days_ago == 6 else 0)
++        old = BOOK_NOW - timedelta(days=40)  # outside the last ACTIVE_DAYS days
++        book_add_row(self.con, old, "dead", window_from=old - timedelta(days=1), window_to=old, searches=50, new_anomalies=9)
++        line = next(s for s in M.scorecard(self.con) if s.startswith("Итоги 10."))
++        self.assertEqual(line, "Итоги 10. Фразы, на которые за 30 суток ушло 12 поисков и больше без единой новой аномалии: "
++                               "dead (12); на них 12 поисков из 33 (убирать ли их из списка, решаете вы)")
++        with mock.patch.object(M, "DEAD_SEARCHES", 0):
++            self.assertFalse(any(s.startswith("Итоги 10.") for s in M.scorecard(self.con)))
++
+     def test_scorecard_compares_thirds_only_after_nine_historical_phrases(self):
+         old = BOOK_NOW - timedelta(days=14)
+         for i in range(8):
