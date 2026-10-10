@@ -4019,9 +4019,8 @@ class StarTest(RunCase):
     def test_the_google_sheet_gets_the_star_in_the_same_column(self):
         self.stored()
         sent = []
-        answer = io.BytesIO(b"ok 2")
         with mock.patch.object(finder, "SHEETS_URL", "https://x.invalid/exec"), mock.patch.object(finder, "SHEETS_TOKEN", "T"), \
-                mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout=None: sent.append(request) or answer):
+                mock.patch.object(finder.urllib.request, "urlopen", sheet_script(sent)):
             finder.write_table(self.folder, push=True)
         tab = json.loads(sent[0].data)["sheets"][0]
         self.assertEqual(core(tab["rows"][0])[:3], ["Score", "*", "Ссылка на канал"])
@@ -4104,9 +4103,8 @@ class WhiteSheetTest(RunCase):
         parent = "https://www.youtube.com/@parent"
         self.store(("C_a", 3000, 10, None, None, 1), ("C_b", 1000, 10, "Германия", parent, 1))
         sent = []
-        answer = io.BytesIO(b"ok 2")
         with mock.patch.object(finder, "SHEETS_URL", "https://x.invalid/exec"), mock.patch.object(finder, "SHEETS_TOKEN", "T"), \
-                mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout=None: sent.append(request) or answer):
+                mock.patch.object(finder.urllib.request, "urlopen", sheet_script(sent)):
             finder.write_table(self.folder, push=True, white_order=["США", "Германия"])
         run = json.loads(sent[0].data)["sheets"][0]
         self.assertEqual((run["name"], run["widths"]), ("Аномалии 1", with_heat(ANOMALY_WIDTHS, HEAT_WIDTHS)))
@@ -5085,6 +5083,17 @@ class ShippedFilesTest(unittest.TestCase):
         self.assertIn("'Чёрный список каналов'", head)
 
 
+def sheet_script(sent):
+    """A fake urlopen for the Sheet's script of 2026-10-11: it answers the probe before a push "merge 1" and anything
+    else "ok 2"; every request but the probes goes to `sent`."""
+    def urlopen(request, timeout=None):
+        if json.loads(request.data).get("probe"):
+            return io.BytesIO(b"merge 1")
+        sent.append(request)
+        return io.BytesIO(b"ok 2")
+    return urlopen
+
+
 class SheetsCellTest(unittest.TestCase):
     def test_a_link_is_a_formula_and_text_that_would_run_as_one_stays_text(self):
         cases = [(None, ""), (7, 7), (53.2, 53.2), ("plain", "plain"),
@@ -5101,8 +5110,10 @@ class SheetsPushTest(RunCase):
 
     def setUp(self):
         super().setUp()
-        self.sent = []
+        self.sent = []  # the pushes and list reads; the probes that come before a push go to self.probes
+        self.probes = []
         self.answer = b"ok 2"
+        self.probe_answer = b"merge 1"  # the script of 2026-10-11 merges a push and says so
         for patcher in (mock.patch.object(finder, "SHEETS_URL", self.URL),
                         mock.patch.object(finder, "SHEETS_TOKEN", "TOK"),
                         mock.patch.object(finder.urllib.request, "urlopen", self.fake_urlopen)):
@@ -5110,10 +5121,15 @@ class SheetsPushTest(RunCase):
             self.addCleanup(patcher.stop)
 
     def fake_urlopen(self, request, timeout=None):
-        self.sent.append((request, timeout))
-        if isinstance(self.answer, Exception):
-            raise self.answer
-        return io.BytesIO(self.answer)
+        if json.loads(request.data).get("probe"):
+            self.probes.append(request)
+            answer = self.probe_answer
+        else:
+            self.sent.append((request, timeout))
+            answer = self.answer
+        if isinstance(answer, Exception):
+            raise answer
+        return io.BytesIO(answer)
 
     def test_a_run_is_pushed_as_the_four_tabs_then_the_lists_then_the_phrases_and_suggestions(self):
         self.fake.videos["v_new"]["snippet"]["tags"] = ["western gothic", "gothic"]
@@ -5135,14 +5151,18 @@ class SheetsPushTest(RunCase):
         self.assertEqual(payload["token"], "TOK")
         *tabs, lists, phrases, suggestions = payload["sheets"]  # anomaly tabs, lists, phrases, suggestions
         self.assertEqual(lists, {"key": "lists", "name": "Списки", "mode": "keep"})  # only its place is set: the content is theirs
-        self.assertEqual((phrases["key"], phrases["name"], phrases["mode"], phrases["rows"][0]),
-                         ("phrases", "Фразы", "replace", PHRASE_HEADER))
-        self.assertEqual((suggestions["key"], suggestions["name"], suggestions["mode"], suggestions["widths"], suggestions["rows"][0]),
-                         ("suggest", "Подсказки", "replace", SUGGEST_WIDTHS, SUGGEST_HEADER))
+        self.assertEqual((phrases["key"], phrases["name"], phrases["mode"], phrases["keys"], phrases["rows"][0]),
+                         ("phrases", "Фразы", "merge", ["Дата поиска", "Фраза"], PHRASE_HEADER))
+        self.assertEqual((suggestions["key"], suggestions["name"], suggestions["mode"], suggestions["keys"], suggestions["widths"],
+                          suggestions["rows"][0]), ("suggest", "Подсказки", "merge", ["Подсказка"], SUGGEST_WIDTHS, SUGGEST_HEADER))
         self.assertEqual(suggestions["rows"], [SUGGEST_HEADER, ["western gothic", finder.label(finder.stamp(NOW))[:10],
                                                                       2, 2, "100%", '=HYPERLINK("https://www.youtube.com/@newlofi")', 1.0]])
-        self.assertEqual([(t["key"], t["name"], t["mode"], t["widths"], t["rows"][0]) for t in tabs],
-                         [(key, name, "replace", with_heat(ANOMALY_WIDTHS, HEAT_WIDTHS), with_heat(ANOMALY_HEADER)) for key, name in zip(TAB_KEYS, TAB_NAMES)])
+        self.assertEqual([(t["key"], t["name"], t["mode"], t["keys"], t["widths"], t["rows"][0]) for t in tabs],
+                         [(key, name, "merge", ["Ссылка на канал"], with_heat(ANOMALY_WIDTHS, HEAT_WIDTHS), with_heat(ANOMALY_HEADER))
+                          for key, name in zip(TAB_KEYS, TAB_NAMES)])
+        for tab in [*tabs, phrases, suggestions]:  # every key names a pushed column, or the script could not match a row
+            self.assertTrue(set(tab["keys"]) <= set(tab["rows"][0]), tab["key"])
+        self.assertEqual(len(self.probes), 1)
         self.assertNotIn("Аномалии", [t["name"] for t in payload["sheets"]])  # the old single tab is gone
         young = with_heat([50, "*", '=HYPERLINK("%s")' % url("C_young"), 1800, 36, 1, 77, "v_young", "2026-09-25", "", "поиск", finder.label(finder.stamp(NOW))[:10],
                           "a (0.27 видео в сутки, архианомалия)", "", ""], [0.25, "", 0.0428, "", 1.0])  # a first sight has no trend; the reach 77 / 1800 is far below the norm
@@ -5162,8 +5182,8 @@ class SheetsPushTest(RunCase):
         self.assertTrue(all(message.startswith("Подсказки: нет;") for message in suggestion_logs))
         newest = json.loads(self.sent[-1][0].data)["sheets"]
         self.assertEqual([(t["key"], t["name"], t["mode"]) for t in newest],
-                         [*[(key, name, "replace") for key, name in zip(TAB_KEYS, TAB_NAMES)],
-                          ("lists", "Списки", "keep"), ("phrases", "Фразы", "replace"), ("suggest", "Подсказки", "replace")])
+                         [*[(key, name, "merge") for key, name in zip(TAB_KEYS, TAB_NAMES)],
+                          ("lists", "Списки", "keep"), ("phrases", "Фразы", "merge"), ("suggest", "Подсказки", "merge")])
         self.assertEqual([[r[URL] for r in t["rows"][1:]] for t in newest[:4]],
                          [['=HYPERLINK("https://www.youtube.com/@newlofi")']] * 2 + [[], []])
 
@@ -5191,12 +5211,33 @@ class SheetsPushTest(RunCase):
         self.assertEqual((self.folder / "last_ok.txt").read_text(encoding="utf-8"), finder.stamp(NOW))
 
     def test_a_refusal_names_the_answer_and_never_the_token_or_address(self):
-        self.answer = b"forbidden"
+        self.answer = self.probe_answer = b"forbidden"  # a wrong token is refused at the probe already
         with self.assertLogs("finder", level="WARNING") as logs:
             self.run_finder(["a"], NOW)
         self.assertEqual([(r.levelno, r.getMessage()) for r in logs.records],
                          [(logging.WARNING, "Google-таблица не обновилась (ответ: forbidden): "
                                             "проверьте токен и адрес в .env")])
+        self.assertEqual(self.sent, [])
+
+    def test_a_script_that_clears_the_tabs_gets_no_push(self):
+        # the script of before 2026-10-11 knows no probe: it fails on the missing "sheets" before writing anything
+        self.probe_answer = b"<!DOCTYPE html><html><body>TypeError: Cannot read properties of undefined"
+        with self.assertLogs("finder", level="WARNING") as logs:
+            stats = self.run_finder(["a"], NOW)
+        self.assertEqual([(r.levelno, r.getMessage()) for r in logs.records],
+                         [(logging.WARNING, "Google-таблица не обновлена: её скрипт старый и при выгрузке стирает вкладки "
+                                            "(ответ: <!DOCTYPE html><html><body>TypeError: Ca). Вставьте новый "
+                                            "sheets_webhook.gs и разверните новую версию, данные сохранены")])
+        self.assertEqual(self.sent, [])
+        self.assertTrue(stats["table"])  # the workbook is written all the same
+
+    def test_a_probe_without_an_answer_skips_the_push(self):
+        self.probe_answer = TimeoutError("timed out")
+        with self.assertLogs("finder", level="WARNING") as logs:
+            self.run_finder(["a"], NOW)
+        self.assertEqual([r.getMessage() for r in logs.records],
+                         ["Google-таблица не ответила (TimeoutError): выгрузку пропускаю, данные сохранены"])
+        self.assertEqual(self.sent, [])
 
     def test_a_workbook_open_in_excel_does_not_stop_the_push(self):
         with mock.patch.object(finder.os, "replace", side_effect=PermissionError), \

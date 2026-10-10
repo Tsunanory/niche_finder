@@ -6,15 +6,25 @@ const TOKEN = 'PASTE_THE_VALUE_OF_SHEETS_WEBHOOK_TOKEN';
 const FIXED_NOW = '2026-10-08T18:30:00.000Z';
 const source = fs.readFileSync(__dirname + '/sheets_webhook.gs', 'utf8');
 
-function makeSheet(name, id, rows = [], maxRows = 100) {
-  const sheet = {name, id, rows: rows.map(r => r.slice()), maxRows, validations: {}, widths: {}, formats: {}, reads: [], writes: []};
+// A cell as the sheet computes it: a link formula =HYPERLINK("url") shows its url, as in Google Sheets.
+function shown(value) {
+  const link = typeof value === 'string' && value.match(/^=HYPERLINK\("((?:[^"]|"")*)"\)$/i);
+  return link ? link[1].replace(/""/g, '"') : value;
+}
+
+function makeSheet(name, id, rows = [], maxRows = 100, maxCols = 26) {
+  const sheet = {name, id, rows: rows.map(r => r.slice()), maxRows, maxCols, validations: {}, widths: {}, formats: {}, bold: [], reads: [], writes: []};
   Object.assign(sheet, {
     getName() { return this.name; }, setName(name) {
       if (this.ss.getSheetByName(name) && this.ss.getSheetByName(name) !== this) throw Error('duplicate sheet name');
       this.name = name; return this;
     }, getSheetId() { return this.id; },
     getIndex() { return this.ss.sheets.indexOf(this) + 1; }, getMaxRows() { return this.maxRows; },
-    getLastRow() { return this.rows.reduce((n, r, i) => r.some(v => v !== '' && v != null) ? i + 1 : n, 0); },
+    getLastRow() { return this.rows.reduce((n, r, i) => r && r.some(v => v !== '' && v != null) ? i + 1 : n, 0); },
+    getLastColumn() { return this.rows.reduce((n, r) => Math.max(n, (r || []).reduce((m, v, c) => v !== '' && v != null ? c + 1 : m, 0)), 0); },
+    getMaxColumns() { return this.maxCols; }, getParent() { return this.ss; },
+    insertColumnsAfter(col, count) { this.maxCols += count; },
+    insertRowsAfter(row, count) { this.maxRows += count; },
     getRange(row, col, rows = 1, cols = 1) { return makeRange(this, row, col, rows, cols); },
     setColumnWidth(col, width) { this.widths[col] = width; }, setFrozenRows(rows) { this.frozenRows = rows; },
     clear() { this.rows = []; this.validations = {}; },
@@ -42,9 +52,17 @@ function makeRange(sheet, row, col, rows, cols) {
   return Object.assign(range, {
     getValues() {
       sheet.reads.push({row, col, rows, cols});
-      return Array.from({length: rows}, (_, r) => Array.from({length: cols}, (_, c) => sheet.rows[row + r - 1]?.[col + c - 1] ?? ''));
+      return Array.from({length: rows}, (_, r) => Array.from({length: cols}, (_, c) => shown(sheet.rows[row + r - 1]?.[col + c - 1] ?? '')));
     },
+    getDisplayValues() {
+      return this.getValues().map(line => line.map(v => Object.prototype.toString.call(v) === '[object Date]'
+        ? v.toISOString().slice(0, 10) : String(v)));
+    },
+    setValue(value) { return this.setValues([[value]]); },
     setValues(values) {
+      assert.ok(row + values.length - 1 <= sheet.maxRows, 'a write below the last row of the grid');
+      assert.ok(col + (values[0]?.length || 0) - 1 <= sheet.maxCols, 'a write right of the last column of the grid');
+      assert.ok(values.every(line => line.length === values[0].length), 'ragged rows');
       sheet.writes.push({row, col, rows: values.length, cols: values[0]?.length || 0});
       values.forEach((line, r) => { sheet.rows[row + r - 1] ||= []; line.forEach((value, c) => { sheet.rows[row + r - 1][col + c - 1] = value; }); });
       return this;
@@ -54,7 +72,8 @@ function makeRange(sheet, row, col, rows, cols) {
       return this;
     },
     setNumberFormat(value) { for (let c = col; c < col + cols; c++) sheet.formats[c] = value; return this; },
-    setFontWeight() { return this; }, setFontColor() { return this; }
+    setFontWeight() { for (let c = col; c < col + cols; c++) sheet.bold.push(`${row},${c}`); return this; },
+    setFontColor() { return this; }
   });
 }
 
@@ -72,8 +91,8 @@ function makeSpreadsheet(sheets, timezone = 'Asia/Tokyo') {
   return ss;
 }
 
-function post(ss, body) {
-  const properties = new Map();
+function post(ss, body, properties = new Map()) {
+  ss.locks = ss.locks || [];
   const FixedDate = function (...args) { return new Date(...(args.length ? args : [FIXED_NOW])); };
   FixedDate.now = () => Date.parse(FIXED_NOW);
   FixedDate.parse = Date.parse;
@@ -86,9 +105,11 @@ function post(ss, body) {
       return {requireValueInList(v) { rule.values = v; return this; }, setAllowInvalid() { return this; }, setHelpText() { return this; }, build() { return rule; }};
     }},
     PropertiesService: {getScriptProperties: () => ({getProperty: k => properties.get(k) || null, setProperty: (k, v) => properties.set(k, v)})},
+    LockService: {getScriptLock: () => ({waitLock: ms => { ss.locks.push('wait ' + ms); }, releaseLock: () => { ss.locks.push('release'); }})},
     Utilities: {formatDate: (date, timezone, format) => {
       assert.equal(timezone, ss.timezone);
       assert.equal(format, 'yyyy-MM-dd');
+      assert.equal(Object.prototype.toString.call(date), '[object Date]');
       const parts = Object.fromEntries(new Intl.DateTimeFormat('en', {timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit'}).formatToParts(date).map(p => [p.type, p.value]));
       return `${parts.year}-${parts.month}-${parts.day}`;
     }},
@@ -281,22 +302,185 @@ test('a missing lists tab starts in the dated layout and receives lines', () => 
   assert.deepEqual(answer.keywords, ['ambient', '# keyword comment']);
 });
 
-test('sheet pushes replace one tab and keep the lists tab unchanged', () => {
+const OLD_HEAD = ['Score', '*', 'Ссылка на канал', 'Подписчики', 'Возраст (дни)', 'Всего видео', 'Просмотры топ-видео',
+  'Название топ-видео', 'Дата топ-видео', 'Белый список ЦА', 'Найден через', 'Дата добавления'];
+const NEW_HEAD = ['Score', '*', 'Heat', 'Разгон', 'Охват', 'Просмотры за сутки', 'Стабильность', 'Ссылка на канал', 'Подписчики',
+  'Возраст (дни)', 'Всего видео', 'Просмотры топ-видео', 'Название топ-видео', 'Дата топ-видео', 'Белый список ЦА', 'Найден через',
+  'Дата добавления', 'Найден фразами', 'Score по просмотрам', 'Лайков на 1000 просмотров'];
+const NEW_WIDTHS = [9, 3, 8, 9, 9, 12, 12, 45, 13, 14, 12, 20, 60, 15, 16, 45, 14, 50, 14, 14];
+const link = handle => `=HYPERLINK("https://www.youtube.com/@${handle}")`;
+const anomalyPush = (rows, mode = 'merge') => ({key: 'anomalies_1', name: 'Аномалии 1', mode, widths: NEW_WIDTHS,
+  keys: ['Ссылка на канал'], rows: [NEW_HEAD, ...rows]});
+const newRow = (handle, score, subs, added, extra = {}) => NEW_HEAD.map(title => ({
+  'Score': score, '*': '', 'Heat': 1.5, 'Разгон': '', 'Охват': 20, 'Просмотры за сутки': '', 'Стабильность': 0.1,
+  'Ссылка на канал': link(handle), 'Подписчики': subs, 'Возраст (дни)': 40, 'Всего видео': 6, 'Просмотры топ-видео': 90071,
+  'Название топ-видео': `${handle} mix`, 'Дата топ-видео': '2026-09-24', 'Белый список ЦА': 'США', 'Найден через': 'поиск',
+  'Дата добавления': added, 'Найден фразами': 'slowcore', 'Score по просмотрам': 1046.6, 'Лайков на 1000 просмотров': 0.5,
+  ...extra}[title]));
+
+function oldAnomalies() {  // the tab as an older finder left it, with a column people added at its right end
+  return makeSheet('Аномалии 1', 10, [
+    [...OLD_HEAD, 'Заметки'],
+    [12, '', link('kept'), 3000, 50, 5, 1200, 'kept mix', '2026-09-01', 'США', 'поиск', '2026-09-20', 'смотрю'],
+    [9, '*', link('both'), 1000, 30, 4, 800, 'both mix', '2026-09-10', '', 'поиск', '2026-09-25', ''],
+    [7, '', link('third'), 2000, 70, 9, 500, 'third mix', '2026-08-30', 'Германия', link('parent'), '2026-09-28', 'позвонить'],
+  ]);
+}
+
+test('a push merges into the tab: columns by title, rows by link, nothing removed', () => {
   const lists = makeSheet('Списки', 11, [['Ключи', 'Дата добавления'], ['typed', '2026-10-09']]);
-  const anomaly = makeSheet('Аномалии 1', 10, [['old'], ['old row']]);
+  const anomaly = oldAnomalies();
   const ss = makeSpreadsheet([lists, anomaly]);
   const keepBefore = lists.rows.map(row => row.slice());
+  const before = anomaly.rows.map(row => row.slice());
 
   const answer = post(ss, {sheets: [
-    {key: 'anomalies_1', name: 'Аномалии 1', mode: 'replace', widths: [10, 20], rows: [['Date', 'Channel'], ['today', 'new']]},
+    anomalyPush([newRow('both', 47, 4720, '2026-10-10'), newRow('fresh', 18.1, 2500, '2026-10-10')]),
     {key: 'lists', name: 'Списки', mode: 'keep', widths: [], rows: []}
   ]});
 
   assert.equal(answer, 'ok 1');
-  assert.deepEqual(anomaly.rows, [['Date', 'Channel'], ['today', 'new']]);
+  const head = anomaly.rows[0];
+  assert.deepEqual(head.slice(0, 13), [...OLD_HEAD, 'Заметки']);  // the old columns and the people's column stay put
+  assert.deepEqual(head.slice(13), ['Heat', 'Разгон', 'Охват', 'Просмотры за сутки', 'Стабильность', 'Найден фразами',
+    'Score по просмотрам', 'Лайков на 1000 просмотров']);  // the new ones come after them
+  const col = title => head.indexOf(title);
+  assert.deepEqual(anomaly.rows[1], before[1]);  // a channel the push lacks keeps its row untouched
+  assert.deepEqual(anomaly.rows[3].slice(0, 13), before[3]);
+  const both = anomaly.rows[2];
+  assert.equal(both[col('Score')], 47);
+  assert.equal(both[col('Подписчики')], 4720);
+  assert.equal(both[col('Ссылка на канал')], link('both'));
+  assert.equal(both[col('Дата добавления')], '2026-09-25');  // the day it first came stays
+  assert.equal(both[col('*')], '*');  // an empty pushed cell erases nothing
+  assert.equal(both[col('Heat')], 1.5);
+  assert.equal(both[col('Разгон')] ?? '', '');
+  const fresh = anomaly.rows[4];
+  assert.equal(fresh[col('Ссылка на канал')], link('fresh'));
+  assert.equal(fresh[col('Дата добавления')], '2026-10-10');
+  assert.equal(fresh[col('Заметки')], '');
+  assert.equal(anomaly.rows.length, 5);
   assert.deepEqual(lists.rows, keepBefore);
   assert.deepEqual(ss.getSheets().map(sheet => sheet.getName()), ['Аномалии 1', 'Списки']);
-  assert.deepEqual([anomaly.widths[1], anomaly.widths[2]], [70, 140]);
+  assert.equal(anomaly.widths[col('Heat') + 1], 56);  // only the new columns get widths
+  assert.equal(anomaly.widths[col('Score') + 1], undefined);
+  assert.ok(anomaly.bold.includes(`1,${col('Heat') + 1}`));
+  assert.deepEqual(ss.locks, ['wait 300000', 'release']);
+});
+
+test('a fresh database adds its channels and leaves the history whole', () => {
+  const anomaly = oldAnomalies();
+  const ss = makeSpreadsheet([anomaly]);
+  const before = anomaly.rows.map(row => row.slice());
+  post(ss, {sheets: [anomalyPush([newRow('fresh', 18.1, 2500, '2026-10-10')], 'replace')]});  // an older finder says "replace"
+  assert.equal(anomaly.rows.length, 5);
+  before.slice(1).forEach((row, i) => assert.deepEqual(anomaly.rows[i + 1].slice(0, row.length), row));
+  assert.equal(anomaly.rows[4][2], link('fresh'));
+});
+
+test('the same push twice changes nothing the second time', () => {
+  const anomaly = oldAnomalies();
+  const ss = makeSpreadsheet([anomaly]);
+  const body = {sheets: [anomalyPush([newRow('both', 47, 4720, '2026-10-10'), newRow('fresh', 18.1, 2500, '2026-10-10')])]};
+  post(ss, body);
+  const once = anomaly.rows.map(row => row.slice());
+  anomaly.writes = [];
+  assert.equal(post(ss, body), 'ok 0');
+  assert.deepEqual(anomaly.rows, once);
+  assert.deepEqual(anomaly.writes, []);
+});
+
+test('only the cells a push changes are written, never a neighbour it does not set', () => {
+  const anomaly = oldAnomalies();
+  const ss = makeSpreadsheet([anomaly]);
+  post(ss, {sheets: [anomalyPush([newRow('kept', 12, 3100, '2026-10-10', {'Подписчики': 3100})])]});
+  const head = anomaly.rows[0];
+  const row2 = anomaly.writes.filter(w => w.row === 2);
+  row2.forEach(w => {
+    for (let c = w.col; c < w.col + w.cols; c++) {
+      assert.notEqual(head[c - 1], 'Заметки');
+      assert.notEqual(head[c - 1], 'Дата добавления');
+    }
+  });
+  assert.equal(anomaly.rows[1][head.indexOf('Заметки')], 'смотрю');
+  assert.equal(anomaly.rows[1][head.indexOf('Подписчики')], 3100);
+});
+
+test('phrases merge by run and phrase; a row the push repeats is added once', () => {
+  const head = ['Дата поиска', 'Фраза', 'Дата добавления', 'Найдено видео'];
+  const phrases = makeSheet('Фразы', 20, [head, ['2026-10-09 22.46', 'lofi', '2026-10-01', 40], ['2026-10-09 22.46', 'jazz', '2026-10-02', 30]]);
+  const ss = makeSpreadsheet([phrases]);
+  post(ss, {sheets: [{key: 'phrases', name: 'Фразы', mode: 'replace', widths: [17, 25, 14, 15], rows: [head,
+    ['2026-10-10 17.29', 'lofi', '2026-10-10', 41], ['2026-10-10 17.29', 'lofi', '2026-10-10', 41],
+    ['2026-10-09 22.46', 'jazz', '2026-10-10', 31]]}]});  // no "keys": an older finder; ROW_KEYS names them
+  assert.deepEqual(phrases.rows, [head, ['2026-10-09 22.46', 'lofi', '2026-10-01', 40], ['2026-10-09 22.46', 'jazz', '2026-10-02', 31],
+    ['2026-10-10 17.29', 'lofi', '2026-10-10', 41]]);
+});
+
+test('a push without the key columns changes nothing', () => {
+  const anomaly = oldAnomalies();
+  const ss = makeSpreadsheet([anomaly]);
+  const before = anomaly.rows.map(row => row.slice());
+  assert.equal(post(ss, {sheets: [{key: 'anomalies_1', name: 'Аномалии 1', mode: 'replace', widths: [10, 20],
+    rows: [['Date', 'Channel'], ['today', 'new']]}]}), 'ok 0');
+  assert.deepEqual(anomaly.rows, before);
+});
+
+test('an empty or missing tab gets the push as it is', () => {
+  const blank = makeSheet('Подсказки', 30, []);
+  const ss = makeSpreadsheet([blank]);
+  const rows = [['Подсказка', 'Дата добавления'], ['outlawmusic', '2026-10-10']];
+  assert.equal(post(ss, {sheets: [
+    {key: 'suggest', name: 'Подсказки', mode: 'merge', widths: [32, 14], keys: ['Подсказка'], rows},
+    {key: 'anomalies_2', name: 'Аномалии 2', mode: 'merge', widths: NEW_WIDTHS, keys: ['Ссылка на канал'],
+      rows: [NEW_HEAD, newRow('fresh', 18.1, 2500, '2026-10-10')]}]}), 'ok 2');
+  assert.deepEqual(blank.rows, rows);
+  assert.equal(blank.frozenRows, 1);
+  assert.deepEqual(ss.getSheetByName('Аномалии 2').rows, [NEW_HEAD, newRow('fresh', 18.1, 2500, '2026-10-10')]);
+});
+
+test('a tab grows to hold new columns and rows', () => {
+  const anomaly = makeSheet('Аномалии 1', 10, [OLD_HEAD, [12, '', link('kept'), 3000, 50, 5, 1200, 'kept mix', '2026-09-01', 'США', 'поиск', '2026-09-20']], 2, 12);
+  const ss = makeSpreadsheet([anomaly]);
+  post(ss, {sheets: [anomalyPush([newRow('a', 1, 1000, '2026-10-10'), newRow('b', 2, 1000, '2026-10-10')])]});
+  assert.equal(anomaly.maxCols, 20);
+  assert.equal(anomaly.maxRows, 4);
+  assert.equal(anomaly.rows.length, 4);
+});
+
+test('a date the sheet turned into a date counts as unchanged, so an unchanged row is not written', () => {
+  const anomaly = oldAnomalies();
+  anomaly.rows[2][8] = new Date('2026-09-24T00:00:00Z');  // "Дата топ-видео" of @both as the sheet holds it
+  const ss = makeSpreadsheet([anomaly], 'UTC');
+  const same = [9, '*', link('both'), 1000, 30, 4, 800, 'both mix', '2026-09-24', '', 'поиск', '2026-10-10'];  // as an older finder pushes it
+  assert.equal(post(ss, {sheets: [{key: 'anomalies_1', name: 'Аномалии 1', mode: 'replace', widths: [], rows: [OLD_HEAD, same]}]}), 'ok 0');
+  assert.deepEqual(anomaly.writes, []);
+  same[3] = 1100;
+  assert.equal(post(ss, {sheets: [{key: 'anomalies_1', name: 'Аномалии 1', mode: 'replace', widths: [], rows: [OLD_HEAD, same]}]}), 'ok 1');
+  assert.equal(anomaly.rows[2][3], 1100);
+  assert.equal(anomaly.rows[2][11], '2026-09-25');
+});
+
+test('the probe answers merge 1 and touches nothing; a wrong token is refused', () => {
+  const anomaly = oldAnomalies();
+  const ss = makeSpreadsheet([anomaly]);
+  const before = anomaly.rows.map(row => row.slice());
+  assert.equal(post(ss, {probe: true}), 'merge 1');
+  assert.deepEqual(anomaly.rows, before);
+  assert.equal(ss.locks.length, 0);
+  const vm2 = vm.createContext({ContentService: {createTextOutput: content => ({getContent: () => String(content)})}});
+  vm.runInContext(source, vm2);
+  assert.equal(vm2.doPost({postData: {contents: JSON.stringify({token: 'wrong', probe: true})}}).getContent(), 'forbidden');
+});
+
+test('a renamed tab is still found by its key and merged', () => {
+  const anomaly = oldAnomalies();
+  const ss = makeSpreadsheet([anomaly]);
+  const properties = new Map([['tab:anomalies_1', '10']]);
+  anomaly.name = 'Мои аномалии';
+  post(ss, {sheets: [anomalyPush([newRow('fresh', 18.1, 2500, '2026-10-10')])]}, properties);
+  assert.equal(ss.getSheets().length, 1);
+  assert.equal(anomaly.rows[4][2], link('fresh'));
 });
 
 console.log(`ok ${count}`);

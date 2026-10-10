@@ -87,9 +87,10 @@ their long videos, in four tabs by age and by how many long videos they have.
   channel id once per run (one unit, right after the search stage); then the videos of such a channel count in the
   column "Чёрный список ключевиков", it is not checked again, and the crawl takes it for seen.
 - Lists in a shared Google Sheet: with the lines `SHEETS_WEBHOOK_URL=...` and `SHEETS_WEBHOOK_TOKEN=...` in `.env`
-  (see `sheets_webhook.gs`) every run mirrors its workbook there (the four tabs "Аномалии 1" to "Аномалии 4" = the
+  (see `sheets_webhook.gs`) every run merges its workbook into it (the four tabs "Аномалии 1" to "Аномалии 4" = the
   newest run, then "Списки", "Фразы" and "Подсказки"; the older runs stay in the workbook only; the table is pushed once after the
-  search and again after the crawl) and reads the phrases, their black list, the tags of the black and the white
+  search and again after the crawl; the script matches columns by title and rows by key and never removes a row or a
+  column, so another computer's database only adds to it; a script that still clears the tabs gets no push) and reads the phrases, their black list, the tags of the black and the white
   list of TA and the black list of channels from the tab "Списки" (the files are then only the fallback). The script
   finds each tab by a permanent key sent with it, so the tabs may be renamed. A tag such as "Индия" is a human word;
   what it stands for (countries, languages, words; format in the file) is in `tags_ta.txt` and `tags_white.txt` and is
@@ -216,6 +217,7 @@ SUGGEST_SQL = "CREATE TABLE IF NOT EXISTS suggest_hits (run_at TEXT NOT NULL, te
 SUGGEST_HEAD = ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных", "Пример канала",
                 "Чаще обычного ×"]
 SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45, 14]
+ROW_KEYS = {"anomalies": ["Ссылка на канал"], "phrases": ["Дата поиска", "Фраза"], "suggest": ["Подсказка"]}  # the Sheet merges rows by these columns
 SUGGEST_PRIOR = 10         # a tag starts with this many pseudo-channels at the usual anomaly share, so 2 of 2 does not outrank 4 of 7
 SUGGEST_BY_LIFT = True     # rank by "Чаще обычного ×"; False: by the number of anomaly channels, then their share (as before)
 SUGGEST_SQUASH = True  # a tag that spells a phrase without spaces or in another Unicode form is not offered; False = the plain substring test
@@ -499,27 +501,47 @@ def sheets_call(body: dict, failed: str) -> str | None:
         return None
 
 
+def sheets_merge() -> bool:
+    """True when the Sheet's script merges a push into the tabs (sheets_webhook.gs of 2026-10-11 or later answers the
+    probe "merge 1"): it never clears a tab, matches columns by title and rows by key, and removes nothing. An older
+    script clears every tab it writes and fills it from this computer's database alone, so a fresh or another
+    computer's database wipes the Sheet's history (it did on 2026-10-10): with it, nothing is pushed."""
+    answer = sheets_call({"probe": True}, "Google-таблица не ответила (%s): выгрузку пропускаю, данные сохранены")
+    if answer is None:
+        return False
+    if answer.startswith("merge"):
+        return True
+    if answer.startswith("forbidden"):
+        log.warning("Google-таблица не обновилась (ответ: forbidden): проверьте токен и адрес в .env")
+    else:
+        log.warning("Google-таблица не обновлена: её скрипт старый и при выгрузке стирает вкладки (ответ: %s). "
+                    "Вставьте новый sheets_webhook.gs и разверните новую версию, данные сохранены", answer[:40] or "пусто")
+    return False
+
+
 def push_sheets(sheets: list[tuple[str, list[float], list[list]]]) -> None:
     """Mirror the workbook into the shared Google Sheet through its Apps Script web app; never fatal.
 
     `sheets` is the workbook's: "Фразы", then the four anomaly tabs of the newest run, then the older runs, which stay
     in the workbook only. The tabs go: the four anomaly tabs (a visitor opens the first and wants the channels),
     "Списки" (people edit it, so the script only sets its place), "Фразы". Every tab carries a stable key besides its
-    name, and the script finds a tab by it, so people may rename a tab. The script replaces the anomaly tabs and "Фразы"
-    every time, so a push that failed, or that ran twice, is repaired by the next one.
+    name, and the script finds a tab by it, so people may rename a tab, and the titles of the columns that name a row
+    ("keys"). The script merges each tab into what the Sheet holds (rows by those keys, columns by title, nothing
+    removed), so a push that failed, or that ran twice, is repaired by the next one, and another computer's database
+    only adds to the Sheet. Only a script that says it merges gets the push (sheets_merge).
     """
-    if not (SHEETS_URL and SHEETS_TOKEN):
+    if not (SHEETS_URL and SHEETS_TOKEN) or not sheets_merge():
         return
 
-    def tab(key, sheet, mode):
+    def tab(key, sheet, mode, keys):
         name, widths, rows = sheet
-        return {"key": key, "name": name, "mode": mode, "widths": widths,
+        return {"key": key, "name": name, "mode": mode, "widths": widths, "keys": keys,
                 "rows": [[sheets_cell(v) for v in row] for row in rows]}
 
     phrases, suggestion, *rest = sheets
-    tabs = [*(tab(key, sheet, "replace") for (key, *_), sheet in zip(ANOMALY_TABS, rest)),
-            {"key": "lists", "name": LISTS_TAB, "mode": "keep"}, tab("phrases", phrases, "replace"),
-            tab("suggest", suggestion, "replace")]
+    tabs = [*(tab(key, sheet, "merge", ROW_KEYS["anomalies"]) for (key, *_), sheet in zip(ANOMALY_TABS, rest)),
+            {"key": "lists", "name": LISTS_TAB, "mode": "keep"}, tab("phrases", phrases, "merge", ROW_KEYS["phrases"]),
+            tab("suggest", suggestion, "merge", ROW_KEYS["suggest"])]
     answer = sheets_call({"sheets": tabs},
                          "Google-таблица не обновилась (%s): данные сохранены, следующий запуск её допишет")
     if answer is not None and not answer.startswith("ok"):
