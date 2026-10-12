@@ -2209,14 +2209,16 @@ def pick_auto_keys(con, now, phrases: list[str], blocked) -> list[dict]:
 
 
 def add_auto_keys(con, now, phrases: list[str], blocked) -> list[dict]:
-    """Store what pick_auto_keys picks (they are searched from the next run on) and log the run's line about it."""
+    """Store what pick_auto_keys picks (they are searched from the next run on) and log the run's line: every auto key now
+    in the search (the owner's black list not counted), and which of them are new."""
     picked = pick_auto_keys(con, now, phrases, blocked)
     with con:
         con.executemany("INSERT OR IGNORE INTO auto_keys (term, added_at, anomaly_channels, lift, median_views) VALUES (?, ?, ?, ?, ?)",
                         [(r["term"], stamp(now), r["anomaly_channels"], r["lift"], r["median_views"]) for r in picked])
-    log.info("Авто-ключи: добавлено %d%s; всего %d (убрать лишний: чёрный список ключей на вкладке «%s»)", len(picked),
-             ": " + ", ".join("%s (%d кан., ×%.1f)" % (r["term"], r["anomaly_channels"], r["lift"]) for r in picked) if picked else "",
-             con.execute("SELECT COUNT(*) FROM auto_keys").fetchone()[0], LISTS_TAB)
+    searched = [t for (t,) in con.execute("SELECT term FROM auto_keys ORDER BY added_at, term") if not blocked(t)]  # all of them, not the new ones only
+    log.info("Авто-ключи в поиске (%d): %s; новые в этом запуске: %s (убрать: впишите в «Чёрный список ключей» — это же "
+             "уберёт такие каналы из результатов)", len(searched), ", ".join(searched) or "нет",
+             ", ".join(r["term"] for r in picked) or "нет")
     return picked
 
 

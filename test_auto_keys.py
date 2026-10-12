@@ -18,6 +18,7 @@ import test_finder as T
 RUN = "2026-10-09T12:00:00+00:00"
 AT = datetime.fromisoformat("2026-10-10T12:00:00+00:00")  # a day after the hits, inside the 14-day window
 NOT_BLOCKED = lambda term: False
+REMOVE = "(убрать: впишите в «Чёрный список ключей» — это же уберёт такие каналы из результатов)"
 
 
 def database():
@@ -169,13 +170,27 @@ class StoreAndLogTests(unittest.TestCase):
         (term, added_at, channels, lift, views), = self.con.execute("SELECT * FROM auto_keys")
         self.assertEqual((term, added_at, channels, views), ("swamp blues", finder.stamp(AT), 3, 50000))
         (line,) = [r.getMessage() for r in logs.records]
-        self.assertTrue(line.startswith("Авто-ключи: добавлено 1: swamp blues (3 кан., ×"), line)
-        self.assertIn("всего 1", line)
+        self.assertEqual(line, "Авто-ключи в поиске (1): swamp blues; новые в этом запуске: swamp blues " + REMOVE)
+
+    def test_the_line_lists_every_auto_key_in_the_search_and_marks_the_new_ones(self):
+        tag(self.con, "swamp blues")
+        for n, term in enumerate(("old one", "old two", "old blocked")):  # added by earlier runs, the oldest first
+            self.con.execute("INSERT INTO auto_keys VALUES (?, ?, 3, 4.0, 20000)", (term, "2026-10-0%dT00:00:00+00:00" % (n + 1)))
+        with self.assertLogs("finder", level="INFO") as logs:
+            finder.add_auto_keys(self.con, AT, [], lambda term: "blocked" in term)  # the owner black-listed "old blocked"
+        (line,) = [r.getMessage() for r in logs.records]
+        self.assertEqual(line, "Авто-ключи в поиске (3): old one, old two, swamp blues; новые в этом запуске: swamp blues " + REMOVE)
+
+    def test_old_auto_keys_are_still_listed_when_the_run_adds_none(self):
+        self.con.execute("INSERT INTO auto_keys VALUES ('old one', ?, 3, 4.0, 20000)", (RUN,))
+        with self.assertLogs("finder", level="INFO") as logs:
+            finder.add_auto_keys(self.con, AT, [], NOT_BLOCKED)
+        self.assertEqual(logs.records[0].getMessage(), "Авто-ключи в поиске (1): old one; новые в этом запуске: нет " + REMOVE)
 
     def test_a_run_that_adds_nothing_still_says_so(self):
         with self.assertLogs("finder", level="INFO") as logs:
             finder.add_auto_keys(self.con, AT, [], NOT_BLOCKED)
-        self.assertTrue(logs.records[0].getMessage().startswith("Авто-ключи: добавлено 0; всего 0"))
+        self.assertEqual(logs.records[0].getMessage(), "Авто-ключи в поиске (0): нет; новые в этом запуске: нет " + REMOVE)
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM auto_keys").fetchone()[0], 0)
 
     def test_the_tab_marks_an_auto_key_and_keeps_it_beyond_the_top_twenty(self):
@@ -273,15 +288,15 @@ class RunTests(T.RunCase):
     def test_a_run_adds_a_term_and_logs_one_line(self):
         with self.assertLogs("finder", level="INFO") as logs:
             self.run_finder(["a"], T.NOW)
-        lines = [r.getMessage() for r in logs.records if r.getMessage().startswith("Авто-ключи:")]
+        lines = [r.getMessage() for r in logs.records if r.getMessage().startswith("Авто-ключи")]
         self.assertEqual(len(lines), 1)
-        self.assertTrue(lines[0].startswith("Авто-ключи: добавлено 1: gothic (2 кан., ×"), lines[0])  # "western gothic" has the same channels: once
+        self.assertEqual(lines[0], "Авто-ключи в поиске (1): gothic; новые в этом запуске: gothic " + REMOVE)  # "western gothic" has the same channels: once
         self.assertEqual(self.auto(), [{"term": "gothic", "added_at": finder.stamp(T.NOW), "anomaly_channels": 2, "median_views": 488}])
 
     def test_auto_keys_off_adds_nothing(self):
         with mock.patch.object(finder, "AUTO_KEYS", False), self.assertLogs("finder", level="INFO") as logs:
             self.run_finder(["a"], T.NOW)
-        self.assertFalse([r for r in logs.records if r.getMessage().startswith("Авто-ключи:")])
+        self.assertFalse([r for r in logs.records if r.getMessage().startswith("Авто-ключи")])
         self.assertEqual(self.auto(), [])
 
     def test_an_auto_key_does_not_break_the_20_hour_pause_but_a_new_manual_phrase_does(self):
