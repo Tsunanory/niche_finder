@@ -249,7 +249,7 @@ SHEETS_TIMEOUT = 300  # the script rewrites every missing tab, which can take a 
 ANOMALY_TABS = (  # (key, name, most long videos, old): the Sheet finds a tab by its key, so people may rename it
     ("anomalies_1", "Аномалии 1", FEW_VIDEOS, False), ("anomalies_2", "Аномалии 2", MAX_VIDEOS - 1, False),
     ("anomalies_3", "Аномалии 3", FEW_VIDEOS, True), ("anomalies_4", "Аномалии 4", MAX_VIDEOS - 1, True))
-LISTS_TAB = "Списки"  # the tab people edit: columns A to E, the phrases, their black list, both lists of TA, channels
+LISTS_TAB = "Списки"  # the tab people edit: columns A, C, E, G, I (a date column after each), the phrases, their black list, both lists of TA, channels
 LIST_KEYS = ("keywords", "blacklist", "ta", "white", "channels")  # in the column order; "ta" and "white" hold tag names
 CHANNELS_FILE = "blacklist_channels.txt"  # the black list of channels (urls, @handles or ids), the fallback of column E
 TAGS_FILE = "tags_ta.txt"  # what each tag of the black list of TA stands for: its countries, languages and words
