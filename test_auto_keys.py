@@ -110,6 +110,17 @@ class PickTests(unittest.TestCase):
         tag(self.con, "outlaw country", anomalies=("c1", "c2", "c3"))
         self.assertEqual(sorted(picked(self.con)), ["outlaw country", "ugk"])
 
+    def test_a_genre_spelled_as_one_long_word_is_picked_and_a_glued_hashtag_is_not(self):
+        genres = ["bluegrass", "rockabilly", "americana", "vaporwave", "psychedelic", "instrumental", "synthwave"]
+        hashtags = ["rebelsoul", "bikermusic", "outlawmusic", "southernrock", "darkcountryplaylist"]
+        for term in genres + hashtags:
+            self.assertGreater(len(term), finder.AUTO_KEYS_GLUED)
+            with self.subTest(term=term):
+                con = database()
+                self.addCleanup(con.close)
+                tag(con, term)
+                self.assertEqual(picked(con), [term] if term in genres else [])
+
     def test_at_most_three_a_run_hottest_first(self):
         for n, ordinary in enumerate((9, 3, 5, 1, 7)):  # fewer ordinary channels = a higher share = hotter
             tag(self.con, "term %d" % n, anomalies=("t%d-%d" % (n, m) for m in range(3)), ordinary=ordinary)

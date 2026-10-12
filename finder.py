@@ -72,8 +72,9 @@ their long videos, in four tabs by age and by how many long videos they have.
   The walk has no limit of time, of units or of dry channels (CRAWL_MINUTES = 0 and CRAWL_DRY = 0 are the switches for
   a time limit and a dry-streak limit, should they come back): a run may last the whole day's units (about 10,000 calls,
   PAUSE apart). It ends when the queue is empty; when YouTube says the day's units are gone (a 403 quotaExceeded: a
-  normal end, one INFO line, no ERROR); after CRAWL_ERRORS_IN_A_ROW (5) errors in a row (the API or the net is down);
-  after a 429 (loud, as before); or on the owner's command: Ctrl-C, or a file named `stop` (STOP_FILE) in the program
+  normal end, one INFO line, no ERROR); when the quota day changes while it walks (PACIFIC_QUOTA_DAY: the units of the
+  new day are left to the next run; the same normal end); after CRAWL_ERRORS_IN_A_ROW (5) errors in a row (the API or
+  the net is down); after a 429 (loud, as before); or on the owner's command: Ctrl-C, or a file named `stop` (STOP_FILE) in the program
   folder, looked for before each channel and deleted when honoured. However it ends, what it found is saved and the run
   finishes as usual (workbook, Sheet); what it left in the queue waits in `crawled` for the next run.
 - Loud refusals: a 429 or a quota error from the API is logged as an ERROR at once, naming the limit that refused
@@ -121,10 +122,11 @@ their long videos, in four tabs by age and by how many long videos they have.
   owner's phrases, so the black lists drop them like any phrase). A term is added when at least 3 anomaly channels carry
   it, at least 3 times more often than usual, the median top video of those channels has 10,000+ views, no black list
   catches it, it is not a phrase nor holds one as whole words (case and ё/е ignored), it is not one glued word of over 8
-  letters ("rebelsoul"), and half its anomaly channels are not those of an auto key; at most 3 a run and 30 in all (a
-  key the owner black-lists does not count; AUTO_KEYS_*; AUTO_KEYS = False adds no more). The key is searched from the
-  next full run as any new phrase (a probe of 30 days, up to 2 pages) but does not lift the 20-hour pause. "Подсказки"
-  keeps it, with its date in "В поиске с"; each run logs one "Авто-ключи" line. To drop a key, put it in the black list
+  letters ("rebelsoul"; a genre of AUTO_KEYS_GENRES, "bluegrass", is let through), and half its anomaly channels are not
+  those of an auto key; at most 3 a run and 30 in all (a key the owner black-lists does not count; AUTO_KEYS_*;
+  AUTO_KEYS = False adds no more). The key is searched from the next full run as any new phrase (a probe of 30 days,
+  up to 2 pages) but does not lift the 20-hour pause. "Подсказки" keeps it, with its date in "В поиске с"; each run logs
+  one "Авто-ключи" line, with every auto key now in the search and the new ones. To drop a key, put it in the black list
   of phrases. Nothing is written to the tab "Списки".
 - Scorecard: `finder.log` includes the numbered "Итоги" lines for recent search results, topic coverage, small sets,
   key_score cohorts, channel growth/crawl counts, the phrases that took many searches without a new anomaly (Итоги 10),
@@ -244,7 +246,8 @@ AUTO_KEYS_MIN_LIFT = 3.0   # ... at least this many times more often than usual 
 AUTO_KEYS_MIN_VIEWS = 10000  # ... and the median top video of those channels has this many views (else they are channels with old subscribers)
 AUTO_KEYS_PER_RUN = 3      # at most this many a run: a new phrase costs a probe of up to PROBE_PAGES searches ...
 AUTO_KEYS_MAX = 30         # ... and this many in all, a key on the black list not counted (68 phrases and 30 more need about 85 of the 100 daily searches for one page each)
-AUTO_KEYS_GLUED = 8        # a term of one word longer than this is a hashtag glued from words ("rebelsoul"), not a phrase people type
+AUTO_KEYS_GLUED = 8        # a term of one word longer than this is a hashtag glued from words ("rebelsoul"), not a phrase people type ...
+AUTO_KEYS_GENRES = frozenset({"bluegrass", "rockabilly", "americana", "vaporwave", "psychedelic", "instrumental", "synthwave"})  # ... except a genre that is spelled as one word
 AUTO_KEYS_OVERLAP = 0.5    # a term is skipped when this share of its anomaly channels already carries an auto key (added now or earlier)
 AUTO_SQL = ("CREATE TABLE IF NOT EXISTS auto_keys (term TEXT PRIMARY KEY, added_at TEXT NOT NULL, "
             "anomaly_channels INTEGER NOT NULL, lift REAL NOT NULL, median_views INTEGER NOT NULL)")
@@ -2194,7 +2197,8 @@ def pick_auto_keys(con, now, phrases: list[str], blocked) -> list[dict]:
         if len(picked) >= min(AUTO_KEYS_PER_RUN, room):
             break
         if (row["anomaly_channels"] < AUTO_KEYS_MIN_CHANNELS or row["lift"] < AUTO_KEYS_MIN_LIFT
-                or (" " not in term and len(term) > AUTO_KEYS_GLUED) or any(key in spaced(term) for key in have)):
+                or (" " not in term and len(term) > AUTO_KEYS_GLUED and term not in AUTO_KEYS_GENRES)
+                or any(key in spaced(term) for key in have)):
             continue
         channels = {c for (c,) in con.execute(
             "SELECT DISTINCT channel_id FROM suggest_hits WHERE term = ? AND anomaly = 1 AND run_at >= ? AND run_at <= ?",
