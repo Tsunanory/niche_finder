@@ -1200,7 +1200,10 @@ def push_sheets(sheets: list[tuple[str, list[float], list[list]]]) -> None:
         return
     answer = sheets_call({"sheets": tabs},
                          "Google-таблица не обновилась (%s): данные сохранены, следующий запуск её допишет")
-    if answer is not None and not answer.startswith("ok"):
+    if answer is not None and answer.startswith("columns"):  # the script refuses a tab whose formats or notes do not match its columns
+        log.warning("Google-таблица: у вкладок %s не совпали списки колонок, эти вкладки не записаны",
+                    answer[len("columns"):].strip().replace(",", ", ") or "?")
+    elif answer is not None and not answer.startswith("ok"):
         log.warning("Google-таблица не обновилась (ответ: %s): проверьте токен и адрес в .env", answer[:40] or "пусто")
 
 

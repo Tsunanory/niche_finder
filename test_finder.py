@@ -5089,6 +5089,9 @@ class SheetsPushTest(RunCase):
         super().setUp()
         self.sent = []
         self.answer = b"ok 2"
+        finder.WARNED_COLUMNS.clear()
+        finder.WARNED_COLUMNS.add(("Подсказки", "В поиске с"))  # the pending column is said once a process: not in the logs these tests count
+        self.addCleanup(finder.WARNED_COLUMNS.clear)
         for patcher in (mock.patch.object(finder, "SHEETS_URL", self.URL),
                         mock.patch.object(finder, "SHEETS_TOKEN", "TOK"),
                         mock.patch.object(finder.urllib.request, "urlopen", self.fake_urlopen)):
@@ -5187,6 +5190,15 @@ class SheetsPushTest(RunCase):
         self.assertEqual([(r.levelno, r.getMessage()) for r in logs.records],
                          [(logging.WARNING, "Google-таблица не обновилась (ответ: forbidden): "
                                             "проверьте токен и адрес в .env")])
+
+    def test_columns_that_do_not_match_name_the_tabs_and_not_the_token(self):
+        self.answer = b"columns anomalies_1,suggest"
+        with self.assertLogs("finder", level="WARNING") as logs:
+            stats = self.run_finder(["a"], NOW)
+        self.assertEqual([(r.levelno, r.getMessage()) for r in logs.records],
+                         [(logging.WARNING, "Google-таблица: у вкладок anomalies_1, suggest не совпали списки колонок, "
+                                            "эти вкладки не записаны")])
+        self.assertTrue(stats["table"])
 
     def test_a_workbook_open_in_excel_does_not_stop_the_push(self):
         with mock.patch.object(finder.os, "replace", side_effect=PermissionError), \
