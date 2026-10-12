@@ -111,9 +111,18 @@ their long videos, in four tabs by age and by how many long videos they have.
 - Suggestions: "Подсказки" ranks tag phrases shared by at least two anomaly channels over the last 14 days by how many
   times more often than the usual share their channels are anomalies ("Чаще обычного ×", smoothed with 10 pseudo-channels
   at the usual share, so a broad tag of 5 in 85 does not outrank 4 in 7), with the total matching channels, anomaly
-  share, first-seen date retained for 30 days, and one example URL. A tag that spells a phrase without spaces
-  ("outlawcountry") is not offered. It never adds a search phrase automatically. Each run logs its top five suggestions
-  (or "нет") and the share of qualified videos carrying at least one usable tag.
+  share, first-seen date retained for 30 days, and one example URL; the last column "В поиске с" holds the day an auto key
+  (below) went to the search list. A tag that spells a phrase without spaces ("outlawcountry") is not offered. Each run logs its top five suggestions (or "нет") and the share of qualified videos
+  carrying at least one usable tag.
+- Auto keys: a saved run adds the hottest suggestions to the search list (table `auto_keys`; main() appends them to the
+  owner's phrases, so the black lists drop them like any phrase). A term is added when at least 3 anomaly channels carry
+  it, at least 3 times more often than usual, the median top video of those channels has 10,000+ views, no black list
+  catches it, it is not a phrase nor holds one as whole words (case and ё/е ignored), it is not one glued word of over 8
+  letters ("rebelsoul"), and half its anomaly channels are not those of an auto key; at most 3 a run and 30 in all (a
+  key the owner black-lists does not count; AUTO_KEYS_*; AUTO_KEYS = False adds no more). The key is searched from the
+  next full run as any new phrase (a probe of 30 days, up to 2 pages) but does not lift the 20-hour pause. "Подсказки"
+  keeps it, with its date in "В поиске с"; each run logs one "Авто-ключи" line. To drop a key, put it in the black list
+  of phrases. Nothing is written to the tab "Списки".
 - Scorecard: `finder.log` includes the numbered "Итоги" lines for recent search results, topic coverage, small sets,
   key_score cohorts, channel growth/crawl counts, the phrases that took many searches without a new anomaly (Итоги 10),
   and (Итоги 11) the growth of channels with a high and a low reach.
@@ -123,7 +132,7 @@ their long videos, in four tabs by age and by how many long videos they have.
   it saves them (a crash, a closed lid, a refusal in the next stage) leaves the file, and the next run uses those pages
   instead of buying the same windows again (PENDING_FILE = "" turns it off). A saved run deletes it. The pages count
   against the budget of the run that uses them only when they were bought on its quota day.
-- A complete run (no search or channel-check error) is done at most once per 20 hours unless a phrase is new; an
+- A complete run (no search or channel-check error) is done at most once per 20 hours unless a phrase is new (not an auto key); an
   incomplete one does not count, so the next run carries on. The crawl comes after the run is saved and does not change that.
 - The last lines of a run are its summary (with the channels per tab), the API calls it spent and the long-video
   playlists it read, and, if there were any, the refusals again.
@@ -221,11 +230,21 @@ SUGGEST_DAYS = 14
 SUGGEST_KEEP_DAYS = 30
 SUGGEST_SQL = "CREATE TABLE IF NOT EXISTS suggest_hits (run_at TEXT NOT NULL, term TEXT NOT NULL, channel_id TEXT NOT NULL, anomaly INTEGER NOT NULL, PRIMARY KEY (run_at, term, channel_id))"
 SUGGEST_HEAD = ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных", "Пример канала",
-                "Чаще обычного ×"]
-SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45, 14]
+                "Чаще обычного ×", "В поиске с"]
+SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45, 14, 14]
 SUGGEST_PRIOR = 10         # a tag starts with this many pseudo-channels at the usual anomaly share, so 2 of 2 does not outrank 4 of 7
 SUGGEST_BY_LIFT = True     # rank by "Чаще обычного ×"; False: by the number of anomaly channels, then their share (as before)
 SUGGEST_SQUASH = True  # a tag that spells a phrase without spaces or in another Unicode form is not offered; False = the plain substring test
+AUTO_KEYS = True           # a saved run adds hot suggestions to the search list; False = adds no more (those added stay)
+AUTO_KEYS_MIN_CHANNELS = 3  # a term is added only if this many anomaly channels carry it (last SUGGEST_DAYS days) ...
+AUTO_KEYS_MIN_LIFT = 3.0   # ... at least this many times more often than usual ("Чаще обычного ×") ...
+AUTO_KEYS_MIN_VIEWS = 10000  # ... and the median top video of those channels has this many views (else they are channels with old subscribers)
+AUTO_KEYS_PER_RUN = 3      # at most this many a run: a new phrase costs a probe of up to PROBE_PAGES searches ...
+AUTO_KEYS_MAX = 30         # ... and this many in all, a key on the black list not counted (68 phrases and 30 more need about 85 of the 100 daily searches for one page each)
+AUTO_KEYS_GLUED = 8        # a term of one word longer than this is a hashtag glued from words ("rebelsoul"), not a phrase people type
+AUTO_KEYS_OVERLAP = 0.5    # a term is skipped when this share of its anomaly channels already carries an auto key (added now or earlier)
+AUTO_SQL = ("CREATE TABLE IF NOT EXISTS auto_keys (term TEXT PRIMARY KEY, added_at TEXT NOT NULL, "
+            "anomaly_channels INTEGER NOT NULL, lift REAL NOT NULL, median_views INTEGER NOT NULL)")
 
 _STOP_WORDS = frozenset((
     "music mix playlist songs song best top new full album hour hours hr live official video audio relaxing relax "
@@ -339,6 +358,7 @@ def prepare(con: sqlite3.Connection) -> None:
     if "parent" not in {r[1] for r in con.execute("PRAGMA table_info(crawled)")}:
         con.execute("ALTER TABLE crawled ADD COLUMN parent TEXT")  # the channel whose links or playlists led here
     con.execute(SUGGEST_SQL)
+    con.execute(AUTO_SQL)
 
 
 def read_lines(path: Path) -> list[str]:
@@ -1427,10 +1447,10 @@ def suggest_rows(videos: dict, anomaly_ids: set, run_at: str) -> list[tuple]:
     return sorted(rows, key=lambda row: (row[1], row[2]))
 
 
-def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
-    """Summarize terms by distinct channels in the recent run window."""
+def suggest_terms(con, now, phrases: list[str], blocked) -> list[dict]:
+    """The terms of the recent run window that at least SUGGEST_MIN_CHANNELS anomaly channels carry and that are neither
+    a part of a phrase nor blocked, with their counts and "Чаще обычного ×", in no order."""
     start = stamp(now - timedelta(days=SUGGEST_DAYS))
-    keep_start = stamp(now - timedelta(days=SUGGEST_KEEP_DAYS))
     end = stamp(now)
     squash = (lambda text: re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", text).casefold())) if SUGGEST_SQUASH \
         else str.casefold  # the tag "outlawcountry" is the phrase "outlaw country"
@@ -1454,9 +1474,19 @@ def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
         lift = (anomaly_channels + SUGGEST_PRIOR * usual) / (channels + SUGGEST_PRIOR) / usual
         out.append({"term": term, "added": "", "anomaly_channels": anomaly_channels, "channels": channels,
                     "share": anomaly_channels / channels, "lift": lift, "example_url": ""})
+    return out
+
+
+def suggestions(con, now, phrases: list[str], blocked, auto=()) -> list[dict]:
+    """Summarize terms by distinct channels in the recent run window. The terms in `auto` (added to the search list by
+    the finder itself) are kept beyond SUGGEST_TOP."""
+    start = stamp(now - timedelta(days=SUGGEST_DAYS))
+    keep_start = stamp(now - timedelta(days=SUGGEST_KEEP_DAYS))
+    end = stamp(now)
+    out = suggest_terms(con, now, phrases, blocked)
     order = ((lambda row: (-row["lift"], -row["anomaly_channels"], row["term"])) if SUGGEST_BY_LIFT
              else (lambda row: (-row["anomaly_channels"], -row["share"], row["term"])))
-    out = sorted(out, key=order)[:SUGGEST_TOP]
+    out = [row for n, row in enumerate(sorted(out, key=order)) if n < SUGGEST_TOP or row["term"] in auto]
     for row in out:
         first_run = con.execute(
             "SELECT MIN(run_at) FROM suggest_hits WHERE term = ? AND run_at >= ? AND run_at <= ?",
@@ -1474,11 +1504,72 @@ def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
 
 
 def suggest_sheet_of(con, now, phrases, blocked) -> tuple:
-    """Build the suggestions tab rows and display widths."""
+    """Build the suggestions tab rows and display widths. A term the finder added to the search list itself stays on the
+    tab, with the day it was added in "В поиске с"."""
+    auto = {term: label(at)[:10] for term, at in con.execute("SELECT term, added_at FROM auto_keys")}
     rows = [[row["term"], row["added"], row["anomaly_channels"], row["channels"], f"{row['share']:.0%}",
-             row["example_url"], round(row["lift"], 1)]
-            for row in suggestions(con, now, phrases, blocked)]
+             row["example_url"], round(row["lift"], 1), auto.get(row["term"], "")]
+            for row in suggestions(con, now, [p for p in phrases if p.casefold() not in auto], blocked, auto)]
     return "Подсказки", SUGGEST_WIDTHS, [SUGGEST_HEAD, *rows]
+
+
+def spaced(text: str) -> str:
+    """A phrase as " word word " in one spelling (case, Unicode form, punctuation and ё/е do not matter): `spaced(a) in
+    spaced(b)` tests for a whole-word part."""
+    return " %s " % " ".join(re.findall(r"\w+", tag_key(unicodedata.normalize("NFKC", text))))
+
+
+def pick_auto_keys(con, now, phrases: list[str], blocked) -> list[dict]:
+    """The suggestions that become search phrases (see the AUTO_KEYS_* constants), the hottest first: not blocked, not part
+    of the list (a term holding a phrase as whole words counts as the phrase), no glued hashtag, and no term whose anomaly
+    channels are mostly those of an auto key (a tag-stuffing channel network wears dozens of tags)."""
+    start, end = stamp(now - timedelta(days=SUGGEST_DAYS)), stamp(now)
+    have = [spaced(p) for p in phrases] + [spaced(t) for (t,) in con.execute("SELECT term FROM auto_keys")]
+    room = AUTO_KEYS_MAX - sum(1 for (t,) in con.execute("SELECT term FROM auto_keys") if not blocked(t))  # a key the owner black-listed frees its place
+    taken = {c for (c,) in con.execute(
+        "SELECT DISTINCT channel_id FROM suggest_hits WHERE anomaly = 1 AND run_at >= ? AND run_at <= ? "
+        "AND term IN (SELECT term FROM auto_keys)", (start, end))}  # the channels of the auto keys of earlier runs
+    picked = []
+    for row in sorted(suggest_terms(con, now, phrases, blocked),
+                      key=lambda r: (-r["lift"], -r["anomaly_channels"], r["term"])):
+        term = row["term"]
+        if len(picked) >= min(AUTO_KEYS_PER_RUN, room):
+            break
+        if (row["anomaly_channels"] < AUTO_KEYS_MIN_CHANNELS or row["lift"] < AUTO_KEYS_MIN_LIFT
+                or (" " not in term and len(term) > AUTO_KEYS_GLUED) or any(key in spaced(term) for key in have)):
+            continue
+        channels = {c for (c,) in con.execute(
+            "SELECT DISTINCT channel_id FROM suggest_hits WHERE term = ? AND anomaly = 1 AND run_at >= ? AND run_at <= ?",
+            (term, start, end))}
+        views = [v for c in channels for (v,) in con.execute(
+            "SELECT top_views FROM snapshots WHERE channel_id = ? AND top_views IS NOT NULL ORDER BY run_at DESC LIMIT 1", (c,))]
+        if not views or statistics.median(views) < AUTO_KEYS_MIN_VIEWS or len(channels & taken) >= AUTO_KEYS_OVERLAP * len(channels):
+            continue
+        taken |= channels
+        picked.append({**row, "median_views": int(statistics.median(views))})
+    return picked
+
+
+def add_auto_keys(con, now, phrases: list[str], blocked) -> list[dict]:
+    """Store what pick_auto_keys picks (they are searched from the next run on) and log the run's line about it."""
+    picked = pick_auto_keys(con, now, phrases, blocked)
+    with con:
+        con.executemany("INSERT OR IGNORE INTO auto_keys (term, added_at, anomaly_channels, lift, median_views) VALUES (?, ?, ?, ?, ?)",
+                        [(r["term"], stamp(now), r["anomaly_channels"], r["lift"], r["median_views"]) for r in picked])
+    log.info("Авто-ключи: добавлено %d%s; всего %d (убрать лишний: чёрный список ключей на вкладке «%s»)", len(picked),
+             ": " + ", ".join("%s (%d кан., ×%.1f)" % (r["term"], r["anomaly_channels"], r["lift"]) for r in picked) if picked else "",
+             con.execute("SELECT COUNT(*) FROM auto_keys").fetchone()[0], LISTS_TAB)
+    return picked
+
+
+def auto_keys_of(folder: Path, keywords: list[str]) -> list[str]:
+    """The search phrases the finder added by itself (table auto_keys), oldest first, except those the list has already."""
+    if not (folder / "finder.db").exists():
+        return []
+    have = {spaced(k) for k in keywords}
+    with closing(sqlite3.connect(folder / "finder.db")) as con:
+        prepare(con)
+        return [t for (t,) in con.execute("SELECT term FROM auto_keys ORDER BY added_at, term") if spaced(t) not in have]
 
 
 def log_scorecard() -> None:
@@ -2212,7 +2303,8 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
             if saved:
                 log.info("Файл %s остался от сохранённого запуска: его страницы не беру (фраз %d)", PENDING_FILE, len(saved))
                 resumed = {k: v for k, v in resumed.items() if k not in saved}
-        new_phrase = any(keyword not in memory for keyword in searched)
+            auto = {term for (term,) in con.execute("SELECT term FROM auto_keys")}
+        new_phrase = any(keyword not in memory and keyword not in auto for keyword in searched)  # an auto key waits for the next full run
         if last and not new_phrase and now - datetime.fromisoformat(last) < timedelta(hours=RUN_EVERY_HOURS):
             log.info("Ничего делать не нужно: полный поиск уже был %.1f ч назад, "
                      "следующий не раньше чем через %d ч после него",
@@ -2470,6 +2562,8 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
                                   for row in top_suggestions) or "нет"
         log.info("Подсказки: %s; видео с пригодными тегами: %d/%d (%.0f%%)", suggestion_text, tagged,
                  len(qualified), 100 * tag_share)
+        if AUTO_KEYS:
+            add_auto_keys(con, now, keywords, suggestion_blocked)
         log.info("Архианомалии этого запуска (малая выдача и в ней свежая аномалия): %s",
                  ", ".join("%s (случайно в %.0f%%)" % (k, 100 * p) for k, p in flagged.items()) or "нет")
         if video_ids or not quota_hit:
@@ -2535,6 +2629,7 @@ def main() -> None:
         if not keywords:
             log.error("Впишите фразы в %s, по одной в строке: файл пуст", BASE / "keywords.txt")
             sys.exit(1)
+        keywords = keywords + auto_keys_of(BASE, keywords)  # the owner's black list still applies: run() drops what it matches
         blacklist = lists["blacklist"]
         ta = parse_ta(lists["ta"])
         white = [(title, parse_ta(rules)) for title, rules in lists["white"]]

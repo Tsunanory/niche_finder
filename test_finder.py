@@ -34,8 +34,8 @@ PHRASE_HEADER = ["Дата поиска", "Фраза", "Дата добавле
 PHRASE_WIDTHS = [17, 25, 14, 11, 11, 13, 14, 12, 10, 15, 25, 19, 21, 17, 10, 10, 10, 10, 12, 16, 16, 12, 11, 11, 10, 14, 15,
                  13, 13, 10, 13]
 SUGGEST_HEADER = ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных", "Пример канала",
-                  "Чаще обычного ×"]
-SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45, 14]
+                  "Чаще обычного ×", "В поиске с"]
+SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45, 14, 14]
 ANOMALY_HEADER = ["Score", "*", "Ссылка на канал", "Подписчики", "Возраст (дни)", "Всего видео", "Просмотры топ-видео",
                   "Название топ-видео", "Дата топ-видео", "Белый список ЦА", "Найден через", "Дата добавления",
                   "Найден фразами", "Score по просмотрам", "Лайков на 1000 просмотров"]
@@ -2189,7 +2189,7 @@ class RunTest(RunCase):
                     con.execute(row)
                 self.run_finder(["a"], NOW)
                 tables = {r["name"] for r in self.query("SELECT name FROM sqlite_master WHERE type = 'table'")}
-                self.assertEqual(tables, {"runs", "snapshots", "funnel", "video_views", "suggest_hits", "crawled", "finds"})
+                self.assertEqual(tables, {"runs", "snapshots", "funnel", "video_views", "suggest_hits", "crawled", "finds", "auto_keys"})
                 self.assertEqual(set(self.snapshots()), {"C_new", "C_young"})  # the old row is gone, not migrated
 
     def test_a_blacklisted_keyword_is_never_searched(self):
@@ -4254,7 +4254,7 @@ class PrepareTest(unittest.TestCase):
             finder.prepare(con)
             self.assertEqual(self.columns(con)[-len(self.LATE):], self.LATE)
             self.assertEqual({r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")},
-                             {"runs", "snapshots", "funnel", "video_views", "suggest_hits", "crawled", "finds"})
+                             {"runs", "snapshots", "funnel", "video_views", "suggest_hits", "crawled", "finds", "auto_keys"})
             self.assertEqual({r[1]: r[2] for r in con.execute("PRAGMA table_info(snapshots)")}["videos"], "INTEGER")
 
     def test_base_funnel_migrates_once_and_keeps_old_rows(self):
@@ -5121,7 +5121,7 @@ class SheetsPushTest(RunCase):
         self.assertEqual((suggestions["key"], suggestions["name"], suggestions["mode"], suggestions["widths"], suggestions["rows"][0]),
                          ("suggest", "Подсказки", "replace", SUGGEST_WIDTHS, SUGGEST_HEADER))
         self.assertEqual(suggestions["rows"], [SUGGEST_HEADER, ["western gothic", finder.label(finder.stamp(NOW))[:10],
-                                                                      2, 2, "100%", '=HYPERLINK("https://www.youtube.com/@newlofi")', 1.0]])
+                                                                      2, 2, "100%", '=HYPERLINK("https://www.youtube.com/@newlofi")', 1.0, ""]])
         self.assertEqual([(t["key"], t["name"], t["mode"], t["widths"], t["rows"][0]) for t in tabs],
                          [(key, name, "replace", with_heat(ANOMALY_WIDTHS, HEAT_WIDTHS), with_heat(ANOMALY_HEADER)) for key, name in zip(TAB_KEYS, TAB_NAMES)])
         self.assertNotIn("Аномалии", [t["name"] for t in payload["sheets"]])  # the old single tab is gone
@@ -6936,6 +6936,7 @@ class BookTest(unittest.TestCase):
 def database():
     con = sqlite3.connect(":memory:")
     con.execute(M.SUGGEST_SQL)
+    con.execute(M.AUTO_SQL)
     con.execute("""CREATE TABLE snapshots (
         run_at TEXT NOT NULL, channel_id TEXT NOT NULL, url TEXT NOT NULL,
         PRIMARY KEY (run_at, channel_id))""")
@@ -7174,11 +7175,11 @@ class SuggestSheetTests(unittest.TestCase):
 
         self.assertEqual(got, (
             "Подсказки",
-            [32, 14, 18, 13, 15, 45, 14],
+            [32, 14, 18, 13, 15, 45, 14, 14],
             [
                 ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных",
-                 "Пример канала", "Чаще обычного ×"],
-                ["western gothic", "2026-10-10", 2, 3, "67%", "", 1.0],  # the only tag: as often as the usual share
+                 "Пример канала", "Чаще обычного ×", "В поиске с"],
+                ["western gothic", "2026-10-10", 2, 3, "67%", "", 1.0, ""],  # the only tag: as often as the usual share
             ],
         ))
         self.assertLessEqual(len(got[2]) - 1, 20)
@@ -7191,9 +7192,9 @@ class SuggestSheetTests(unittest.TestCase):
 
         self.assertEqual(got, (
             "Подсказки",
-            [32, 14, 18, 13, 15, 45, 14],
+            [32, 14, 18, 13, 15, 45, 14, 14],
             [["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных",
-              "Пример канала", "Чаще обычного ×"]],
+              "Пример канала", "Чаще обычного ×", "В поиске с"]],
         ))
 
 
