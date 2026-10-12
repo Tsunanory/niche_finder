@@ -7,8 +7,8 @@ const FIXED_NOW = '2026-10-08T18:30:00.000Z';
 const source = fs.readFileSync(__dirname + '/sheets_webhook.gs', 'utf8');
 
 function makeSheet(name, id, rows = [], maxRows = 100, maxCols = 26) {
-  // cellFormats: "row,col" -> pattern; notes: "row,col" -> text; events: what was done, in order. clear() keeps the
-  // formats, as Sheets does (that is how a date format outlived a layout).
+  // cellFormats: "row,col" -> pattern; notes: "row,col" -> text; events: what was done, in order. clear() and
+  // clearFormat() keep the number formats, as Sheets does (that is how a date format outlived a layout).
   const sheet = {name, id, rows: rows.map(r => r.slice()), maxRows, maxCols, validations: {}, widths: {}, formats: {},
     cellFormats: {}, notes: {}, events: [], reads: [], writes: []};
   Object.assign(sheet, {
@@ -66,12 +66,7 @@ function makeRange(sheet, row, col, rows, cols) {
       eachCell(row, col, rows, cols, key => { sheet.cellFormats[key] = value; });
       return this;
     },
-    clearFormat() {
-      sheet.events.push('clearFormat');
-      eachCell(row, col, rows, cols, key => { delete sheet.cellFormats[key]; });
-      for (let c = col; c < col + cols; c++) delete sheet.formats[c];
-      return this;
-    },
+    clearFormat() { sheet.events.push('clearFormat'); return this; },
     clearNote() { eachCell(row, col, rows, cols, key => { delete sheet.notes[key]; }); return this; },
     setNotes(grid) {
       grid.forEach((line, r) => line.forEach((note, c) => { sheet.notes[`${row + r},${col + c}`] = note; }));
@@ -329,10 +324,17 @@ test('sheet pushes replace one tab and keep the lists tab unchanged', () => {
 
 const HEAD11 = ['Ключи', 'Дата добавления', 'Чёрный список ключей', 'Дата добавления', 'Чёрный список ЦА', 'Дата добавления', 'Белый список ЦА', 'Дата добавления', 'Чёрный список каналов', 'Дата добавления', 'Как пользоваться'];
 
-test('formats replace an older layout\'s formats, whole columns, before the values go in', () => {
-  // an earlier layout: dates in all 5 columns (rows 2 to 15); the new one has 3 columns and 3 data rows
+test('the fake clearFormat keeps the number formats, as Sheets does', () => {
+  const sheet = makeSheet('Аномалии 1', 10, [['old']], 5, 3);
+  sheet.cellFormats['2,2'] = 'yyyy-mm-dd';
+  sheet.getRange(1, 1, 5, 3).clearFormat();
+  assert.equal(sheet.cellFormats['2,2'], 'yyyy-mm-dd');
+});
+
+test('formats replace an older layout\'s formats, every cell of the grid, before the values go in', () => {
+  // an earlier layout: dates in all 5 columns (rows 2 to 15, and the header); the new one has 3 columns and 3 data rows
   const old = makeSheet('Аномалии 1', 10, [['old']], 30, 5);
-  for (let r = 2; r <= 15; r++) for (let c = 1; c <= 5; c++) old.cellFormats[`${r},${c}`] = 'yyyy-mm-dd';
+  for (let r = 1; r <= 15; r++) for (let c = 1; c <= 5; c++) old.cellFormats[`${r},${c}`] = 'yyyy-mm-dd';
   const ss = makeSpreadsheet([old]);
   const rows = [['Score', 'Подписчики', 'Ссылка'], [1.5, 4720, '=HYPERLINK("https://x.y")'], [2.5, 90071, 'поиск'], [3.5, 5, 'поиск']];
 
@@ -345,9 +347,10 @@ test('formats replace an older layout\'s formats, whole columns, before the valu
   for (const r of [2, 3, 4, 15, 30]) {  // data rows, and below the data down to the end of the grid
     assert.equal(old.cellFormats[`${r},1`], '0.0');
     assert.equal(old.cellFormats[`${r},2`], '#,##0');
-    assert.equal(old.cellFormats[`${r},3`], undefined);  // "General": automatic, the old date format is gone
+    assert.equal(old.cellFormats[`${r},3`], 'General');  // set by hand: clearFormat does not take the old date format away
   }
-  for (const r of [2, 15, 30]) for (const c of [4, 5]) assert.equal(old.cellFormats[`${r},${c}`], undefined);  // beyond the columns
+  for (const r of [1, 2, 15, 30]) for (const c of [4, 5]) assert.equal(old.cellFormats[`${r},${c}`], 'General');  // beyond the columns
+  for (let r = 1; r <= 30; r++) for (let c = 1; c <= 5; c++) assert.notEqual(old.cellFormats[`${r},${c}`], 'yyyy-mm-dd');
   assert.ok(old.events.indexOf('clearFormat') < old.events.indexOf('format'));
   assert.ok(old.events.lastIndexOf('format') < old.events.indexOf('values'), 'the formats are set before the values');
   assert.deepEqual([1, 2, 3].map(c => old.notes[`1,${c}`]), ['n1', 'n2', 'n3']);

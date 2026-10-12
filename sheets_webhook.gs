@@ -40,8 +40,8 @@ const LISTS_HINT = [  // column K
 //   `key` is the tab's permanent id (anomalies_1 to anomalies_4, lists, phrases, suggest, help), `name` the one a missing
 //   tab is created under. mode "replace" rewrites the tab every time, "once" writes it only when missing or incomplete
 //   (so a push that failed or ran twice is repaired by the next one), "keep" never touches the content, only the
-//   place. `formats`: one Sheets number-format pattern per column ("@" text, "General" = leave the cell automatic), set
-//   on the whole column before the values go in; `notes`: one note per column, on the header cell; `wrap`: wrap the
+//   place. `formats`: one Sheets number-format pattern per column ("@" text, "General" = automatic), set by hand on
+//   every cell below the header, and "General" beyond the columns, before the values go in; `notes`: one note per column, on the header cell; `wrap`: wrap the
 //   text of the tab. A body without them is written as before. A "keep" tab gets its `notes` only (when its layout is
 //   the dated one): its content is the people's. Answers "ok <tabs written>", or "columns <keys>" (nothing touched)
 //   when the formats or the notes of a tab do not match its columns.
@@ -93,21 +93,25 @@ function doPost(e) {
 
 // Sheet.clear() leaves the number formats of an earlier layout (a date format kept in a column that now holds
 // subscribers showed 4720 as 1912-12-02), and Sheets reads every written value under the format its cell already has.
-// So a tab that comes with formats or notes is first made ready: the grid is widened if the write does not fit, and
-// every format and note of the whole grid (columns beyond the data too) is cleared.
+// Range.clearFormat() does not help: it clears the look of the cells, not their number formats. So a tab that comes
+// with formats or notes is first made ready: the grid is widened if the write does not fit, and the look and every note
+// of the whole grid are cleared; setFormats then sets the number format of every cell by hand.
 function resetGrid(sh, rowCount, colCount) {
   if (sh.getMaxRows() < rowCount) sh.insertRowsAfter(sh.getMaxRows(), rowCount - sh.getMaxRows());
   if (sh.getMaxColumns() < colCount) sh.insertColumnsAfter(sh.getMaxColumns(), colCount - sh.getMaxColumns());
   sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).clearFormat().clearNote();
 }
 
-// The pattern of each column on its whole column below the header (below the data too, so the next push finds it set),
-// the header row as text. "General" is left as the cleared grid has it: automatic.
+// The number format of every cell of the grid, set by hand, "General" too: the header row as text, each column below the
+// header (below the data too, so the next push finds it set) as its pattern, and the columns beyond the data as
+// "General", so no format of an older layout survives anywhere.
 function setFormats(sh, formats) {
   const rows = sh.getMaxRows();
+  const extra = sh.getMaxColumns() - formats.length;
   sh.getRange(1, 1, 1, formats.length).setNumberFormat('@');
+  if (extra > 0) sh.getRange(1, formats.length + 1, rows, extra).setNumberFormat('General');
   formats.forEach((pattern, c) => {
-    if (pattern !== 'General' && rows > 1) sh.getRange(2, c + 1, rows - 1, 1).setNumberFormat(pattern);
+    if (rows > 1) sh.getRange(2, c + 1, rows - 1, 1).setNumberFormat(pattern);
   });
 }
 
