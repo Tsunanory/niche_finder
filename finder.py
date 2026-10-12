@@ -477,12 +477,13 @@ def write_xlsx(path: Path, sheets: list[tuple[str, list[float], list[list]]], ac
         tmp.unlink(missing_ok=True)
 
 
-def sheets_cell(value):
+def sheets_cell(value, pattern="General"):
     """A cell for Google Sheets, which reads text like a typed entry: a link becomes a formula, text that would run
-    as a formula (a video title like "=1+1") gets a leading apostrophe and stays text."""
+    as a formula (a video title like "=1+1") gets a leading apostrophe and stays text. A "@" column is plain text: Sheets
+    keeps every value there as it is, so nothing is changed (the apostrophe would show, a link would stay a long text)."""
     if value is None:
         return ""
-    if isinstance(value, str):
+    if isinstance(value, str) and pattern != "@":
         if value.startswith("https://"):
             return '=HYPERLINK("%s")' % value.replace('"', '""')
         if value[:1] in ("=", "+", "-", "@"):
@@ -585,7 +586,7 @@ COLUMN_HELP = {
         ),
         "Ссылка на канал": (
             "Ссылка на канал на YouTube.",
-            "https://www.youtube.com/@имя. Если у канала нет @имени, то https://www.youtube.com/channel/UC… (по ID). "
+            "Адрес вида https://www.youtube.com/@имя. Если у канала нет @имени, то https://www.youtube.com/channel/UC… (по ID). "
             "В Google-таблице это ссылка, которую можно нажать.",
             "Всегда заполнено.",
         ),
@@ -1129,9 +1130,10 @@ def sheet_bodies(sheets: list[tuple[str, list[float], list[list]]]) -> list[dict
                 log.warning("Для вкладки «%s» нет одобренных колонок: в Google-таблицу она не попадает", name)
             return None
         width = dict(zip(rows[0], widths))
+        formats = column_formats(TAB_GROUPS[key], columns)
         body = {"key": key, "name": name, "mode": mode, "widths": [width.get(header, 12) for header in columns],
-                "rows": [[sheets_cell(v) for v in row] for row in approved_rows(name, rows, columns)],
-                "formats": column_formats(TAB_GROUPS[key], columns),
+                "rows": [[sheets_cell(v, pattern) for v, pattern in zip(row, formats)] for row in approved_rows(name, rows, columns)],
+                "formats": formats,
                 "notes": [column_note(TAB_GROUPS[key], header) for header in columns]}
         return {**body, "wrap": True} if key == "help" else body
 

@@ -69,6 +69,13 @@ class HelpTest(unittest.TestCase):
                     for text in texts:
                         self.assertTrue(text.strip() and re.search("[а-яА-Я]", text), text)
 
+    def test_no_help_text_starts_like_a_link_or_a_formula(self):
+        # the workbook turns a text that starts with https:// into =HYPERLINK(...), the Google Sheet too
+        for group, columns in finder.COLUMN_HELP.items():
+            for header, texts in columns.items():
+                for text in texts:
+                    self.assertFalse(text.startswith(("https://", "=", "+", "-", "@")), (group, header, text))
+
     def test_every_group_has_a_title_and_every_pushed_tab_a_group(self):
         self.assertEqual(set(finder.HELP_TITLES), set(finder.COLUMN_HELP))
         self.assertEqual(set(finder.TAB_GROUPS.values()) - {"runs"}, set(finder.COLUMN_HELP) - {"runs"})
@@ -279,7 +286,25 @@ class LockPushTest(SheetCase):
         self.assertEqual(help_body["rows"][0], finder.HELP_HEAD)
 
 
+    def test_every_cell_of_the_help_tab_goes_out_as_written(self):
+        source = {tuple(row) for row in finder.help_sheet()[2]}
+        rows = body_of(finder.sheet_bodies(workbook()), "help")["rows"]
+        self.assertGreater(len(rows), 50)
+        for row in rows:
+            self.assertIn(tuple(row), source)
+
+
 class BodyTest(SheetCase):
+    def test_a_text_column_keeps_its_value_and_a_general_column_still_gets_the_link(self):
+        head = finder.ANOMALY_HEAD
+        title = head.index("Название топ-видео")
+        link = head.index("Ссылка на канал")
+        for text in ("- Lofi mix", "=1+1", "@home", "+7", "https://x.y/z"):
+            with mock.patch.dict(SAMPLE, {"Название топ-видео": text}):
+                row = body_of(finder.sheet_bodies(workbook()), "anomalies_1")["rows"][1]
+            self.assertEqual(row[title], text)
+            self.assertEqual(row[link], '=HYPERLINK("https://www.youtube.com/@x")')
+
     def test_the_tabs_go_in_the_order_the_owner_sees_them(self):
         bodies = finder.sheet_bodies(workbook())
         self.assertEqual([(b["key"], b["name"], b["mode"]) for b in bodies],

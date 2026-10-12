@@ -5095,6 +5095,11 @@ class SheetsCellTest(unittest.TestCase):
         for value, cell in cases:
             self.assertEqual(finder.sheets_cell(value), cell)
 
+    def test_a_text_column_is_left_as_it_is(self):
+        for value in ("https://x.y/@a", "=1+1", "-- lofi --", "+1", "@home", "plain", 7):
+            self.assertEqual(finder.sheets_cell(value, "@"), value)
+        self.assertEqual(finder.sheets_cell(None, "@"), "")
+
 
 class SheetsPushTest(RunCase):
     URL = "https://script.google.com/macros/s/ID/exec"
