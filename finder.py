@@ -1387,6 +1387,11 @@ def quota_day_start(now: datetime) -> datetime:
     return start - timedelta(hours=1) if pacific_offset(start) == 7 else start  # the offset of that midnight, not of `now`
 
 
+def wall_now() -> datetime:
+    """The clock, aware, UTC: what the crawl asks for the quota day (a run's `now` is the moment it started)."""
+    return datetime.now(timezone.utc)
+
+
 def searches_today(con: sqlite3.Connection, now: datetime) -> int:
     """Search calls that earlier runs made since the last midnight Pacific time, from the funnel (the last 24 hours when
     PACIFIC_QUOTA_DAY is off)."""
@@ -2590,8 +2595,9 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
     The walk goes on until the day's units are gone: it has no limit of units, and none of time (CRAWL_MINUTES) or of
     channels without a find (CRAWL_DRY) while those two are 0. It stops when the queue is empty, when the day's units
     are gone (units_gone(): the normal end, said once in the last log line), on another refusal (a 429: api() has
-    already made it loud), after CRAWL_ERRORS_IN_A_ROW other errors in a row, or on the owner's command: Ctrl-C, or
-    the file STOP_FILE in `folder` (looked for before each channel, deleted when honoured). Whatever ends it, the rows
+    already made it loud), after CRAWL_ERRORS_IN_A_ROW other errors in a row, when the quota day changes while it walks
+    (PACIFIC_QUOTA_DAY: the units of the new day are left to the next run; the same normal end), or on the owner's
+    command: Ctrl-C, or the file STOP_FILE in `folder` (looked for before each channel, deleted when honoured). Whatever ends it, the rows
     found are committed already and the run goes on to save the workbook and the Sheet; the channel in hand stays due
     for the next run. One such error, a 403
     on a suspended channel, a private playlist, a 500 or a timeout, only costs the channel it hit: opening a channel
@@ -2648,6 +2654,7 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
     global IN_CRAWL
     started, saved_then, opened_then = time.monotonic(), 0, 0
     stop_file = folder / STOP_FILE if folder else None
+    quota_day = quota_day_start(wall_now()) if PACIFIC_QUOTA_DAY else None
     log.info("Остановить обход: Ctrl-C или пустой файл %s в папке программы. Сам он кончается, когда кончаются "
              "единицы за сутки", STOP_FILE)
     IN_CRAWL = True
@@ -2667,6 +2674,9 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
                     stop_file.unlink(missing_ok=True)
                 except OSError:  # Windows: a held file; left, it would stop every later crawl at once
                     log.warning("Удалите файл %s сами: иначе он остановит и следующий обход", stop_file)
+                break
+            if quota_day and quota_day_start(wall_now()) != quota_day:  # new units are the next run's: they are not spent here
+                why = "квотные сутки кончились, новые единицы оставлены следующему запуску"
                 break
             _, _, heat, _, depth, _, channel_id, url, roots = heapq.heappop(queue)
             links, lists = read.get(channel_id, (None, None))

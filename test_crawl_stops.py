@@ -156,6 +156,59 @@ class CrawlStopsTest(tf.RunCase):
             self.run_finder()
         self.assertFalse(finder.IN_CRAWL)
 
+    # --- the quota day changes
+
+    QUOTA_DAY_OVER = "квотные сутки кончились, новые единицы оставлены следующему запуску"
+
+    def new_quota_day_while_opening(self, channel, clock):
+        """The clock jumps over the Pacific midnight (07:00 UTC in October) while `channel` is being opened."""
+        def jump():
+            clock[0] = NOW + timedelta(hours=5)
+        self.on_call[("channelSections", channel)] = jump
+
+    def test_a_new_quota_day_ends_the_crawl_as_the_days_units_do_and_the_new_units_are_not_spent(self):
+        self.chain(3)
+        clock = [NOW]
+        self.new_quota_day_while_opening("C_K1", clock)
+        with mock.patch.object(finder, "wall_now", lambda: clock[0]):
+            stats = self.run_finder()
+        self.assertEqual(self.opened(), ["C_seed", "C_K1"])  # K1 is finished, K2 would cost the new day's units
+        self.assertEqual(self.crawl_logs()[0], CRAWL_DONE % (2, 2, 0, self.QUOTA_DAY_OVER))
+        self.assertEqual(len([1 for _, text in self.logs if text.startswith("Обход закончен")]), 1)  # one line
+        self.assertEqual(self.errors(), [])
+        self.assertEqual(finder.REFUSALS, [])
+        self.assertEqual(set(self.snapshots()), {"C_seed", "C_K1", "C_K2"})  # what K1 gave is kept
+        self.assertEqual((stats["crawled"], stats["table"], stats["quota_hit"]), (2, True, False))
+        self.assertEqual(self.query("SELECT complete FROM runs"), [{"complete": 1}])
+        self.assertTrue((self.folder / "last_ok.txt").exists())
+        self.assertEqual(self.waiting(), ["C_K2"])  # the next run carries on from here
+        self.assertFalse(finder.IN_CRAWL)
+
+    def test_a_new_quota_day_ends_main_with_exit_code_0(self):
+        self.chain(3)
+        clock = [NOW]
+        self.new_quota_day_while_opening("C_K1", clock)
+        with mock.patch.object(finder, "wall_now", lambda: clock[0]):
+            self.run_main()  # raises SystemExit for any other exit code
+        self.assertEqual(self.errors(), [])
+        self.assertTrue(any(self.QUOTA_DAY_OVER in text for _, text in self.logs))
+
+    def test_the_same_quota_day_does_not_end_the_crawl(self):
+        self.chain(3)
+        clock = [NOW]
+        self.on_call[("channelSections", "C_K1")] = lambda: clock.__setitem__(0, NOW + timedelta(hours=3))  # 06:00 UTC: still the day of 03:00
+        with mock.patch.object(finder, "wall_now", lambda: clock[0]):
+            self.run_finder()
+        self.assertEqual(self.crawl_logs()[0], CRAWL_DONE % (4, 3, 0, QUEUE_EMPTY))
+
+    def test_without_the_pacific_quota_day_the_clock_is_not_asked(self):
+        self.chain(3)
+        clock = [NOW]
+        self.new_quota_day_while_opening("C_K1", clock)
+        with mock.patch.object(finder, "wall_now", lambda: clock[0]), mock.patch.object(finder, "PACIFIC_QUOTA_DAY", False):
+            self.run_finder()
+        self.assertEqual(self.crawl_logs()[0], CRAWL_DONE % (4, 3, 0, QUEUE_EMPTY))
+
     # --- the owner's command
 
     def test_a_stop_file_ends_the_crawl_before_the_next_channel_and_is_deleted(self):
