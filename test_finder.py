@@ -2903,7 +2903,7 @@ class FeaturedChannelsTest(unittest.TestCase):
 LIFESTYLE = "https://en.wikipedia.org/wiki/Lifestyle_(sociology)"
 CRAWL_DONE = "Обход закончен: открыто каналов %d, аномалий %d, пропущено из-за ошибок %d, остановка: %s"
 QUEUE_EMPTY = "в очереди ничего не осталось"
-BUDGET_SPENT = "исчерпан бюджет единиц (%d)"
+UNITS_GONE = "единицы за сутки кончились (%s)"  # the crawl's normal end: a 403 quotaExceeded
 CRAWL_PROGRESS = "Обход: открыто каналов %d, в очереди %d, аномалий %d, потрачено единиц %d"
 
 
@@ -3101,9 +3101,9 @@ class PlaylistCrawlTest(unittest.TestCase):
         self.assertEqual(self.read("playlists"), ["C_seed"])
 
     def test_an_unreached_channel_waits_in_the_table_for_the_next_run(self):
-        with mock.patch.object(finder, "UNITS_PER_RUN", 1):  # the seed's links, then the budget is gone
-            self.fake.sections["C_seed"] = ["C_kid"]
-            self.crawl(NOW)
+        self.fake.sections["C_seed"] = ["C_kid"]
+        self.fake.sections["C_kid"] = ("error", 403, "quotaExceeded")  # the seed's links, then the day's units are gone
+        self.crawl(NOW)
         self.assertEqual(self.con.execute("SELECT links_at FROM crawled WHERE channel_id = 'C_kid'").fetchone(), (None,))
 
 
@@ -3459,28 +3459,6 @@ class CrawlTest(RunCase):
         self.assertEqual((stats["crawled"], self.fake.sections_requested(), push.call_count), (0, [], 1))
         self.assertEqual(self.crawl_logs(), [])
 
-    def test_the_crawl_stops_once_the_run_has_spent_its_units_but_the_search_stage_does_not(self):
-        self.chain(6)
-        # the main stage spends 4 units (videos, channels, uploads, top videos); opening one channel here spends 4 more
-        # (its sections, its kid's channel, uploads and top video). The check is before each channel, with >=
-        for budget, opened in ((1, 0), (4, 0), (5, 1), (8, 1), (9, 2), (12, 2), (13, 3), (16, 3)):
-            with self.subTest(budget=budget), mock.patch.object(finder, "UNITS_PER_RUN", budget):
-                self.db.unlink(missing_ok=True)
-                self.fake.calls.clear()
-                finder.CALLS.clear()
-                self.run_finder()
-                self.assertEqual(self.fake.sections_requested(),
-                                 (["C_seed"] + ["C_K%d" % n for n in range(1, opened)]) if opened else [])
-                self.assertIn("C_seed", self.snapshots())  # the main stage never meets the budget
-                self.assertEqual(self.crawl_logs()[-1], CRAWL_DONE % (opened, opened, 0, BUDGET_SPENT % budget))
-
-    def test_searches_do_not_count_against_the_budget(self):
-        self.chain(1)
-        finder.CALLS["search"] = 100  # all the daily searches spent: the units are the other endpoints
-        with mock.patch.object(finder, "UNITS_PER_RUN", 12):
-            self.run_finder()
-        self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_K1"])
-
     def test_a_refusal_mid_crawl_stops_it_at_once_keeping_what_was_found_and_the_run_still_finishes(self):
         for code, reason in ((429, "rateLimitExceeded"), (403, "quotaExceeded")):
             with self.subTest(reason=reason):
@@ -3495,7 +3473,8 @@ class CrawlTest(RunCase):
                 self.assertEqual(set(self.snapshots()), {"C_seed", "C_K1", "C_K2"})  # the seed's kids were saved before
                 self.assertEqual((stats["crawled"], stats["table"]), (2, True))
                 self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_K1"])  # K2 is never opened
-                self.assertEqual(self.crawl_logs(), [CRAWL_DONE % (1, 2, 0, reason)])  # K1 was not opened: it failed
+                why = reason if code == 429 else UNITS_GONE % reason
+                self.assertEqual(self.crawl_logs(), [CRAWL_DONE % (1, 2, 0, why)])  # K1 was not opened: it failed
                 self.assertEqual(self.query("SELECT complete FROM runs"), [{"complete": 1}])
                 self.assertTrue((self.folder / "last_ok.txt").exists())
                 self.assertEqual(len(self.sheet(NOW)), 4)  # the sheet has them all
@@ -3510,7 +3489,8 @@ class CrawlTest(RunCase):
                 self.fake.playlists[("UULF_K2", None)] = ("error", code, reason)
                 stats = self.run_finder()
                 self.assertEqual(set(self.snapshots()), {"C_seed", "C_K1"})  # K3 is never looked at
-                self.assertEqual((stats["crawled"], self.crawl_logs()), (1, [CRAWL_DONE % (1, 1, 0, reason)]))
+                why = reason if code == 429 else UNITS_GONE % reason
+                self.assertEqual((stats["crawled"], self.crawl_logs()), (1, [CRAWL_DONE % (1, 1, 0, why)]))
 
     def test_an_error_that_is_no_refusal_skips_just_that_channel_and_the_walk_goes_on(self):
         for name in ("K1", "K2", "K3", "L1"):

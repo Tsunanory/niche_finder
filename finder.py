@@ -53,26 +53,32 @@ their long videos, in four tabs by age and by how many long videos they have.
   Each tab shows the newest run's channels that fit it. A channel is old when it was created 90 or more days before
   the run.
 - Crawl: after the search, the "featured channels" graph (channelSections.list, one unit per channel, no search quota)
-  is walked outward from the channels the search found, CRAWL_DEPTH steps far and while the run has spent fewer than
-  UNITS_PER_RUN non-search units. Channels it meets that fit as above are saved as anomalies too, with the channel
+  is walked outward from the channels the search found, CRAWL_DEPTH steps far, until the day's units are gone. Channels
+  it meets that fit as above are saved as anomalies too, with the channel
   that features them as their source ("Найден через"); a channel that does not fit is only walked on from (not when
   it hits the black list of TA or its top video's title is black-listed, nor when a young channel has no long videos).
   The white list of TA decides the order of the walk: its channels are opened first; among equals, the channels
   that were ever an anomaly come first, then those an anomaly links to,
   and the log says how many of each were opened and what they gave (CRAWL_HEAT = False: the plain order). A channel that fails
-  with an error is skipped and counted; only a refusal (below) or 5 errors in a row stop the walk.
+  with an error is skipped and counted.
   When the day's search quota is already spent and the database holds a channel to check again, the run does not
   stop: it checks the known channels again (young ones, and old ones with a recent first long video) and crawls
   from them.
   Playlists: a channel whose featured links bring no channel not met before is walked through its own playlists
   instead (playlists.list, then the first 50 videos of each of the first PLAYLIST_CAP (6)): the owners of those videos are checked like featured
   channels. The table `crawled` remembers every channel the walk queued and when its links and its playlists were
-  read: neither is read again for REVISIT_DAYS (14) days, unread links go before playlists, and a channel the unit
-  budget left unreached is picked up by the next run. No search quota is spent on any of it.
-  The walk is bounded in time too: it stops CRAWL_MINUTES (90) after it began, and after CRAWL_DRY (300) opened
-  channels in a row without a new anomaly; what it left in the queue waits in `crawled` for the next run.
+  read: neither is read again for REVISIT_DAYS (14) days, unread links go before playlists, and a channel the walk
+  left unreached is picked up by the next run. No search quota is spent on any of it.
+  The walk has no limit of time, of units or of dry channels (CRAWL_MINUTES = 0 and CRAWL_DRY = 0 are the switches for
+  a time limit and a dry-streak limit, should they come back): a run may last the whole day's units (about 10,000 calls,
+  PAUSE apart). It ends when the queue is empty; when YouTube says the day's units are gone (a 403 quotaExceeded: a
+  normal end, one INFO line, no ERROR); after CRAWL_ERRORS_IN_A_ROW (5) errors in a row (the API or the net is down);
+  after a 429 (loud, as before); or on the owner's command: Ctrl-C, or a file named `stop` (STOP_FILE) in the program
+  folder, looked for before each channel and deleted when honoured. However it ends, what it found is saved and the run
+  finishes as usual (workbook, Sheet); what it left in the queue waits in `crawled` for the next run.
 - Loud refusals: a 429 or a quota error from the API is logged as an ERROR at once, naming the limit that refused
-  (per minute: raise PAUSE; per day: the day's quota is spent), and repeated at the very end of the run. When none
+  (per minute: raise PAUSE; per day: the day's quota is spent), and repeated at the very end of the run; the crawl's
+  403 quotaExceeded is its normal end and is not one of them. When none
   of the long-video playlists could be read and 5 or more were missing, that is an ERROR too: YouTube may have dropped
   them.
 - Black list of TA (countries, languages and words of India, Pakistan, Indonesia, the Philippines and Nigeria): a
@@ -132,6 +138,7 @@ import math
 import os
 import random
 import re
+import signal
 import sqlite3
 import statistics
 import sys
@@ -228,10 +235,10 @@ API_TIME = "%Y-%m-%dT%H:%M:%SZ"
 PAUSE = 3  # seconds before every API call, searches included (the owner's pace)
 RETRIES = 2  # a call that fails for a reason that may pass (a 5xx, a dropped connection, a page that is not JSON) is made again this many times, after a longer pause; a search never; 0 turns it off
 CRAWL_DEPTH = 4  # steps of "featured channels" away from the found channels; 0 turns the crawl off
-UNITS_PER_RUN = 8000  # of the 10,000 daily non-search units: the crawl stops once the run has spent this many
-CRAWL_MINUTES = 90  # the crawl also stops this many minutes after it began: PAUSE is fixed, so the calls set the pace; 0 = no limit
-CRAWL_DRY = 300  # ... and after this many opened channels in a row without a new anomaly; 0 = never
+CRAWL_MINUTES = 0  # the crawl also stops this many minutes after it began: PAUSE is fixed, so the calls set the pace; 0 = no limit (owner's decision 2026-10-12; it was 90)
+CRAWL_DRY = 0  # ... and after this many opened channels in a row without a new anomaly; 0 = never (owner's decision 2026-10-12; it was 300)
 REVISIT_DAYS = 14  # a channel's featured links, and its playlists, are read again only this many days after the last read
+STOP_FILE = "stop"  # a file of this name in the program folder ends the crawl before its next channel (and is deleted)
 CRAWL_ERRORS_IN_A_ROW = 5  # the crawl, and the check of the channels the search found, skip a channel that fails with an error, and stop after this many in a row; 1 = stop at the first error, as before
 FROM_SEARCH = "поиск"  # the source of a channel the search phrases found (the other source is a channel's url)
 MAX_RUN_SHEETS = 90
@@ -257,6 +264,7 @@ CALLS = Counter()  # API answers that came back whole, by endpoint; per process,
 RETRIED = Counter()  # calls made again after a failure that may pass, by endpoint; said at the end of the run
 LONG_PLAYLISTS = Counter()  # long-video playlists of this process: "read" (they exist) and "missing" (a 404)
 REFUSALS: list[str] = []  # a note for every 429 or spent quota of this process, repeated at the end of the run
+IN_CRAWL = False  # True while crawl() runs: the day's units gone is then its normal end, not a refusal to shout about
 log = logging.getLogger("finder")
 logging.addLevelName(logging.INFO, "ИНФО")
 logging.addLevelName(logging.WARNING, "ВНИМАНИЕ")
@@ -754,10 +762,17 @@ def is_refusal(err: Exception) -> bool:
     return isinstance(err, urllib.error.HTTPError) and (err.code == 429 or "quota" in error_reason(err).casefold())
 
 
+def units_gone(err: Exception) -> bool:
+    """True when the API says the day's units are spent: a quota error that is no 429 and names no per-minute limit
+    (the search bucket answers with a 429, so it never counts)."""
+    return is_refusal(err) and err.code != 429 and "perminute" not in error_reason(err).casefold()
+
+
 def note_refusal(endpoint: str, err: urllib.error.HTTPError) -> None:
     """A 429 or a quota error is an ERROR line now, naming the limit and what to do, and a note that log_spend() repeats
-    at the end of the run. Any other HTTP error is left to its caller."""
-    if not is_refusal(err):
+    at the end of the run. Any other HTTP error is left to its caller. Not the day's units gone during the crawl: that
+    is where the crawl ends, and crawl() says so."""
+    if not is_refusal(err) or (IN_CRAWL and units_gone(err)):
         return
     reason = error_reason(err)  # remembered on the exception, so the callers can still ask
     note = "%s: HTTP %d, %s; до отказа запросов: поисковых %d, остальных %d; пауза %d с" % (
@@ -1806,7 +1821,7 @@ CRAWL_HEAT = True  # open the channels near an anomaly first, after the white ra
 
 
 def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist: list[str], ta: dict, white: list,
-          cutoff: datetime, run_at: str, credit: Counter | None = None) -> int:
+          cutoff: datetime, run_at: str, credit: Counter | None = None, folder: Path | None = None) -> int:
     """Walk outward from the found channels through the channels they feature, and save the new anomalies it meets:
     channels that pass check_channel (young, or old with a first long video under 90 days ago) and have a 20+ minute
     music upload, which the search phrases never turned up. Returns how many it saved.
@@ -1825,12 +1840,16 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
     Each queued channel is kept in the table `crawled` with the time its featured links and its playlists were last
     read. A channel is opened only when one of them is due (never read, or read REVISIT_DAYS days ago): its links when
     they are due, and its playlists (playlist_channels) when they are due and the links gave no channel not met before.
-    Unread links go first. The channels of the table that are due join the seeds, so a channel the budget left
+    Unread links go first. The channels of the table that are due join the seeds, so a channel the walk left
     unreached is walked by the next run, and a channel of the table is never checked again as a new one.
 
-    The walk stops when the queue is empty, when the run has spent UNITS_PER_RUN units, CRAWL_MINUTES minutes after it
-    began, after CRAWL_DRY opened channels in a row without a new anomaly, on a refusal (a 429 or a quota error: api()
-    has already made it loud), or after CRAWL_ERRORS_IN_A_ROW other errors in a row. One such error, a 403
+    The walk goes on until the day's units are gone: it has no limit of units, and none of time (CRAWL_MINUTES) or of
+    channels without a find (CRAWL_DRY) while those two are 0. It stops when the queue is empty, when the day's units
+    are gone (units_gone(): the normal end, said once in the last log line), on another refusal (a 429: api() has
+    already made it loud), after CRAWL_ERRORS_IN_A_ROW other errors in a row, or on the owner's command: Ctrl-C, or
+    the file STOP_FILE in `folder` (looked for before each channel, deleted when honoured). Whatever ends it, the rows
+    found are committed already and the run goes on to save the workbook and the Sheet; the channel in hand stays due
+    for the next run. One such error, a 403
     on a suspended channel, a private playlist, a 500 or a timeout, only costs the channel it hit: opening a channel
     (its sections and its kids' channels.list) and checking a kid (long uploads and top video) are separate steps, and
     a failed one is skipped and counted (a young kid is then dropped, an old one still walked on from). Any step that
@@ -1882,7 +1901,12 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
         if streak >= CRAWL_ERRORS_IN_A_ROW:
             raise err
 
+    global IN_CRAWL
     started, saved_then, opened_then = time.monotonic(), 0, 0
+    stop_file = folder / STOP_FILE if folder else None
+    log.info("Остановить обход: Ctrl-C или пустой файл %s в папке программы. Сам он кончается, когда кончаются "
+             "единицы за сутки", STOP_FILE)
+    IN_CRAWL = True
     try:
         while queue:
             if saved != saved_then:
@@ -1893,9 +1917,12 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
             if CRAWL_DRY and opened - opened_then >= CRAWL_DRY:
                 why = "каналов подряд без аномалий: %d" % CRAWL_DRY
                 break
-            spent = sum(CALLS.values()) - CALLS["search"]
-            if spent >= UNITS_PER_RUN:
-                why = "исчерпан бюджет единиц (%d)" % UNITS_PER_RUN
+            if stop_file and stop_file.exists():  # the owner's command: honoured once, so it does not stop the next run too
+                why = "команда владельца: файл %s" % STOP_FILE
+                try:
+                    stop_file.unlink(missing_ok=True)
+                except OSError:  # Windows: a held file; left, it would stop every later crawl at once
+                    log.warning("Удалите файл %s сами: иначе он остановит и следующий обход", stop_file)
                 break
             _, _, heat, _, depth, _, channel_id, url, roots = heapq.heappop(queue)
             links, lists = read.get(channel_id, (None, None))
@@ -1964,7 +1991,16 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
                 log.info("Обход: открыто каналов %d, в очереди %d, аномалий %d, потрачено единиц %d",
                          opened, len(queue), saved, sum(CALLS.values()) - CALLS["search"])
     except NETWORK_ERRORS as err:  # only what skip() let through: a refusal (api() made it loud) or the last allowed
-        why = error_reason(err) if is_refusal(err) else "%d ошибок подряд (%s)" % (streak, error_reason(err))
+        if units_gone(err):  # the walk's normal end: nothing was shouted, this line is all
+            why = "единицы за сутки кончились (%s)" % error_reason(err)
+        elif is_refusal(err):
+            why = error_reason(err)
+        else:
+            why = "%d ошибок подряд (%s)" % (streak, error_reason(err))
+    except KeyboardInterrupt:  # the owner's command: the rows are committed as they come, the channel in hand stays due
+        why = "команда владельца: Ctrl-C"
+    finally:
+        IN_CRAWL = False
     log.info("Обход закончен: открыто каналов %d, аномалий %d, пропущено из-за ошибок %d, остановка: %s",
              opened, saved, skipped, why)
     log.info("Плейлисты прочитаны у каналов: %d; ждут следующего запуска каналов: %d", lists_read, len(queue))
@@ -2334,8 +2370,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
         known = {cid: source or FROM_SEARCH for cid, source in con.execute(
             "SELECT channel_id, source FROM snapshots WHERE %s ORDER BY run_at" % RECHECK,
             {"cutoff": stamp(cutoff)})}
-        log.info("Известных каналов на перепроверку: %d, это около %d единиц из %d на запуск",
-                 len(known), 3 * len(known), UNITS_PER_RUN)
+        log.info("Известных каналов на перепроверку: %d, это около %d единиц", len(known), 3 * len(known))
         big, ta_channels = big_channels([cid for cid in dict.fromkeys([*found_channels, *known])
                                          if cid not in ta_seen and cid not in banned_ids], ta, white)
         ta_channels |= ta_seen
@@ -2446,7 +2481,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
         if CRAWL_DEPTH > 0 and seeds:
             write_table(folder, push=True, white_order=white_order, now=now, phrases=keywords, blocked=suggestion_blocked)
             seen = {v["channel_id"] for v in videos.values()} | set(known) | ta_channels | banned_ids
-            crawled = crawl(con, seeds, seen, blacklist, ta, white, cutoff, stamp(now), crawl_credit)
+            crawled = crawl(con, seeds, seen, blacklist, ta, white, cutoff, stamp(now), crawl_credit, folder)
             if crawl_credit:
                 with con:
                     con.executemany("UPDATE funnel SET crawl_anomalies = ? WHERE run_at = ? AND keyword = ?",
@@ -2479,6 +2514,7 @@ def log_spend() -> None:
 
 def main() -> None:
     global API_KEY, SHEETS_URL, SHEETS_TOKEN
+    signal.signal(signal.SIGINT, signal.default_int_handler)  # started in the background (nohup ... &) it ignores Ctrl-C and kill -INT
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         handlers=[logging.FileHandler(BASE / "finder.log", encoding="utf-8"), logging.StreamHandler()])
     try:
