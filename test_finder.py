@@ -5127,9 +5127,9 @@ class SheetsPushTest(RunCase):
         self.assertEqual((phrases["key"], phrases["name"], phrases["mode"], phrases["rows"][0]),
                          ("phrases", "Фразы", "replace", PHRASE_HEADER))
         self.assertEqual((suggestions["key"], suggestions["name"], suggestions["mode"], suggestions["widths"], suggestions["rows"][0]),
-                         ("suggest", "Подсказки", "replace", SUGGEST_WIDTHS, SUGGEST_HEADER))
-        self.assertEqual(suggestions["rows"], [SUGGEST_HEADER, ["western gothic", finder.label(finder.stamp(NOW))[:10],
-                                                                      2, 2, "100%", '=HYPERLINK("https://www.youtube.com/@newlofi")', 1.0, ""]])
+                         ("suggest", "Подсказки", "replace", SUGGEST_WIDTHS[:-1], SUGGEST_HEADER[:-1]))  # «В поиске с» waits for the owner
+        self.assertEqual(suggestions["rows"], [SUGGEST_HEADER[:-1], ["western gothic", finder.label(finder.stamp(NOW))[:10],
+                                                                      2, 2, "100%", '=HYPERLINK("https://www.youtube.com/@newlofi")', 1.0]])
         self.assertEqual([(t["key"], t["name"], t["mode"], t["widths"], t["rows"][0]) for t in tabs],
                          [(key, name, "replace", with_heat(ANOMALY_WIDTHS, HEAT_WIDTHS), with_heat(ANOMALY_HEADER)) for key, name in zip(TAB_KEYS, TAB_NAMES)])
         self.assertNotIn("Аномалии", [t["name"] for t in payload["sheets"]])  # the old single tab is gone

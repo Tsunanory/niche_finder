@@ -24,6 +24,8 @@ SAMPLE = {"Score": 47.0, "*": "", "Heat": 0.763, "Разгон": None, "Охва
           "Найден фразами": "a (1 видео в сутки)", "Score по просмотрам": 1046.6, "Лайков на 1000 просмотров": 0.5}
 CODE_HEADS = {**{key: finder.ANOMALY_HEAD for key, *_ in finder.ANOMALY_TABS}, "phrases": finder.PHRASE_HEAD,
               "suggest": finder.SUGGEST_HEAD, "help": finder.HELP_HEAD}
+WAITING = "В поиске с"  # the auto-keys column: in the code, listed as pending, not yet approved by the owner
+WAITING_SAID = "Новая колонка «%s» (вкладка «Подсказки») ждёт одобрения владельца: в Google-таблицу не попадает" % WAITING
 ASK_THE_OWNER = ("Новая колонка без разрешения владельца: %s. Сначала спросите владельца. Впишите заголовок в «pending» "
                  "файла sheet_columns.json и не переносите его в «approved» без слова владельца.")
 
@@ -105,6 +107,24 @@ class HelpTest(unittest.TestCase):
             self.assertIn("Заполнится", finder.COLUMN_HELP["anomalies"][header][2])
 
 
+    def test_the_auto_key_help_names_the_numbers_of_the_code(self):
+        how = finder.COLUMN_HELP["suggest"][WAITING][1]
+        for number in (finder.AUTO_KEYS_MIN_CHANNELS, finder.SUGGEST_DAYS, int(finder.AUTO_KEYS_MIN_LIFT), finder.AUTO_KEYS_PER_RUN,
+                       finder.AUTO_KEYS_MAX):
+            self.assertIn("%d" % number, how)
+        self.assertIn("{:,}".format(finder.AUTO_KEYS_MIN_VIEWS).replace(",", " "), how)
+        self.assertIn("Чёрный список ключей", finder.COLUMN_HELP["suggest"][WAITING][2])
+        self.assertEqual(finder.COLUMN_FORMATS["suggest"][WAITING], "@")
+
+    def test_the_heat_help_does_not_claim_what_a_low_heat_means_for_subscribers(self):
+        what = finder.COLUMN_HELP["anomalies"]["Heat"][0]
+        self.assertNotIn("0,25", what)
+        self.assertNotIn("не от просмотров", what)
+        for part in ("1,0 это обычный канал", "Ниже 1", "Выше 1", "«Охват» и «Разгон»"):
+            self.assertIn(part, what)
+        self.assertIn("Heat = Охват ÷ 25 × Разгон.", finder.COLUMN_HELP["anomalies"]["Heat"][1])
+
+
 class FormatsTest(SheetCase):
     def test_every_header_has_a_format_and_no_format_is_left_over(self):
         for group in ("anomalies", "phrases", "suggest", "help"):
@@ -178,14 +198,14 @@ class LockFileTest(unittest.TestCase):
     def test_the_baseline_is_still_approved_in_its_order(self):
         """The columns the live Sheet carried on 2026-10-12 (row 1 of each tab) stay approved, in that order."""
         baseline = {**{key: finder.ANOMALY_HEAD for key, *_ in finder.ANOMALY_TABS}, "phrases": finder.PHRASE_HEAD,
-                    "suggest": finder.SUGGEST_HEAD, "help": finder.HELP_HEAD}
+                    "suggest": [h for h in finder.SUGGEST_HEAD if h != WAITING], "help": finder.HELP_HEAD}
         for key, head in baseline.items():
             kept = [h for h in CONFIG[key]["approved"] if h in head]
             self.assertEqual(kept, head, key)
 
     def test_the_column_that_waits_for_the_owner_is_pending_on_the_suggest_tab(self):
-        self.assertIn("В поиске с", CONFIG["suggest"]["pending"])
-        self.assertNotIn("В поиске с", CONFIG["suggest"]["approved"])
+        self.assertIn(WAITING, CONFIG["suggest"]["pending"])
+        self.assertNotIn(WAITING, CONFIG["suggest"]["approved"])
 
     def test_every_approved_column_has_a_format_and_a_help_entry(self):
         for key, tab in CONFIG.items():
@@ -212,22 +232,23 @@ class LockPushTest(SheetCase):
             finder.sheet_bodies(sheets)  # a second push of the run: not said again
         said = [r.getMessage() for r in logs.records]
         self.assertEqual(said, ["Новая колонка «%s» (вкладка «%s») ждёт одобрения владельца: в Google-таблицу не попадает" % (fake, name)
-                                for name in ("Аномалии 1", "Аномалии 2", "Аномалии 3", "Аномалии 4")])
+                                for name in ("Аномалии 1", "Аномалии 2", "Аномалии 3", "Аномалии 4")] + [WAITING_SAID])
         clean = finder.sheet_bodies(workbook())
         self.assertEqual(bodies, clean)  # nothing of the new column, and no other column moved
         self.assertTrue(all(fake not in b["rows"][0] for b in bodies if b["mode"] != "keep"))
 
     def test_a_pending_column_is_kept_out_of_the_sheet_and_its_help(self):
-        sheets = workbook(suggest_head=[*finder.SUGGEST_HEAD, "В поиске с"])
+        self.assertIn(WAITING, finder.SUGGEST_HEAD)  # the code makes it, the owner has not said yes
         with self.assertLogs("finder", level="WARNING") as logs:
-            bodies = finder.sheet_bodies(sheets)
-        self.assertEqual([r.getMessage() for r in logs.records],
-                         ["Новая колонка «В поиске с» (вкладка «Подсказки») ждёт одобрения владельца: в Google-таблицу не попадает"])
+            bodies = finder.sheet_bodies(workbook())
+        self.assertEqual([r.getMessage() for r in logs.records], [WAITING_SAID])
         suggest = body_of(bodies, "suggest")
-        self.assertEqual(suggest["rows"][0], finder.SUGGEST_HEAD)
-        self.assertEqual([len(r) for r in suggest["rows"]], [len(finder.SUGGEST_HEAD)] * 2)
+        approved = CONFIG["suggest"]["approved"]
+        self.assertEqual(suggest["rows"][0], approved)
+        self.assertEqual([len(r) for r in suggest["rows"]], [len(approved)] * 2)
         self.assertEqual(len(suggest["formats"]), len(suggest["notes"]))
-        self.assertEqual(len(suggest["formats"]), len(finder.SUGGEST_HEAD))
+        self.assertEqual(len(suggest["formats"]), len(approved))
+        self.assertEqual(len(suggest["widths"]), len(approved))
 
     def test_an_approved_column_the_code_no_longer_makes_is_sent_empty_and_nothing_shifts(self):
         gone = "Heat"
@@ -236,7 +257,7 @@ class LockPushTest(SheetCase):
             body = body_of(finder.sheet_bodies(workbook(head)), "anomalies_1")
         self.assertEqual([r.getMessage() for r in logs.records],
                          ["Колонка «Heat» (вкладка «%s») одобрена, но скрипт её больше не делает: в Google-таблице она пустая" % name
-                          for name in ("Аномалии 1", "Аномалии 2", "Аномалии 3", "Аномалии 4")])
+                          for name in ("Аномалии 1", "Аномалии 2", "Аномалии 3", "Аномалии 4")] + [WAITING_SAID])
         whole = body_of(finder.sheet_bodies(workbook()), "anomalies_1")
         place = finder.ANOMALY_HEAD.index(gone)
         self.assertEqual(body["rows"][0], finder.ANOMALY_HEAD)
@@ -273,14 +294,16 @@ class LockPushTest(SheetCase):
             bodies = finder.sheet_bodies(workbook())
         self.assertNotIn("phrases", [b["key"] for b in bodies])
         self.assertEqual([r.getMessage() for r in logs.records],
-                         ["Для вкладки «Фразы» нет одобренных колонок: в Google-таблицу она не попадает"])
+                         ["Для вкладки «Фразы» нет одобренных колонок: в Google-таблицу она не попадает", WAITING_SAID])
 
     def test_the_help_tab_of_the_sheet_lists_only_the_columns_the_sheet_has(self):
         with self.assertLogs("finder", level="WARNING"):
-            help_body = body_of(finder.sheet_bodies(workbook(suggest_head=[*finder.SUGGEST_HEAD, "В поиске с"])), "help")
+            help_body = body_of(finder.sheet_bodies(workbook()), "help")
         columns = {(row[0], row[1]) for row in help_body["rows"][1:]}
         self.assertNotIn(("Листы запусков (только в файле)", "Вкладки"), columns)  # a column of the workbook only
-        self.assertEqual(len(help_body["rows"]) - 1, sum(len(columns) for key, columns in finder.COLUMN_HELP.items() if key != "runs"))
+        self.assertNotIn(("Подсказки", WAITING), columns)  # a pending column has no help in the Sheet either
+        self.assertEqual(len(help_body["rows"]) - 1, sum(len(columns) for key, columns in finder.COLUMN_HELP.items() if key != "runs")
+                         - len(CONFIG["suggest"]["pending"]))
         self.assertTrue(help_body["wrap"])
         self.assertEqual(help_body["formats"], ["@"] * 5)
         self.assertEqual(help_body["rows"][0], finder.HELP_HEAD)
