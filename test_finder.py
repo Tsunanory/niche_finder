@@ -2734,19 +2734,19 @@ class WorkbookTest(RunCase):
         self.run_finder(["a"], LATER)
         book = self.book()
         self.assertEqual([name for name, _ in book],
-                         ["Фразы", "Подсказки", *TAB_NAMES, finder.label(finder.stamp(LATER)), finder.label(finder.stamp(NOW))])
+                         ["Фразы", "Подсказки", *TAB_NAMES, finder.label(finder.stamp(LATER)), finder.label(finder.stamp(NOW)), "Справка"])
         self.assertEqual([rows[0] for _, rows in book],
-                         [PHRASE_HEADER, SUGGEST_HEADER, *[with_heat(ANOMALY_HEADER)] * 4, with_heat(RUN_HEADER), with_heat(RUN_HEADER)])
+                         [PHRASE_HEADER, SUGGEST_HEADER, *[with_heat(ANOMALY_HEADER)] * 4, with_heat(RUN_HEADER), with_heat(RUN_HEADER), finder.HELP_HEAD])
         active, widths = layout(self.folder / finder.TABLE)
         self.assertEqual(active, "2")  # «Аномалии 1»
         heat_widths = lambda widths: with_heat(widths, HEAT_WIDTHS)
-        self.assertEqual(widths, [PHRASE_WIDTHS, SUGGEST_WIDTHS, *[heat_widths(ANOMALY_WIDTHS)] * 4, heat_widths(RUN_WIDTHS), heat_widths(RUN_WIDTHS)])
+        self.assertEqual(widths, [PHRASE_WIDTHS, SUGGEST_WIDTHS, *[heat_widths(ANOMALY_WIDTHS)] * 4, heat_widths(RUN_WIDTHS), heat_widths(RUN_WIDTHS), finder.HELP_WIDTHS])
 
     def test_a_workbook_without_any_run_opens_on_the_phrases(self):
         with closing(sqlite3.connect(self.db)) as con:
             con.executescript(finder.SCHEMA)
         self.assertTrue(finder.write_table(self.folder))
-        self.assertEqual(self.book(), [("Фразы", [PHRASE_HEADER]), ("Подсказки", [SUGGEST_HEADER])])
+        self.assertEqual(self.book(), [("Фразы", [PHRASE_HEADER]), ("Подсказки", [SUGGEST_HEADER]), ("Справка", finder.help_sheet()[2])])
         self.assertEqual(layout(self.folder / finder.TABLE)[0], "0")
 
     def test_a_run_sheet_has_the_exact_values_and_the_link_is_a_hyperlink(self):
@@ -2828,7 +2828,7 @@ class WorkbookTest(RunCase):
                 self.run_finder(["a"], now)
         book = self.book()
         self.assertEqual([name for name, _ in book],
-                         ["Фразы", "Подсказки", *TAB_NAMES, finder.label(finder.stamp(later2)), finder.label(finder.stamp((NOW + timedelta(days=7))))])
+                         ["Фразы", "Подсказки", *TAB_NAMES, finder.label(finder.stamp(later2)), finder.label(finder.stamp((NOW + timedelta(days=7)))), "Справка"])
         self.assertEqual(len(book[0][1]), 1 + 3)  # the header and one phrase row per run
         self.assertEqual(len(self.query("SELECT * FROM runs")), 3)  # the database keeps all of them
 
@@ -2840,7 +2840,7 @@ class WorkbookTest(RunCase):
         half_a_minute = NOW + timedelta(seconds=30)
         self.run_finder(["a"], half_a_minute)
         book = self.book()
-        self.assertEqual([name for name, _ in book], ["Фразы", "Подсказки", *TAB_NAMES, finder.label(finder.stamp(NOW))])
+        self.assertEqual([name for name, _ in book], ["Фразы", "Подсказки", *TAB_NAMES, finder.label(finder.stamp(NOW)), "Справка"])
         self.assertEqual({r[URL]: r[URL + 1] for r in book[6][1][1:]}["https://www.youtube.com/@newlofi"], 2600)  # the newer run's
         self.assertEqual({r[URL]: r[URL + 1] for r in book[2][1][1:]}["https://www.youtube.com/@newlofi"], 2600)  # and its tab's
         self.assertEqual(len(book[0][1]), 1 + 1)  # both runs are in the phrases
@@ -4014,7 +4014,7 @@ class StarTest(RunCase):
         self.assertEqual(older[0][:3], ["Score", "*", "Ссылка на канал"])
         self.assertEqual({r[2]: r[1] for r in older[1:]}, stars)
         widths = layout(self.folder / finder.TABLE)[1]
-        self.assertEqual([w[:2] + w[URL:URL + 1] for w in widths[2:]], [[9, 3, 45]] * 6)  # four tabs and two run sheets
+        self.assertEqual([w[:2] + w[URL:URL + 1] for w in widths[2:-1]], [[9, 3, 45]] * 6)  # four tabs and two run sheets
 
     def test_the_google_sheet_gets_the_star_in_the_same_column(self):
         self.stored()
@@ -4644,7 +4644,7 @@ class ExcelLockTest(RunCase):
         with self.assertLogs("finder", level="INFO"):
             stats = self.run_finder(["a"], LATER)
         self.assertEqual((stats["table"], stats["idle"], stats["anomalies"], stats["quota_hit"]), (True, True, 2, False))
-        self.assertEqual([name for name, _ in self.book()], ["Фразы", "Подсказки", *TAB_NAMES, finder.label(finder.stamp(LATER)), finder.label(finder.stamp(NOW))])
+        self.assertEqual([name for name, _ in self.book()], ["Фразы", "Подсказки", *TAB_NAMES, finder.label(finder.stamp(LATER)), finder.label(finder.stamp(NOW)), "Справка"])
 
 
 class MainTest(unittest.TestCase):
@@ -5134,8 +5134,11 @@ class SheetsPushTest(RunCase):
         self.assertEqual(timeout, finder.SHEETS_TIMEOUT)
         payload = json.loads(request.data)
         self.assertEqual(payload["token"], "TOK")
-        *tabs, lists, phrases, suggestions = payload["sheets"]  # anomaly tabs, lists, phrases, suggestions
-        self.assertEqual(lists, {"key": "lists", "name": "Списки", "mode": "keep"})  # only its place is set: the content is theirs
+        *tabs, lists, phrases, suggestions, help_tab = payload["sheets"]  # anomaly tabs, lists, phrases, suggestions, help
+        self.assertEqual({k: v for k, v in lists.items() if k != "notes"},
+                         {"key": "lists", "name": "Списки", "mode": "keep"})  # only its place and its notes: the content is theirs
+        self.assertEqual((help_tab["key"], help_tab["name"], help_tab["mode"], help_tab["rows"][0]),
+                         ("help", "Справка", "replace", finder.HELP_HEAD))
         self.assertEqual((phrases["key"], phrases["name"], phrases["mode"], phrases["rows"][0]),
                          ("phrases", "Фразы", "replace", PHRASE_HEADER))
         self.assertEqual((suggestions["key"], suggestions["name"], suggestions["mode"], suggestions["widths"], suggestions["rows"][0]),
@@ -5164,7 +5167,8 @@ class SheetsPushTest(RunCase):
         newest = json.loads(self.sent[-1][0].data)["sheets"]
         self.assertEqual([(t["key"], t["name"], t["mode"]) for t in newest],
                          [*[(key, name, "replace") for key, name in zip(TAB_KEYS, TAB_NAMES)],
-                          ("lists", "Списки", "keep"), ("phrases", "Фразы", "replace"), ("suggest", "Подсказки", "replace")])
+                          ("lists", "Списки", "keep"), ("phrases", "Фразы", "replace"), ("suggest", "Подсказки", "replace"),
+                          ("help", "Справка", "replace")])
         self.assertEqual([[r[URL] for r in t["rows"][1:]] for t in newest[:4]],
                          [['=HYPERLINK("https://www.youtube.com/@newlofi")']] * 2 + [[], []])
 
