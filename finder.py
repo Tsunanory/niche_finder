@@ -53,26 +53,32 @@ their long videos, in four tabs by age and by how many long videos they have.
   Each tab shows the newest run's channels that fit it. A channel is old when it was created 90 or more days before
   the run.
 - Crawl: after the search, the "featured channels" graph (channelSections.list, one unit per channel, no search quota)
-  is walked outward from the channels the search found, CRAWL_DEPTH steps far and while the run has spent fewer than
-  UNITS_PER_RUN non-search units. Channels it meets that fit as above are saved as anomalies too, with the channel
+  is walked outward from the channels the search found, CRAWL_DEPTH steps far, until the day's units are gone. Channels
+  it meets that fit as above are saved as anomalies too, with the channel
   that features them as their source ("Найден через"); a channel that does not fit is only walked on from (not when
   it hits the black list of TA or its top video's title is black-listed, nor when a young channel has no long videos).
   The white list of TA decides the order of the walk: its channels are opened first; among equals, the channels
   that were ever an anomaly come first, then those an anomaly links to,
   and the log says how many of each were opened and what they gave (CRAWL_HEAT = False: the plain order). A channel that fails
-  with an error is skipped and counted; only a refusal (below) or 5 errors in a row stop the walk.
+  with an error is skipped and counted.
   When the day's search quota is already spent and the database holds a channel to check again, the run does not
   stop: it checks the known channels again (young ones, and old ones with a recent first long video) and crawls
   from them.
   Playlists: a channel whose featured links bring no channel not met before is walked through its own playlists
   instead (playlists.list, then the first 50 videos of each of the first PLAYLIST_CAP (6)): the owners of those videos are checked like featured
   channels. The table `crawled` remembers every channel the walk queued and when its links and its playlists were
-  read: neither is read again for REVISIT_DAYS (14) days, unread links go before playlists, and a channel the unit
-  budget left unreached is picked up by the next run. No search quota is spent on any of it.
-  The walk is bounded in time too: it stops CRAWL_MINUTES (90) after it began, and after CRAWL_DRY (300) opened
-  channels in a row without a new anomaly; what it left in the queue waits in `crawled` for the next run.
+  read: neither is read again for REVISIT_DAYS (14) days, unread links go before playlists, and a channel the walk
+  left unreached is picked up by the next run. No search quota is spent on any of it.
+  The walk has no limit of time, of units or of dry channels (CRAWL_MINUTES = 0 and CRAWL_DRY = 0 are the switches for
+  a time limit and a dry-streak limit, should they come back): a run may last the whole day's units (about 10,000 calls,
+  PAUSE apart). It ends when the queue is empty; when YouTube says the day's units are gone (a 403 quotaExceeded: a
+  normal end, one INFO line, no ERROR); after CRAWL_ERRORS_IN_A_ROW (5) errors in a row (the API or the net is down);
+  after a 429 (loud, as before); or on the owner's command: Ctrl-C, or a file named `stop` (STOP_FILE) in the program
+  folder, looked for before each channel and deleted when honoured. However it ends, what it found is saved and the run
+  finishes as usual (workbook, Sheet); what it left in the queue waits in `crawled` for the next run.
 - Loud refusals: a 429 or a quota error from the API is logged as an ERROR at once, naming the limit that refused
-  (per minute: raise PAUSE; per day: the day's quota is spent), and repeated at the very end of the run. When none
+  (per minute: raise PAUSE; per day: the day's quota is spent), and repeated at the very end of the run; the crawl's
+  403 quotaExceeded is its normal end and is not one of them. When none
   of the long-video playlists could be read and 5 or more were missing, that is an ERROR too: YouTube may have dropped
   them.
 - Black list of TA (countries, languages and words of India, Pakistan, Indonesia, the Philippines and Nigeria): a
@@ -108,9 +114,18 @@ their long videos, in four tabs by age and by how many long videos they have.
 - Suggestions: "Подсказки" ranks tag phrases shared by at least two anomaly channels over the last 14 days by how many
   times more often than the usual share their channels are anomalies ("Чаще обычного ×", smoothed with 10 pseudo-channels
   at the usual share, so a broad tag of 5 in 85 does not outrank 4 in 7), with the total matching channels, anomaly
-  share, first-seen date retained for 30 days, and one example URL. A tag that spells a phrase without spaces
-  ("outlawcountry") is not offered. It never adds a search phrase automatically. Each run logs its top five suggestions
-  (or "нет") and the share of qualified videos carrying at least one usable tag.
+  share, first-seen date retained for 30 days, and one example URL; the last column "В поиске с" holds the day an auto key
+  (below) went to the search list. A tag that spells a phrase without spaces ("outlawcountry") is not offered. Each run logs its top five suggestions (or "нет") and the share of qualified videos
+  carrying at least one usable tag.
+- Auto keys: a saved run adds the hottest suggestions to the search list (table `auto_keys`; main() appends them to the
+  owner's phrases, so the black lists drop them like any phrase). A term is added when at least 3 anomaly channels carry
+  it, at least 3 times more often than usual, the median top video of those channels has 10,000+ views, no black list
+  catches it, it is not a phrase nor holds one as whole words (case and ё/е ignored), it is not one glued word of over 8
+  letters ("rebelsoul"), and half its anomaly channels are not those of an auto key; at most 3 a run and 30 in all (a
+  key the owner black-lists does not count; AUTO_KEYS_*; AUTO_KEYS = False adds no more). The key is searched from the
+  next full run as any new phrase (a probe of 30 days, up to 2 pages) but does not lift the 20-hour pause. "Подсказки"
+  keeps it, with its date in "В поиске с"; each run logs one "Авто-ключи" line. To drop a key, put it in the black list
+  of phrases. Nothing is written to the tab "Списки".
 - Scorecard: `finder.log` includes the numbered "Итоги" lines for recent search results, topic coverage, small sets,
   key_score cohorts, channel growth/crawl counts, the phrases that took many searches without a new anomaly (Итоги 10),
   and (Итоги 11) the growth of channels with a high and a low reach.
@@ -120,7 +135,7 @@ their long videos, in four tabs by age and by how many long videos they have.
   it saves them (a crash, a closed lid, a refusal in the next stage) leaves the file, and the next run uses those pages
   instead of buying the same windows again (PENDING_FILE = "" turns it off). A saved run deletes it. The pages count
   against the budget of the run that uses them only when they were bought on its quota day.
-- A complete run (no search or channel-check error) is done at most once per 20 hours unless a phrase is new; an
+- A complete run (no search or channel-check error) is done at most once per 20 hours unless a phrase is new (not an auto key); an
   incomplete one does not count, so the next run carries on. The crawl comes after the run is saved and does not change that.
 - The last lines of a run are its summary (with the channels per tab), the API calls it spent and the long-video
   playlists it read, and, if there were any, the refusals again.
@@ -135,6 +150,7 @@ import math
 import os
 import random
 import re
+import signal
 import sqlite3
 import statistics
 import sys
@@ -217,11 +233,21 @@ SUGGEST_DAYS = 14
 SUGGEST_KEEP_DAYS = 30
 SUGGEST_SQL = "CREATE TABLE IF NOT EXISTS suggest_hits (run_at TEXT NOT NULL, term TEXT NOT NULL, channel_id TEXT NOT NULL, anomaly INTEGER NOT NULL, PRIMARY KEY (run_at, term, channel_id))"
 SUGGEST_HEAD = ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных", "Пример канала",
-                "Чаще обычного ×"]
-SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45, 14]
+                "Чаще обычного ×", "В поиске с"]
+SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45, 14, 14]
 SUGGEST_PRIOR = 10         # a tag starts with this many pseudo-channels at the usual anomaly share, so 2 of 2 does not outrank 4 of 7
 SUGGEST_BY_LIFT = True     # rank by "Чаще обычного ×"; False: by the number of anomaly channels, then their share (as before)
 SUGGEST_SQUASH = True  # a tag that spells a phrase without spaces or in another Unicode form is not offered; False = the plain substring test
+AUTO_KEYS = True           # a saved run adds hot suggestions to the search list; False = adds no more (those added stay)
+AUTO_KEYS_MIN_CHANNELS = 3  # a term is added only if this many anomaly channels carry it (last SUGGEST_DAYS days) ...
+AUTO_KEYS_MIN_LIFT = 3.0   # ... at least this many times more often than usual ("Чаще обычного ×") ...
+AUTO_KEYS_MIN_VIEWS = 10000  # ... and the median top video of those channels has this many views (else they are channels with old subscribers)
+AUTO_KEYS_PER_RUN = 3      # at most this many a run: a new phrase costs a probe of up to PROBE_PAGES searches ...
+AUTO_KEYS_MAX = 30         # ... and this many in all, a key on the black list not counted (68 phrases and 30 more need about 85 of the 100 daily searches for one page each)
+AUTO_KEYS_GLUED = 8        # a term of one word longer than this is a hashtag glued from words ("rebelsoul"), not a phrase people type
+AUTO_KEYS_OVERLAP = 0.5    # a term is skipped when this share of its anomaly channels already carries an auto key (added now or earlier)
+AUTO_SQL = ("CREATE TABLE IF NOT EXISTS auto_keys (term TEXT PRIMARY KEY, added_at TEXT NOT NULL, "
+            "anomaly_channels INTEGER NOT NULL, lift REAL NOT NULL, median_views INTEGER NOT NULL)")
 
 _STOP_WORDS = frozenset((
     "music mix playlist songs song best top new full album hour hours hr live official video audio relaxing relax "
@@ -231,10 +257,10 @@ API_TIME = "%Y-%m-%dT%H:%M:%SZ"
 PAUSE = 3  # seconds before every API call, searches included (the owner's pace)
 RETRIES = 2  # a call that fails for a reason that may pass (a 5xx, a dropped connection, a page that is not JSON) is made again this many times, after a longer pause; a search never; 0 turns it off
 CRAWL_DEPTH = 4  # steps of "featured channels" away from the found channels; 0 turns the crawl off
-UNITS_PER_RUN = 8000  # of the 10,000 daily non-search units: the crawl stops once the run has spent this many
-CRAWL_MINUTES = 90  # the crawl also stops this many minutes after it began: PAUSE is fixed, so the calls set the pace; 0 = no limit
-CRAWL_DRY = 300  # ... and after this many opened channels in a row without a new anomaly; 0 = never
+CRAWL_MINUTES = 0  # the crawl also stops this many minutes after it began: PAUSE is fixed, so the calls set the pace; 0 = no limit (owner's decision 2026-10-12; it was 90)
+CRAWL_DRY = 0  # ... and after this many opened channels in a row without a new anomaly; 0 = never (owner's decision 2026-10-12; it was 300)
 REVISIT_DAYS = 14  # a channel's featured links, and its playlists, are read again only this many days after the last read
+STOP_FILE = "stop"  # a file of this name in the program folder ends the crawl before its next channel (and is deleted)
 CRAWL_ERRORS_IN_A_ROW = 5  # the crawl, and the check of the channels the search found, skip a channel that fails with an error, and stop after this many in a row; 1 = stop at the first error, as before
 FROM_SEARCH = "поиск"  # the source of a channel the search phrases found (the other source is a channel's url)
 MAX_RUN_SHEETS = 90
@@ -260,6 +286,7 @@ CALLS = Counter()  # API answers that came back whole, by endpoint; per process,
 RETRIED = Counter()  # calls made again after a failure that may pass, by endpoint; said at the end of the run
 LONG_PLAYLISTS = Counter()  # long-video playlists of this process: "read" (they exist) and "missing" (a 404)
 REFUSALS: list[str] = []  # a note for every 429 or spent quota of this process, repeated at the end of the run
+IN_CRAWL = False  # True while crawl() runs: the day's units gone is then its normal end, not a refusal to shout about
 log = logging.getLogger("finder")
 logging.addLevelName(logging.INFO, "ИНФО")
 logging.addLevelName(logging.WARNING, "ВНИМАНИЕ")
@@ -334,6 +361,7 @@ def prepare(con: sqlite3.Connection) -> None:
     if "parent" not in {r[1] for r in con.execute("PRAGMA table_info(crawled)")}:
         con.execute("ALTER TABLE crawled ADD COLUMN parent TEXT")  # the channel whose links or playlists led here
     con.execute(SUGGEST_SQL)
+    con.execute(AUTO_SQL)
 
 
 def read_lines(path: Path) -> list[str]:
@@ -1394,10 +1422,17 @@ def is_refusal(err: Exception) -> bool:
     return isinstance(err, urllib.error.HTTPError) and (err.code == 429 or "quota" in error_reason(err).casefold())
 
 
+def units_gone(err: Exception) -> bool:
+    """True when the API says the day's units are spent: a quota error that is no 429 and names no per-minute limit
+    (the search bucket answers with a 429, so it never counts)."""
+    return is_refusal(err) and err.code != 429 and "perminute" not in error_reason(err).casefold()
+
+
 def note_refusal(endpoint: str, err: urllib.error.HTTPError) -> None:
     """A 429 or a quota error is an ERROR line now, naming the limit and what to do, and a note that log_spend() repeats
-    at the end of the run. Any other HTTP error is left to its caller."""
-    if not is_refusal(err):
+    at the end of the run. Any other HTTP error is left to its caller. Not the day's units gone during the crawl: that
+    is where the crawl ends, and crawl() says so."""
+    if not is_refusal(err) or (IN_CRAWL and units_gone(err)):
         return
     reason = error_reason(err)  # remembered on the exception, so the callers can still ask
     note = "%s: HTTP %d, %s; до отказа запросов: поисковых %d, остальных %d; пауза %d с" % (
@@ -2052,10 +2087,10 @@ def suggest_rows(videos: dict, anomaly_ids: set, run_at: str) -> list[tuple]:
     return sorted(rows, key=lambda row: (row[1], row[2]))
 
 
-def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
-    """Summarize terms by distinct channels in the recent run window."""
+def suggest_terms(con, now, phrases: list[str], blocked) -> list[dict]:
+    """The terms of the recent run window that at least SUGGEST_MIN_CHANNELS anomaly channels carry and that are neither
+    a part of a phrase nor blocked, with their counts and "Чаще обычного ×", in no order."""
     start = stamp(now - timedelta(days=SUGGEST_DAYS))
-    keep_start = stamp(now - timedelta(days=SUGGEST_KEEP_DAYS))
     end = stamp(now)
     squash = (lambda text: re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", text).casefold())) if SUGGEST_SQUASH \
         else str.casefold  # the tag "outlawcountry" is the phrase "outlaw country"
@@ -2079,9 +2114,19 @@ def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
         lift = (anomaly_channels + SUGGEST_PRIOR * usual) / (channels + SUGGEST_PRIOR) / usual
         out.append({"term": term, "added": "", "anomaly_channels": anomaly_channels, "channels": channels,
                     "share": anomaly_channels / channels, "lift": lift, "example_url": ""})
+    return out
+
+
+def suggestions(con, now, phrases: list[str], blocked, auto=()) -> list[dict]:
+    """Summarize terms by distinct channels in the recent run window. The terms in `auto` (added to the search list by
+    the finder itself) are kept beyond SUGGEST_TOP."""
+    start = stamp(now - timedelta(days=SUGGEST_DAYS))
+    keep_start = stamp(now - timedelta(days=SUGGEST_KEEP_DAYS))
+    end = stamp(now)
+    out = suggest_terms(con, now, phrases, blocked)
     order = ((lambda row: (-row["lift"], -row["anomaly_channels"], row["term"])) if SUGGEST_BY_LIFT
              else (lambda row: (-row["anomaly_channels"], -row["share"], row["term"])))
-    out = sorted(out, key=order)[:SUGGEST_TOP]
+    out = [row for n, row in enumerate(sorted(out, key=order)) if n < SUGGEST_TOP or row["term"] in auto]
     for row in out:
         first_run = con.execute(
             "SELECT MIN(run_at) FROM suggest_hits WHERE term = ? AND run_at >= ? AND run_at <= ?",
@@ -2099,11 +2144,72 @@ def suggestions(con, now, phrases: list[str], blocked) -> list[dict]:
 
 
 def suggest_sheet_of(con, now, phrases, blocked) -> tuple:
-    """Build the suggestions tab rows and display widths."""
+    """Build the suggestions tab rows and display widths. A term the finder added to the search list itself stays on the
+    tab, with the day it was added in "В поиске с"."""
+    auto = {term: label(at)[:10] for term, at in con.execute("SELECT term, added_at FROM auto_keys")}
     rows = [[row["term"], row["added"], row["anomaly_channels"], row["channels"], f"{row['share']:.0%}",
-             row["example_url"], round(row["lift"], 1)]
-            for row in suggestions(con, now, phrases, blocked)]
+             row["example_url"], round(row["lift"], 1), auto.get(row["term"], "")]
+            for row in suggestions(con, now, [p for p in phrases if p.casefold() not in auto], blocked, auto)]
     return "Подсказки", SUGGEST_WIDTHS, [SUGGEST_HEAD, *rows]
+
+
+def spaced(text: str) -> str:
+    """A phrase as " word word " in one spelling (case, Unicode form, punctuation and ё/е do not matter): `spaced(a) in
+    spaced(b)` tests for a whole-word part."""
+    return " %s " % " ".join(re.findall(r"\w+", tag_key(unicodedata.normalize("NFKC", text))))
+
+
+def pick_auto_keys(con, now, phrases: list[str], blocked) -> list[dict]:
+    """The suggestions that become search phrases (see the AUTO_KEYS_* constants), the hottest first: not blocked, not part
+    of the list (a term holding a phrase as whole words counts as the phrase), no glued hashtag, and no term whose anomaly
+    channels are mostly those of an auto key (a tag-stuffing channel network wears dozens of tags)."""
+    start, end = stamp(now - timedelta(days=SUGGEST_DAYS)), stamp(now)
+    have = [spaced(p) for p in phrases] + [spaced(t) for (t,) in con.execute("SELECT term FROM auto_keys")]
+    room = AUTO_KEYS_MAX - sum(1 for (t,) in con.execute("SELECT term FROM auto_keys") if not blocked(t))  # a key the owner black-listed frees its place
+    taken = {c for (c,) in con.execute(
+        "SELECT DISTINCT channel_id FROM suggest_hits WHERE anomaly = 1 AND run_at >= ? AND run_at <= ? "
+        "AND term IN (SELECT term FROM auto_keys)", (start, end))}  # the channels of the auto keys of earlier runs
+    picked = []
+    for row in sorted(suggest_terms(con, now, phrases, blocked),
+                      key=lambda r: (-r["lift"], -r["anomaly_channels"], r["term"])):
+        term = row["term"]
+        if len(picked) >= min(AUTO_KEYS_PER_RUN, room):
+            break
+        if (row["anomaly_channels"] < AUTO_KEYS_MIN_CHANNELS or row["lift"] < AUTO_KEYS_MIN_LIFT
+                or (" " not in term and len(term) > AUTO_KEYS_GLUED) or any(key in spaced(term) for key in have)):
+            continue
+        channels = {c for (c,) in con.execute(
+            "SELECT DISTINCT channel_id FROM suggest_hits WHERE term = ? AND anomaly = 1 AND run_at >= ? AND run_at <= ?",
+            (term, start, end))}
+        views = [v for c in channels for (v,) in con.execute(
+            "SELECT top_views FROM snapshots WHERE channel_id = ? AND top_views IS NOT NULL ORDER BY run_at DESC LIMIT 1", (c,))]
+        if not views or statistics.median(views) < AUTO_KEYS_MIN_VIEWS or len(channels & taken) >= AUTO_KEYS_OVERLAP * len(channels):
+            continue
+        taken |= channels
+        picked.append({**row, "median_views": int(statistics.median(views))})
+    return picked
+
+
+def add_auto_keys(con, now, phrases: list[str], blocked) -> list[dict]:
+    """Store what pick_auto_keys picks (they are searched from the next run on) and log the run's line about it."""
+    picked = pick_auto_keys(con, now, phrases, blocked)
+    with con:
+        con.executemany("INSERT OR IGNORE INTO auto_keys (term, added_at, anomaly_channels, lift, median_views) VALUES (?, ?, ?, ?, ?)",
+                        [(r["term"], stamp(now), r["anomaly_channels"], r["lift"], r["median_views"]) for r in picked])
+    log.info("Авто-ключи: добавлено %d%s; всего %d (убрать лишний: чёрный список ключей на вкладке «%s»)", len(picked),
+             ": " + ", ".join("%s (%d кан., ×%.1f)" % (r["term"], r["anomaly_channels"], r["lift"]) for r in picked) if picked else "",
+             con.execute("SELECT COUNT(*) FROM auto_keys").fetchone()[0], LISTS_TAB)
+    return picked
+
+
+def auto_keys_of(folder: Path, keywords: list[str]) -> list[str]:
+    """The search phrases the finder added by itself (table auto_keys), oldest first, except those the list has already."""
+    if not (folder / "finder.db").exists():
+        return []
+    have = {spaced(k) for k in keywords}
+    with closing(sqlite3.connect(folder / "finder.db")) as con:
+        prepare(con)
+        return [t for (t,) in con.execute("SELECT term FROM auto_keys ORDER BY added_at, term") if spaced(t) not in have]
 
 
 def log_scorecard() -> None:
@@ -2446,7 +2552,7 @@ CRAWL_HEAT = True  # open the channels near an anomaly first, after the white ra
 
 
 def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist: list[str], ta: dict, white: list,
-          cutoff: datetime, run_at: str, credit: Counter | None = None) -> int:
+          cutoff: datetime, run_at: str, credit: Counter | None = None, folder: Path | None = None) -> int:
     """Walk outward from the found channels through the channels they feature, and save the new anomalies it meets:
     channels that pass check_channel (young, or old with a first long video under 90 days ago) and have a 20+ minute
     music upload, which the search phrases never turned up. Returns how many it saved.
@@ -2465,12 +2571,16 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
     Each queued channel is kept in the table `crawled` with the time its featured links and its playlists were last
     read. A channel is opened only when one of them is due (never read, or read REVISIT_DAYS days ago): its links when
     they are due, and its playlists (playlist_channels) when they are due and the links gave no channel not met before.
-    Unread links go first. The channels of the table that are due join the seeds, so a channel the budget left
+    Unread links go first. The channels of the table that are due join the seeds, so a channel the walk left
     unreached is walked by the next run, and a channel of the table is never checked again as a new one.
 
-    The walk stops when the queue is empty, when the run has spent UNITS_PER_RUN units, CRAWL_MINUTES minutes after it
-    began, after CRAWL_DRY opened channels in a row without a new anomaly, on a refusal (a 429 or a quota error: api()
-    has already made it loud), or after CRAWL_ERRORS_IN_A_ROW other errors in a row. One such error, a 403
+    The walk goes on until the day's units are gone: it has no limit of units, and none of time (CRAWL_MINUTES) or of
+    channels without a find (CRAWL_DRY) while those two are 0. It stops when the queue is empty, when the day's units
+    are gone (units_gone(): the normal end, said once in the last log line), on another refusal (a 429: api() has
+    already made it loud), after CRAWL_ERRORS_IN_A_ROW other errors in a row, or on the owner's command: Ctrl-C, or
+    the file STOP_FILE in `folder` (looked for before each channel, deleted when honoured). Whatever ends it, the rows
+    found are committed already and the run goes on to save the workbook and the Sheet; the channel in hand stays due
+    for the next run. One such error, a 403
     on a suspended channel, a private playlist, a 500 or a timeout, only costs the channel it hit: opening a channel
     (its sections and its kids' channels.list) and checking a kid (long uploads and top video) are separate steps, and
     a failed one is skipped and counted (a young kid is then dropped, an old one still walked on from). Any step that
@@ -2522,7 +2632,12 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
         if streak >= CRAWL_ERRORS_IN_A_ROW:
             raise err
 
+    global IN_CRAWL
     started, saved_then, opened_then = time.monotonic(), 0, 0
+    stop_file = folder / STOP_FILE if folder else None
+    log.info("Остановить обход: Ctrl-C или пустой файл %s в папке программы. Сам он кончается, когда кончаются "
+             "единицы за сутки", STOP_FILE)
+    IN_CRAWL = True
     try:
         while queue:
             if saved != saved_then:
@@ -2533,9 +2648,12 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
             if CRAWL_DRY and opened - opened_then >= CRAWL_DRY:
                 why = "каналов подряд без аномалий: %d" % CRAWL_DRY
                 break
-            spent = sum(CALLS.values()) - CALLS["search"]
-            if spent >= UNITS_PER_RUN:
-                why = "исчерпан бюджет единиц (%d)" % UNITS_PER_RUN
+            if stop_file and stop_file.exists():  # the owner's command: honoured once, so it does not stop the next run too
+                why = "команда владельца: файл %s" % STOP_FILE
+                try:
+                    stop_file.unlink(missing_ok=True)
+                except OSError:  # Windows: a held file; left, it would stop every later crawl at once
+                    log.warning("Удалите файл %s сами: иначе он остановит и следующий обход", stop_file)
                 break
             _, _, heat, _, depth, _, channel_id, url, roots = heapq.heappop(queue)
             links, lists = read.get(channel_id, (None, None))
@@ -2604,7 +2722,16 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
                 log.info("Обход: открыто каналов %d, в очереди %d, аномалий %d, потрачено единиц %d",
                          opened, len(queue), saved, sum(CALLS.values()) - CALLS["search"])
     except NETWORK_ERRORS as err:  # only what skip() let through: a refusal (api() made it loud) or the last allowed
-        why = error_reason(err) if is_refusal(err) else "%d ошибок подряд (%s)" % (streak, error_reason(err))
+        if units_gone(err):  # the walk's normal end: nothing was shouted, this line is all
+            why = "единицы за сутки кончились (%s)" % error_reason(err)
+        elif is_refusal(err):
+            why = error_reason(err)
+        else:
+            why = "%d ошибок подряд (%s)" % (streak, error_reason(err))
+    except KeyboardInterrupt:  # the owner's command: the rows are committed as they come, the channel in hand stays due
+        why = "команда владельца: Ctrl-C"
+    finally:
+        IN_CRAWL = False
     log.info("Обход закончен: открыто каналов %d, аномалий %d, пропущено из-за ошибок %d, остановка: %s",
              opened, saved, skipped, why)
     log.info("Плейлисты прочитаны у каналов: %d; ждут следующего запуска каналов: %d", lists_read, len(queue))
@@ -2821,7 +2948,8 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
             if saved:
                 log.info("Файл %s остался от сохранённого запуска: его страницы не беру (фраз %d)", PENDING_FILE, len(saved))
                 resumed = {k: v for k, v in resumed.items() if k not in saved}
-        new_phrase = any(keyword not in memory for keyword in searched)
+            auto = {term for (term,) in con.execute("SELECT term FROM auto_keys")}
+        new_phrase = any(keyword not in memory and keyword not in auto for keyword in searched)  # an auto key waits for the next full run
         if last and not new_phrase and now - datetime.fromisoformat(last) < timedelta(hours=RUN_EVERY_HOURS):
             log.info("Ничего делать не нужно: полный поиск уже был %.1f ч назад, "
                      "следующий не раньше чем через %d ч после него",
@@ -2979,8 +3107,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
         known = {cid: source or FROM_SEARCH for cid, source in con.execute(
             "SELECT channel_id, source FROM snapshots WHERE %s ORDER BY run_at" % RECHECK,
             {"cutoff": stamp(cutoff)})}
-        log.info("Известных каналов на перепроверку: %d, это около %d единиц из %d на запуск",
-                 len(known), 3 * len(known), UNITS_PER_RUN)
+        log.info("Известных каналов на перепроверку: %d, это около %d единиц", len(known), 3 * len(known))
         big, ta_channels = big_channels([cid for cid in dict.fromkeys([*found_channels, *known])
                                          if cid not in ta_seen and cid not in banned_ids], ta, white)
         ta_channels |= ta_seen
@@ -3080,6 +3207,8 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
                                   for row in top_suggestions) or "нет"
         log.info("Подсказки: %s; видео с пригодными тегами: %d/%d (%.0f%%)", suggestion_text, tagged,
                  len(qualified), 100 * tag_share)
+        if AUTO_KEYS:
+            add_auto_keys(con, now, keywords, suggestion_blocked)
         log.info("Архианомалии этого запуска (малая выдача и в ней свежая аномалия): %s",
                  ", ".join("%s (случайно в %.0f%%)" % (k, 100 * p) for k, p in flagged.items()) or "нет")
         if video_ids or not quota_hit:
@@ -3091,7 +3220,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
         if CRAWL_DEPTH > 0 and seeds:
             write_table(folder, push=True, white_order=white_order, now=now, phrases=keywords, blocked=suggestion_blocked)
             seen = {v["channel_id"] for v in videos.values()} | set(known) | ta_channels | banned_ids
-            crawled = crawl(con, seeds, seen, blacklist, ta, white, cutoff, stamp(now), crawl_credit)
+            crawled = crawl(con, seeds, seen, blacklist, ta, white, cutoff, stamp(now), crawl_credit, folder)
             if crawl_credit:
                 with con:
                     con.executemany("UPDATE funnel SET crawl_anomalies = ? WHERE run_at = ? AND keyword = ?",
@@ -3124,6 +3253,7 @@ def log_spend() -> None:
 
 def main() -> None:
     global API_KEY, SHEETS_URL, SHEETS_TOKEN
+    signal.signal(signal.SIGINT, signal.default_int_handler)  # started in the background (nohup ... &) it ignores Ctrl-C and kill -INT
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         handlers=[logging.FileHandler(BASE / "finder.log", encoding="utf-8"), logging.StreamHandler()])
     try:
@@ -3144,6 +3274,7 @@ def main() -> None:
         if not keywords:
             log.error("Впишите фразы в %s, по одной в строке: файл пуст", BASE / "keywords.txt")
             sys.exit(1)
+        keywords = keywords + auto_keys_of(BASE, keywords)  # the owner's black list still applies: run() drops what it matches
         blacklist = lists["blacklist"]
         ta = parse_ta(lists["ta"])
         white = [(title, parse_ta(rules)) for title, rules in lists["white"]]

@@ -1,0 +1,252 @@
+"""How the crawl ends (D4): it goes on until the day's units are gone. No limit of time, of units or of dry channels;
+the day's units gone is a normal end (no ERROR); Ctrl-C and a file named `stop` end it gracefully."""
+import io
+import json
+import logging
+import signal
+import unittest
+import urllib.parse
+from datetime import timedelta
+from unittest import mock
+
+import finder
+import test_finder as tf
+from test_finder import NOW, CRAWL_DONE, QUEUE_EMPTY, UNITS_GONE, Records, http_error
+
+OWNER_STOP = "команда владельца: файл stop"
+OWNER_CTRL_C = "команда владельца: Ctrl-C"
+
+
+class UnitsGoneTest(unittest.TestCase):
+    def test_only_a_quota_error_that_is_no_429_and_no_per_minute_limit_is_the_end_of_the_days_units(self):
+        cases = [(http_error(403, "quotaExceeded"), True),
+                 (http_error(403, "quotaExceeded", "DefaultPerMinutePerProject"), False),
+                 (http_error(429, "rateLimitExceeded"), False),
+                 (http_error(429, "rateLimitExceeded", "defaultSearchListPerDayPerProject"), False),  # the search bucket
+                 (http_error(403, "accessNotConfigured"), False),
+                 (http_error(500, "backendError"), False),
+                 (TimeoutError("timed out"), False)]
+        for err, expected in cases:
+            with self.subTest(code=getattr(err, "code", None), reason=finder.error_reason(err)):
+                self.assertEqual(finder.units_gone(err), expected)
+
+
+class CrawlStopsTest(tf.RunCase):
+    """tf.CrawlTest's world (C_seed is found by the phrase "t"; add() and feature() build the rest), but through the real
+    api(): its counting and its loud refusals run, and only urlopen is a fake."""
+    add, feature, chain, crawl_logs = tf.CrawlTest.add, tf.CrawlTest.feature, tf.CrawlTest.chain, tf.CrawlTest.crawl_logs
+
+    def setUp(self):
+        super().setUp()
+        for patcher in (mock.patch.object(finder, "CRAWL_DEPTH", 4), mock.patch.object(finder, "PAUSE", 0),
+                        mock.patch.object(finder, "API_KEY", "k"),
+                        mock.patch.object(finder.urllib.request, "urlopen", self.urlopen)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for state in (finder.CALLS, finder.REFUSALS, finder.RETRIED):  # module state: api() fills it
+            state.clear()
+            self.addCleanup(state.clear)
+        self.fake = tf.FakeAPI(search={("t", None): tf.search_page(["u_seed"])})
+        self.on_call = {}  # (endpoint, channel id or playlist id) -> a function run when that call is made; it may raise
+        self.add("seed")
+
+    def urlopen(self, request, timeout=None):
+        """Answers from the FakeAPI, so api() sees what the wire would give: an answer, or an HTTPError."""
+        parsed = urllib.parse.urlparse(request.full_url)
+        endpoint = parsed.path.rsplit("/", 1)[-1]
+        params = {key: values[0] for key, values in urllib.parse.parse_qs(parsed.query).items()}
+        for key in (params.get("channelId"), params.get("playlistId")):
+            if (endpoint, key) in self.on_call:
+                self.on_call[(endpoint, key)]()
+        return io.BytesIO(json.dumps(self.fake(endpoint, **params)).encode())
+
+    def run_finder(self, now=NOW):
+        with Records() as logs:
+            stats = finder.run(["t"], [], self.folder, now, None, (), [])
+        self.logs = logs.lines
+        return stats
+
+    def errors(self):
+        return [text for level, text in self.logs if level >= logging.ERROR]
+
+    def opened(self):
+        return self.fake.sections_requested()
+
+    def waiting(self):
+        """The channels of the table whose links were never read: queued, not opened."""
+        return sorted(r["channel_id"] for r in self.query("SELECT channel_id FROM crawled WHERE links_at IS NULL"))
+
+    def test_neither_time_nor_units_nor_a_dry_streak_ends_the_crawl(self):
+        names = ["O%d" % n for n in range(320)]
+        for name in names:
+            self.add(name, age=200)  # old: walked on from, never an anomaly; 320 dry ones, the old limit was 300
+        self.feature("seed", *names)
+        finder.CALLS["videos"] = 10 ** 5  # far past the old cap of 8,000 units
+        self.run_finder()
+        self.assertEqual(self.crawl_logs()[-1], CRAWL_DONE % (321, 0, 0, QUEUE_EMPTY))
+        self.assertEqual(self.waiting(), [])
+
+    def test_the_log_says_how_to_stop_it(self):
+        self.run_finder()
+        self.assertEqual([text for _, text in self.logs if text.startswith("Остановить обход")],
+                         ["Остановить обход: Ctrl-C или пустой файл stop в папке программы. Сам он кончается, когда "
+                          "кончаются единицы за сутки"])
+
+    # --- the day's units gone
+
+    def refuse_k1(self, code, reason):
+        for name in ("K1", "K2", "K3"):
+            self.add(name)
+        self.feature("seed", "K1", "K2")
+        self.feature("K2", "K3")
+        self.fake.sections["C_K1"] = ("error", code, reason)  # opening K1 is refused
+
+    def test_the_days_units_gone_is_a_normal_end_everything_is_saved_and_nothing_is_an_error(self):
+        self.refuse_k1(403, "quotaExceeded")
+        stats = self.run_finder()
+        self.assertEqual(self.crawl_logs()[0], CRAWL_DONE % (1, 2, 0, UNITS_GONE % "quotaExceeded"))
+        self.assertEqual(self.errors(), [])  # not at the moment of the refusal ...
+        self.assertEqual(finder.REFUSALS, [])
+        with Records() as logs:
+            finder.log_spend()
+        self.assertEqual([level for level, _ in logs.lines if level >= logging.ERROR], [])  # ... and not at the end
+        self.assertEqual(set(self.snapshots()), {"C_seed", "C_K1", "C_K2"})  # what the seed's links gave is kept
+        self.assertEqual((stats["crawled"], stats["table"], stats["quota_hit"], stats["stale"]), (2, True, False, False))
+        self.assertEqual(self.query("SELECT complete FROM runs"), [{"complete": 1}])
+        self.assertTrue((self.folder / "last_ok.txt").exists())
+        self.assertEqual(len(self.sheet(NOW)), 4)  # the workbook has them all: header and three channels
+        self.assertEqual(self.waiting(), ["C_K1", "C_K2"])  # the refused channel and its sibling wait for the next run
+        self.assertFalse(finder.IN_CRAWL)
+
+    def test_the_next_run_carries_on_where_the_units_ran_out(self):
+        self.refuse_k1(403, "quotaExceeded")
+        self.run_finder()
+        del self.fake.sections["C_K1"]  # the new day: the units are back
+        self.fake.calls.clear()
+        self.run_finder(NOW + timedelta(hours=21))
+        self.assertEqual(self.waiting(), [])
+        self.assertIn("C_K3", self.snapshots(NOW + timedelta(hours=21)))
+
+    def test_a_429_in_the_crawl_stays_loud(self):
+        self.refuse_k1(429, "rateLimitExceeded")
+        self.run_finder()
+        self.assertEqual(self.crawl_logs()[0], CRAWL_DONE % (1, 2, 0, "rateLimitExceeded"))
+        self.assertEqual(len(self.errors()), 1)
+        self.assertTrue(self.errors()[0].startswith("Отказ API: channelSections: HTTP 429, rateLimitExceeded"))
+        self.assertEqual(len(finder.REFUSALS), 1)
+        with Records() as logs:
+            finder.log_spend()
+        self.assertEqual(len([1 for level, _ in logs.lines if level >= logging.ERROR]), 1)  # repeated at the end
+
+    def test_outside_the_crawl_the_days_units_gone_is_loud_as_before(self):
+        with Records() as logs:
+            finder.note_refusal("channels", http_error(403, "quotaExceeded"))
+        self.assertEqual([level for level, _ in logs.lines], [logging.ERROR])
+        self.assertEqual(len(finder.REFUSALS), 1)
+
+    def test_whatever_ends_the_crawl_the_loud_mode_is_back_after_it(self):
+        self.add("K1")
+        self.feature("seed", "K1")
+
+        def crash():
+            raise RuntimeError("not a network error")
+
+        self.on_call[("channelSections", "C_K1")] = crash
+        with self.assertRaises(RuntimeError):
+            self.run_finder()
+        self.assertFalse(finder.IN_CRAWL)
+
+    # --- the owner's command
+
+    def test_a_stop_file_ends_the_crawl_before_the_next_channel_and_is_deleted(self):
+        self.chain(3)
+        stop = self.folder / finder.STOP_FILE
+        self.on_call[("channelSections", "C_K1")] = stop.touch  # the owner leaves it while K1 is being opened
+        stats = self.run_finder()
+        self.assertEqual(self.opened(), ["C_seed", "C_K1"])  # K1 is finished, K2 is not opened
+        self.assertEqual(self.crawl_logs()[0], CRAWL_DONE % (2, 2, 0, OWNER_STOP))
+        self.assertEqual(set(self.snapshots()), {"C_seed", "C_K1", "C_K2"})
+        self.assertEqual(self.waiting(), ["C_K2"])
+        self.assertEqual((stats["crawled"], stats["table"]), (2, True))
+        self.assertEqual(self.query("SELECT complete FROM runs"), [{"complete": 1}])
+        self.assertFalse(stop.exists())  # honoured once
+        self.assertEqual(self.errors(), [])
+
+    def test_a_stop_file_left_before_the_run_stops_the_first_channel_and_does_not_stop_the_next_run(self):
+        self.chain(2)
+        (self.folder / finder.STOP_FILE).touch()
+        stats = self.run_finder()
+        self.assertEqual((self.opened(), stats["crawled"]), ([], 0))
+        self.assertEqual(self.crawl_logs()[0], CRAWL_DONE % (0, 0, 0, OWNER_STOP))
+        self.assertEqual(self.waiting(), ["C_seed"])
+        self.assertFalse((self.folder / finder.STOP_FILE).exists())
+        self.run_finder(NOW + timedelta(hours=21))
+        self.assertEqual(set(self.snapshots(NOW + timedelta(hours=21))), {"C_seed", "C_K1", "C_K2"})
+
+    def test_a_stop_file_that_cannot_be_deleted_is_a_warning_and_still_ends_the_crawl(self):
+        self.chain(2)
+        (self.folder / finder.STOP_FILE).touch()
+        with mock.patch.object(finder.Path, "unlink", side_effect=PermissionError):
+            self.run_finder()
+        self.assertEqual(self.opened(), [])
+        self.assertTrue(any(level == logging.WARNING and text.startswith("Удалите файл") for level, text in self.logs))
+
+    def test_ctrl_c_ends_the_crawl_keeps_what_was_found_and_the_run_finishes(self):
+        for name in ("K1", "K2", "K3"):
+            self.add(name)
+        self.feature("seed", "K1", "K2", "K3")
+
+        def ctrl_c():
+            raise KeyboardInterrupt
+
+        self.on_call[("playlistItems", "UULF_K2")] = ctrl_c  # the owner presses it while K2 is being checked
+        stats = self.run_finder()
+        self.assertEqual(set(self.snapshots()), {"C_seed", "C_K1"})  # K1 was saved before; K3 was never looked at
+        self.assertEqual(self.crawl_logs()[0], CRAWL_DONE % (1, 1, 0, OWNER_CTRL_C))
+        self.assertEqual((stats["crawled"], stats["table"]), (1, True))  # the workbook is written all the same
+        self.assertEqual(self.query("SELECT complete FROM runs"), [{"complete": 1}])
+        self.assertTrue((self.folder / "last_ok.txt").exists())
+        self.assertEqual(self.waiting(), ["C_K1", "C_seed"])  # the seed stays due: the next run asks it again
+        self.assertEqual(self.errors(), [])
+        self.assertFalse(finder.IN_CRAWL)
+        del self.on_call[("playlistItems", "UULF_K2")]
+        later = NOW + timedelta(hours=21)
+        self.run_finder(later)
+        self.assertEqual(set(self.snapshots(later)), {"C_seed", "C_K1", "C_K2", "C_K3"})
+
+    def test_ctrl_c_before_the_crawl_is_not_swallowed(self):
+        with mock.patch.object(finder, "search_page", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_finder()
+        self.assertFalse(finder.IN_CRAWL)
+
+    # --- main(): exit code and log
+
+    def run_main(self):
+        """main() on the temp folder, its run fixed at NOW. Returns normally for exit code 0, raises SystemExit otherwise."""
+        (self.folder / ".env").write_text("YT_API_KEY=k\n", encoding="utf-8")
+        (self.folder / "keywords.txt").write_text("t\n", encoding="utf-8")
+        real_run = finder.run
+        with (mock.patch.object(finder, "BASE", self.folder), mock.patch.object(finder, "API_KEY", None),
+              mock.patch.object(finder, "SHEETS_URL", None), mock.patch.object(finder, "SHEETS_TOKEN", None),
+              mock.patch.object(finder.logging, "basicConfig"), mock.patch.object(finder.logging, "FileHandler"),
+              mock.patch.object(finder, "run", lambda keywords, blacklist, folder, now, *a, **k:
+                                real_run(keywords, blacklist, folder, NOW, *a, **k)),
+              Records() as logs):
+            finder.main()
+        self.logs = logs.lines
+
+    def test_main_ends_with_exit_code_0_and_no_error_line_when_the_days_units_ran_out_in_the_crawl(self):
+        self.refuse_k1(403, "quotaExceeded")
+        self.run_main()
+        self.assertEqual(self.errors(), [])
+        self.assertTrue(any(text.startswith("Откройте") and "обход добавил 2" in text for _, text in self.logs))
+
+    def test_main_still_shouts_twice_about_a_429_in_the_crawl(self):
+        self.refuse_k1(429, "rateLimitExceeded")
+        self.run_main()
+        self.assertEqual([text[:10] for text in self.errors()], ["Отказ API:", "Были отказ"])  # at once, and at the end
+
+    def test_main_makes_ctrl_c_work_in_a_run_started_in_the_background(self):
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.SIG_IGN))  # as nohup ... & leaves it
+        self.run_main()
+        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)

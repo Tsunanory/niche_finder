@@ -34,8 +34,8 @@ PHRASE_HEADER = ["Дата поиска", "Фраза", "Дата добавле
 PHRASE_WIDTHS = [17, 25, 14, 11, 11, 13, 14, 12, 10, 15, 25, 19, 21, 17, 10, 10, 10, 10, 12, 16, 16, 12, 11, 11, 10, 14, 15,
                  13, 13, 10, 13]
 SUGGEST_HEADER = ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных", "Пример канала",
-                  "Чаще обычного ×"]
-SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45, 14]
+                  "Чаще обычного ×", "В поиске с"]
+SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45, 14, 14]
 ANOMALY_HEADER = ["Score", "*", "Ссылка на канал", "Подписчики", "Возраст (дни)", "Всего видео", "Просмотры топ-видео",
                   "Название топ-видео", "Дата топ-видео", "Белый список ЦА", "Найден через", "Дата добавления",
                   "Найден фразами", "Score по просмотрам", "Лайков на 1000 просмотров"]
@@ -2189,7 +2189,7 @@ class RunTest(RunCase):
                     con.execute(row)
                 self.run_finder(["a"], NOW)
                 tables = {r["name"] for r in self.query("SELECT name FROM sqlite_master WHERE type = 'table'")}
-                self.assertEqual(tables, {"runs", "snapshots", "funnel", "video_views", "suggest_hits", "crawled", "finds"})
+                self.assertEqual(tables, {"runs", "snapshots", "funnel", "video_views", "suggest_hits", "crawled", "finds", "auto_keys"})
                 self.assertEqual(set(self.snapshots()), {"C_new", "C_young"})  # the old row is gone, not migrated
 
     def test_a_blacklisted_keyword_is_never_searched(self):
@@ -2903,7 +2903,7 @@ class FeaturedChannelsTest(unittest.TestCase):
 LIFESTYLE = "https://en.wikipedia.org/wiki/Lifestyle_(sociology)"
 CRAWL_DONE = "Обход закончен: открыто каналов %d, аномалий %d, пропущено из-за ошибок %d, остановка: %s"
 QUEUE_EMPTY = "в очереди ничего не осталось"
-BUDGET_SPENT = "исчерпан бюджет единиц (%d)"
+UNITS_GONE = "единицы за сутки кончились (%s)"  # the crawl's normal end: a 403 quotaExceeded
 CRAWL_PROGRESS = "Обход: открыто каналов %d, в очереди %d, аномалий %d, потрачено единиц %d"
 
 
@@ -3101,9 +3101,9 @@ class PlaylistCrawlTest(unittest.TestCase):
         self.assertEqual(self.read("playlists"), ["C_seed"])
 
     def test_an_unreached_channel_waits_in_the_table_for_the_next_run(self):
-        with mock.patch.object(finder, "UNITS_PER_RUN", 1):  # the seed's links, then the budget is gone
-            self.fake.sections["C_seed"] = ["C_kid"]
-            self.crawl(NOW)
+        self.fake.sections["C_seed"] = ["C_kid"]
+        self.fake.sections["C_kid"] = ("error", 403, "quotaExceeded")  # the seed's links, then the day's units are gone
+        self.crawl(NOW)
         self.assertEqual(self.con.execute("SELECT links_at FROM crawled WHERE channel_id = 'C_kid'").fetchone(), (None,))
 
 
@@ -3459,28 +3459,6 @@ class CrawlTest(RunCase):
         self.assertEqual((stats["crawled"], self.fake.sections_requested(), push.call_count), (0, [], 1))
         self.assertEqual(self.crawl_logs(), [])
 
-    def test_the_crawl_stops_once_the_run_has_spent_its_units_but_the_search_stage_does_not(self):
-        self.chain(6)
-        # the main stage spends 4 units (videos, channels, uploads, top videos); opening one channel here spends 4 more
-        # (its sections, its kid's channel, uploads and top video). The check is before each channel, with >=
-        for budget, opened in ((1, 0), (4, 0), (5, 1), (8, 1), (9, 2), (12, 2), (13, 3), (16, 3)):
-            with self.subTest(budget=budget), mock.patch.object(finder, "UNITS_PER_RUN", budget):
-                self.db.unlink(missing_ok=True)
-                self.fake.calls.clear()
-                finder.CALLS.clear()
-                self.run_finder()
-                self.assertEqual(self.fake.sections_requested(),
-                                 (["C_seed"] + ["C_K%d" % n for n in range(1, opened)]) if opened else [])
-                self.assertIn("C_seed", self.snapshots())  # the main stage never meets the budget
-                self.assertEqual(self.crawl_logs()[-1], CRAWL_DONE % (opened, opened, 0, BUDGET_SPENT % budget))
-
-    def test_searches_do_not_count_against_the_budget(self):
-        self.chain(1)
-        finder.CALLS["search"] = 100  # all the daily searches spent: the units are the other endpoints
-        with mock.patch.object(finder, "UNITS_PER_RUN", 12):
-            self.run_finder()
-        self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_K1"])
-
     def test_a_refusal_mid_crawl_stops_it_at_once_keeping_what_was_found_and_the_run_still_finishes(self):
         for code, reason in ((429, "rateLimitExceeded"), (403, "quotaExceeded")):
             with self.subTest(reason=reason):
@@ -3495,7 +3473,8 @@ class CrawlTest(RunCase):
                 self.assertEqual(set(self.snapshots()), {"C_seed", "C_K1", "C_K2"})  # the seed's kids were saved before
                 self.assertEqual((stats["crawled"], stats["table"]), (2, True))
                 self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_K1"])  # K2 is never opened
-                self.assertEqual(self.crawl_logs(), [CRAWL_DONE % (1, 2, 0, reason)])  # K1 was not opened: it failed
+                why = reason if code == 429 else UNITS_GONE % reason
+                self.assertEqual(self.crawl_logs(), [CRAWL_DONE % (1, 2, 0, why)])  # K1 was not opened: it failed
                 self.assertEqual(self.query("SELECT complete FROM runs"), [{"complete": 1}])
                 self.assertTrue((self.folder / "last_ok.txt").exists())
                 self.assertEqual(len(self.sheet(NOW)), 4)  # the sheet has them all
@@ -3510,7 +3489,8 @@ class CrawlTest(RunCase):
                 self.fake.playlists[("UULF_K2", None)] = ("error", code, reason)
                 stats = self.run_finder()
                 self.assertEqual(set(self.snapshots()), {"C_seed", "C_K1"})  # K3 is never looked at
-                self.assertEqual((stats["crawled"], self.crawl_logs()), (1, [CRAWL_DONE % (1, 1, 0, reason)]))
+                why = reason if code == 429 else UNITS_GONE % reason
+                self.assertEqual((stats["crawled"], self.crawl_logs()), (1, [CRAWL_DONE % (1, 1, 0, why)]))
 
     def test_an_error_that_is_no_refusal_skips_just_that_channel_and_the_walk_goes_on(self):
         for name in ("K1", "K2", "K3", "L1"):
@@ -4274,7 +4254,7 @@ class PrepareTest(unittest.TestCase):
             finder.prepare(con)
             self.assertEqual(self.columns(con)[-len(self.LATE):], self.LATE)
             self.assertEqual({r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")},
-                             {"runs", "snapshots", "funnel", "video_views", "suggest_hits", "crawled", "finds"})
+                             {"runs", "snapshots", "funnel", "video_views", "suggest_hits", "crawled", "finds", "auto_keys"})
             self.assertEqual({r[1]: r[2] for r in con.execute("PRAGMA table_info(snapshots)")}["videos"], "INTEGER")
 
     def test_base_funnel_migrates_once_and_keeps_old_rows(self):
@@ -5149,7 +5129,7 @@ class SheetsPushTest(RunCase):
         self.assertEqual((suggestions["key"], suggestions["name"], suggestions["mode"], suggestions["widths"], suggestions["rows"][0]),
                          ("suggest", "Подсказки", "replace", SUGGEST_WIDTHS, SUGGEST_HEADER))
         self.assertEqual(suggestions["rows"], [SUGGEST_HEADER, ["western gothic", finder.label(finder.stamp(NOW))[:10],
-                                                                      2, 2, "100%", '=HYPERLINK("https://www.youtube.com/@newlofi")', 1.0]])
+                                                                      2, 2, "100%", '=HYPERLINK("https://www.youtube.com/@newlofi")', 1.0, ""]])
         self.assertEqual([(t["key"], t["name"], t["mode"], t["widths"], t["rows"][0]) for t in tabs],
                          [(key, name, "replace", with_heat(ANOMALY_WIDTHS, HEAT_WIDTHS), with_heat(ANOMALY_HEADER)) for key, name in zip(TAB_KEYS, TAB_NAMES)])
         self.assertNotIn("Аномалии", [t["name"] for t in payload["sheets"]])  # the old single tab is gone
@@ -6965,6 +6945,7 @@ class BookTest(unittest.TestCase):
 def database():
     con = sqlite3.connect(":memory:")
     con.execute(M.SUGGEST_SQL)
+    con.execute(M.AUTO_SQL)
     con.execute("""CREATE TABLE snapshots (
         run_at TEXT NOT NULL, channel_id TEXT NOT NULL, url TEXT NOT NULL,
         PRIMARY KEY (run_at, channel_id))""")
@@ -7203,11 +7184,11 @@ class SuggestSheetTests(unittest.TestCase):
 
         self.assertEqual(got, (
             "Подсказки",
-            [32, 14, 18, 13, 15, 45, 14],
+            [32, 14, 18, 13, 15, 45, 14, 14],
             [
                 ["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных",
-                 "Пример канала", "Чаще обычного ×"],
-                ["western gothic", "2026-10-10", 2, 3, "67%", "", 1.0],  # the only tag: as often as the usual share
+                 "Пример канала", "Чаще обычного ×", "В поиске с"],
+                ["western gothic", "2026-10-10", 2, 3, "67%", "", 1.0, ""],  # the only tag: as often as the usual share
             ],
         ))
         self.assertLessEqual(len(got[2]) - 1, 20)
@@ -7220,9 +7201,9 @@ class SuggestSheetTests(unittest.TestCase):
 
         self.assertEqual(got, (
             "Подсказки",
-            [32, 14, 18, 13, 15, 45, 14],
+            [32, 14, 18, 13, 15, 45, 14, 14],
             [["Подсказка", "Дата добавления", "Аномальных каналов", "Всех каналов", "Доля аномальных",
-              "Пример канала", "Чаще обычного ×"]],
+              "Пример канала", "Чаще обычного ×", "В поиске с"]],
         ))
 
 
