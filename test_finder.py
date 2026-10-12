@@ -5197,7 +5197,7 @@ class SheetsPushTest(RunCase):
             stats = self.run_finder(["a"], NOW)
         self.assertEqual([(r.levelno, r.getMessage()) for r in logs.records],
                          [(logging.WARNING, "Google-таблица: у вкладок anomalies_1, suggest не совпали списки колонок, "
-                                            "эти вкладки не записаны")])
+                                            "в таблицу ничего не записано")])
         self.assertTrue(stats["table"])
 
     def test_a_workbook_open_in_excel_does_not_stop_the_push(self):
