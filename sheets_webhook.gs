@@ -36,11 +36,15 @@ const LISTS_HINT = [  // column K
 //   channels: [...]}, the non-empty cells of the five columns of the "Списки" tab. A missing tab is created and
 //   filled from `lines`; an existing tab keeps what people wrote. `choices` are the values the column offers in a
 //   dropdown; anything else in it is flagged.
-// {sheets: [{key, name, mode, widths, rows}]}: the tabs in their final order (first = leftmost). `key` is the tab's
-//   permanent id (anomalies_1 to anomalies_4, lists, phrases), `name` the one a missing tab is created under. mode
-//   "replace" rewrites the tab every time, "once" writes it only when missing or incomplete (so a push that failed or
-//   ran twice is repaired by the next one), "keep" never touches the content, only the place. Answers
-//   "ok <tabs written>".
+// {sheets: [{key, name, mode, widths, rows, formats?, notes?, wrap?}]}: the tabs in their final order (first = leftmost).
+//   `key` is the tab's permanent id (anomalies_1 to anomalies_4, lists, phrases, suggest, help), `name` the one a missing
+//   tab is created under. mode "replace" rewrites the tab every time, "once" writes it only when missing or incomplete
+//   (so a push that failed or ran twice is repaired by the next one), "keep" never touches the content, only the
+//   place. `formats`: one Sheets number-format pattern per column ("@" text, "General" = leave the cell automatic), set
+//   on the whole column before the values go in; `notes`: one note per column, on the header cell; `wrap`: wrap the
+//   text of the tab. A body without them is written as before. A "keep" tab gets its `notes` only (when its layout is
+//   the dated one): its content is the people's. Answers "ok <tabs written>", or "columns <keys>" (nothing touched)
+//   when the formats or the notes of a tab do not match its columns.
 // A wrong token answers "forbidden".
 function doPost(e) {
   const d = JSON.parse(e.postData.contents);
@@ -50,18 +54,27 @@ function doPost(e) {
     const answer = readLists(ss, d.lists);
     return ContentService.createTextOutput(answer === 'layout' ? answer : JSON.stringify(answer));
   }
+  const wrong = d.sheets.filter(s => s.mode !== 'keep' && ['formats', 'notes'].some(k => s[k] && s[k].length !== s.rows[0].length));
+  if (wrong.length) return ContentService.createTextOutput('columns ' + wrong.map(s => s.key || s.name).join(','));
   let written = 0;
   d.sheets.forEach(s => {
-    if (s.mode === 'keep') return;
+    if (s.mode === 'keep') {
+      if (s.notes && s.notes.length === LISTS_DATED_HEAD.length) noteLists(ss, s);
+      return;
+    }
     const key = s.key || s.name;
     const found = findTab(ss, key, s.name);
     if (found && s.mode !== 'replace' && found.getLastRow() === s.rows.length) return;
     const sh = found || tabFor(ss, key, s.name);
     sh.clear();
     const cols = s.rows[0].length;
+    if (s.formats || s.notes) resetGrid(sh, s.rows.length, cols);
+    if (s.formats) setFormats(sh, s.formats);  // before the values: Sheets reads every written value under the format its cell has
     sh.getRange(1, 1, s.rows.length, cols).setValues(s.rows);
+    if (s.notes) sh.getRange(1, 1, 1, cols).setNotes([s.notes]);
     s.widths.forEach((w, c) => sh.setColumnWidth(c + 1, w * 7));  // widths are in Excel characters
     sh.getRange(1, 1, 1, cols).setFontWeight('bold');
+    if (s.wrap) sh.getRange(1, 1, s.rows.length, cols).setWrap(true).setVerticalAlignment('top');
     sh.setFrozenRows(1);
     written++;
   });
@@ -76,6 +89,32 @@ function doPost(e) {
     .filter(sh => /^(Лист|Sheet)1$/.test(sh.getName()) && sh.getLastRow() === 0 && ss.getSheets().length > 1)
     .forEach(sh => ss.deleteSheet(sh));
   return ContentService.createTextOutput('ok ' + written);
+}
+
+// Sheet.clear() leaves the number formats of an earlier layout (a date format kept in a column that now holds
+// subscribers showed 4720 as 1912-12-02), and Sheets reads every written value under the format its cell already has.
+// So a tab that comes with formats or notes is first made ready: the grid is widened if the write does not fit, and
+// every format and note of the whole grid (columns beyond the data too) is cleared.
+function resetGrid(sh, rowCount, colCount) {
+  if (sh.getMaxRows() < rowCount) sh.insertRowsAfter(sh.getMaxRows(), rowCount - sh.getMaxRows());
+  if (sh.getMaxColumns() < colCount) sh.insertColumnsAfter(sh.getMaxColumns(), colCount - sh.getMaxColumns());
+  sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).clearFormat().clearNote();
+}
+
+// The pattern of each column on its whole column below the header (below the data too, so the next push finds it set),
+// the header row as text. "General" is left as the cleared grid has it: automatic.
+function setFormats(sh, formats) {
+  const rows = sh.getMaxRows();
+  sh.getRange(1, 1, 1, formats.length).setNumberFormat('@');
+  formats.forEach((pattern, c) => {
+    if (pattern !== 'General' && rows > 1) sh.getRange(2, c + 1, rows - 1, 1).setNumberFormat(pattern);
+  });
+}
+
+// Notes on the header cells of «Списки», one per column: only when the layout is the dated one; nothing else is touched.
+function noteLists(ss, s) {
+  const sh = findTab(ss, s.key || s.name, s.name);
+  if (sh && listsLayout(sh) === 'new') sh.getRange(1, 1, 1, s.notes.length).setNotes([s.notes]);
 }
 
 // The tab with this permanent key: the sheet whose gid is stored under "tab:<key>" in Script Properties if it still
