@@ -1,0 +1,407 @@
+{
+ "briefs": [
+  "**FACTS** (pack unless marked)\n- Hits are lotteries: 10k+ rate 13–26% outlaw_country_rap, 11% nostalgia_scenes, 9–31% balearic; a hit is 27–85× the channel median.\n- Views do not convert to subs: 338k top / 4,660 subs (OCR), 206k / 1,290 (Mic Dynasty), 477k / 4,590 (Solavelle). Likes 0.5–1.2% on background genres.\n- Biggest hits land in weeks 1–4 of channel life (IMR, HCT, Sunset Lunar, Solavelle); repeats are rare after.\n- Same title gives 5–10× view spread (Mic Dynasty): impressions and thumbnail decide, not text.\n- Volume cuts the median: Azure 6.85/wk → 7.2k median; Sunset Lunar 10/wk → 1.6k.\n- Autumn is the multiplier (Porto 477k, Pennsylvania 122k); summer 326/day. Christmas: 0 of 3 christmas_oldies channels has a 10k video; 8–12h Christmas tests are 1 day old.\n- US-English comment share: outlaw 1.0, nostalgia 0.95, balearic 0.78 (ru:15), cozy_jazz none.\n- 3h videos are untested in the pack; winners run 26–125 min.\n- Outside knowledge: music/background RPM for US viewers ~$1–3, DE similar, FR lower; YPP needs 1,000 subs + 4,000 watch hours.\n\n**HIDDEN CONSTRAINT**\nSubs are the gate, not watch hours. At the pack's 0.6–1.4% views-to-subs, 1,000 subs costs ~70–170k views; one 3h hit covers hours but not subs. Outside: YouTube's July-2025 \"inauthentic content\" rule names mass-produced, minimally varied music loops; Suno outputs collide, so another user's Content ID registration can claim your video; explicit titles (OUM/OB) trigger limited ads.\n\n**FAILURE MODE**\nTemplate copies at 7–10/wk: median collapses while the old top stays. Tell: day-1 views 16–105 (OUM) or 26–79/day (Timeless Oldies) vs 450–4,500 on healthy launches; no new 10k video after month one.\n\n**RANGES**\nDay-1 views 500–4,500 healthy, <100 suppressed. Median 1.3–7.2k. Hit rate 10–30%. Cadence 3–7/wk. Likes 0.5–1.2% background / 1.8–5.6% fan. Subs per top-video views 0.6–1.4%. Length 45–125 min proven; 180+ unproven.",
+  "**1. FACTS**\n- Sample sizes are small. In Ranking C, outlaw_country_rap has n=10, nostalgia_scenes and dark_country_gothic have n=5, balearic_chillout has n=3, and the rest have n=2–3. With n≤5, the 95% interval for a niche median is about the full min–max of its channels. With n=10 it runs from the 2nd to the 9th value.\n- The scores are pulled toward 50 by n/(n+2). Undoing that gives raw C scores of about 77 for outlaw, 73 for balearic and 70 for nostalgia. The top-3 gap is under 7 points, which is inside the noise.\n- \"Channels with 10k+\" counts channels, so it rises with n. n rises with how hard a niche was searched: outlaw had 6 phrase searches and 22 anomalies, nostalgia had 0 searches of its own.\n- Views are heavy-tailed. Solavelle's Porto video holds about 80% of the views across its 7 shown videos. nostalgia's lead-channel share is 0.78; outlaw's is 0.28.\n- Momentum is under 1 in almost every niche (0.24–0.70 in the C top 5). That fits channels caught at their peak, which is regression to the mean, not proof of decline. Subs between 1k and 9.99k move in steps of 10, so over the 3–6-day window momentum carries roughly ±10–35% error.\n- Rankings are unstable across cuts. rap_classics_90s00s is #1 in B but has n=1 in C.\n\n**2. HIDDEN CONSTRAINT**\nThe dataset only holds winners: channels that reached 1k+ subs in under 90 days. It measures how big winners get. It does not measure a new channel's chance of winning, because the failures are missing. Some channels may also share an owner: Outlaw Bastards (OB) copies OUTLAW USA MIX's (OUM) title tail. Shared owners make the real n smaller than the counted n.\n\n**3. FAILURE MODE**\nThe top of a small, noisy ranking is usually overestimated (winner's curse). The early warning: the winners' hits come in their first 2–4 weeks (IMR, HCT, Sunset Lunar, Solavelle), and later uploads fall behind. Timeless Oldies' last 3 videos get 26–79 views/day against 450–1,800 for its top videos. nostalgia's hits are also autumn hits, so season may be part of the effect.\n\n**4. RANGES**\nThese are winner-only numbers; a typical new channel will likely land lower.\n- Share of videos reaching 10k+ on clean AI channels: 9–31%. The 50% at Velvet Rose comes with real artist names.\n- Typical video views (niche median of channel medians), C top 5: 1.3k–4.3k.\n- Subs/day, C top 5: 27–42.\n- YPP needs 1,000 subs plus 4,000 watch hours in 12 months. This rule is not from the data pack."
+ ],
+ "lenses": [
+  {
+   "name": "The Contrarian",
+   "model": "fable"
+  },
+  {
+   "name": "The First Principles Thinker",
+   "model": "opus"
+  },
+  {
+   "name": "The Expansionist",
+   "model": "fable"
+  },
+  {
+   "name": "The Outsider",
+   "model": "opus"
+  },
+  {
+   "name": "The Executor",
+   "model": "fable"
+  }
+ ],
+ "advice": [
+  {
+   "analysis": "Three parts of this plan have zero evidence in the pack, and none of them is the niche.\n\n1. The format. No channel ships 3 h of ~20 songs on a loop. Winners run 26–125 min (OCR 80–88, HCT 49–58, Azure exactly 120). The loopers are the weakest: EWS doubles a 38–47 min album and tops at 20.9k; Mic Dynasty reuses 34 of 121 tracklist lines and turns 206k views into 1,290 subs. Sunset Lunar's 715-min test: 834 views day 1. A loop is also the exact thing YouTube's repetitive-content rule names. Ship 70–90 min of unique audio first; test 3 h later.\n\n2. The timing. Every big hit landed Aug 24–Sep 26 (Porto 477k, OCR 338k/282k, Azure 190k, Lesley Gore 279k). You launch in November. The only winter number: States' Vermont 516/day vs its Pennsylvania autumn 2,434/day (1/5). Christmas: 0 of 3 christmas_oldies channels has a 10k video. \"Wait for Christmas\" is the worst-evidenced move in the pack.\n\n3. The copy. outlaw_country_rap is C #1 because it was searched most (6 phrases → 22 anomalies, n=10) and is most crowded (10 channels × 6.44/wk ≈ 64 videos/wk). The clone (OB copies OUM's title tail) tops at 34.5k; OUM's newest three sit at 16–105 views day 1 = suppression. Its ceiling median (45k) is the lowest of the C top 5. 0 German and 2 French comments of 271.\n\nThe C top-3 gap (72.4/64.6/63.5 at n=10/5/3) is noise. So pick the niche whose failure is not already visible in the data: dark_country_gothic. n=5, 4/5 disclose AI, 4/5 have a 10k+ video, hits came in summer (IMR Jul 28/Aug 2, HCT Aug 13–23) so no season bet, and HCT turned a 75.8k top into 2,660 subs (3.5% vs OCR 1.4%, Azure 0.77%, Solavelle 0.96%) with no profanity, no flags, no borrowed brand, and viewers asking to buy. Its flaw is a small pond (typical 1,334, fresh 75/day). YPP needs 1,000 subs; the pond covers that.",
+   "pick": "dark_country_gothic",
+   "pick_reason": "The only top-5 niche whose known failure modes are absent from the data: no season dependence (hits in Jul–Aug, n=2 handlook channels), AI disclosed on 4/5 channels and still 4/5 with 10k+, best subs-per-view in the pack (HCT 2,660 subs on a 75.8k top = 3.5%), no profanity/flags/brand needed, and the \"invent your own county\" model partitions cleanly for friends. Outlaw fails on crowding (64 videos/wk, OUM day-1 16–105), nostalgia on winter (1/5 of autumn) and a 0.78 one-hit share, balearic on a brand you cannot use. Accept the small pond; do not accept the visible failures.",
+   "top10": [
+    {
+     "niche": "dark_country_gothic",
+     "why": "n=5, 4/5 disclose AI, 4/5 with 10k+, hits in summer (no season bet), HCT 3.5% subs/top-view (best in pack), warm human comments; flaw = typical 1,334, fresh 75/day."
+    },
+    {
+     "niche": "outlaw_country_rap",
+     "why": "n=10, 10/10 with 10k+, fresh 173/day (best) — but most crowded (~64 videos/wk), ceiling median 45k (lowest of top 5), OUM day-1 16–105 = suppression, clone OB shelf 34.5k; take only as OCR-clean, never as 11th OUM."
+    },
+    {
+     "niche": "nostalgia_scenes",
+     "why": "n=5, 42.4 subs/day, Solavelle names Suno + discloses and hit 477k (your exact setup proven) — but lead share 0.78, hit rate 11%, winter = 1/5 autumn (States 516 vs 2,434/day), Christmas 0/3."
+    },
+    {
+     "niche": "blues",
+     "why": "n=3 clean, 3/3 with 10k+, typical 3,254 (pct 86), tags relaxing/study/background, en:81 of 97; no names, no season; ceiling only 35k on the clean cut."
+    },
+    {
+     "niche": "romantic_oldies_50s60s",
+     "why": "n=2 clean, typical 4,304 (best in C) — but the 50% hit rate is Velvet Rose's real names/faces; Timeless (names in tags) collapsed to 26–79/day; comments Brazil/LatAm/Korea (0.79 TA)."
+    },
+    {
+     "niche": "balearic_chillout",
+     "why": "n=3, top 190k, typical 3,904 — but 7/7 titles ride 'Cafe Del Mar' (tag #1, 2,057k views) which you cannot use; 0/3 disclose AI; ru 15 of 64 comments; momentum 0.24 (worst); summer genre in November."
+    },
+    {
+     "niche": "vintage_country_instrumental",
+     "why": "n=3, top 186k but typical 698, share 0.06, fresh 25.9/day, one '*' channel (harmonymiles); a lottery with a weak median."
+    },
+    {
+     "niche": "rock_n_roll_50s",
+     "why": "n=2, top 111k but typical 407, share 0.03; two hits and nothing underneath."
+    },
+    {
+     "niche": "relax_ambient",
+     "why": "fresh demand 660/day (highest in pack), but clean n=1 (cozyhauntednights222 1,930 subs / 80.8k top); 2 phrase searches → 0 anomalies; unverified."
+    },
+    {
+     "niche": "love_songs_70s90s",
+     "why": "Biggest market (A #1: typical 8,386, momentum 1.65, the only accelerating niche) — but clean n=1 (alwaysinlove_lil 8,410 / 1.39M), 3/6 channels 'unknown' = likely real recordings, tl:8 in comments; a bet, not a finding."
+    }
+   ]
+  },
+  {
+   "analysis": "The question puts the niche first. The data says three owner assumptions matter more than the niche does.\n\n1) Subs are the YPP gate, not views and not hours. Watch hours come easily: one 10k-view video at a 20-minute average is about 3,300 h. Subs/day is flat across the C top 4 (30–42), so the niche barely moves the gate. What moves it is whether listeners treat you as an artist or as wallpaper. Like rates show the split: identity/lyric channels get 1.7–5.6% (OUM, OB, IMR, HCT, Archive), background channels 0.5–1.2% (Azure, OCR, Mic Dynasty). Azure has 1,460 subs on a 190k video.\n\n2) The 3 h loop is the wrong unit. 20 songs is about 70 min, so a 3 h video plays each song 2–3 times. That is the \"minimal-variation repetition\" YouTube's rules name. No winner in the pack runs 180+ min: winners are 26–129 min, and the 214/503/714/715-min tests are 0–1 day old. Publish each 20-song set once, at 60–90 min, with a tracklist. None of the 28 oldies videos have one, and neither do OCR, OUM or OB.\n\n3) \"Repeat for friends\" has to mean the same pipeline with a different niche and persona for each friend. Cloned template channels on linked accounts are the termination path.\n\nThe pack only holds winners, so it cannot give a failure rate. The best proof that a new channel can win is how many separate clean-AI channels already have. In outlaw_country_rap, 10 of 10 ai_original channels have a 10k+ video (maybe 9 if OUM and OB share an owner). Its US-English comment share is 1.0 (266 of 271). 6 phrase searches found 22 anomalies, averaging 9,938 views. It shows no season effect. Its two biggest videos (OCR 338k and 282k) have no explicit words and no real names. The next-best niche has n=5. Build it like HCT: a named fictional artist and world, story songs, AI fully disclosed. HCT and Solavelle disclose and still hit 75.8k and 477k. Hits land in weeks 1–4, so the first videos need the best thumbnails and titles.",
+   "pick": "outlaw_country_rap",
+   "pick_reason": "It is the only niche where replication is proven at scale: n=10, all ai_original, all 10 with a 10k+ video. That is the strongest answer to survivorship bias. It is the most US-only audience (comment share 1.0), has the strongest phrase demand (6→22 anomalies, 9,938 avg views), shows no season effect, and its biggest videos are clean (OCR 338k and 282k: no explicit words, names or flags). Its fan-style like rates (OUM 1.8–4.7%, OB 1.9–5.6%) give the best chance at the 1,000-sub gate if the channel is built around a named fictional artist instead of a wallpaper template. Format: 20 new songs once, about 70–90 min, no loop.",
+   "top10": [
+    {
+     "niche": "outlaw_country_rap",
+     "why": "n=10, all clean AI, all 10 with a 10k+ video, US comments 1.0, 22 anomalies from 6 searches; biggest videos (OCR 338k and 282k) clean; no season effect."
+    },
+    {
+     "niche": "dark_country_gothic",
+     "why": "n=5 all ai_original, 4 with 10k+; HCT's story world gets the warmest comments (viewers ask to buy the music) and full AI disclosure; weak point: its own phrases found 0 anomalies and recent demand is 75/day."
+    },
+    {
+     "niche": "nostalgia_scenes",
+     "why": "n=5 all ai_original, US 0.95, older Americans (States), but 11% hit rate, lead-channel share 0.78 and the hits are autumn hits; launch only for the winter window."
+    },
+    {
+     "niche": "rap_classics_90s00s",
+     "why": "Rank B #1 (72.2), US 0.96, likes 2.7-3.9% at Archive; but only n=1 without real names, so the clean version (made-up groups, city + year) is untested."
+    },
+    {
+     "niche": "balearic_chillout",
+     "why": "n=3 all clean AI, all 3 with 10k+, best typical views (3,904) and top-video median (189,903), with DE and FR comments; but it is wallpaper (Azure: 1,460 subs on 190k, likes 0.6-1.2%), uses the Cafe del Mar brand in 7/7 titles, ru:15 comments."
+    },
+    {
+     "niche": "blues",
+     "why": "C n=3 all with 10k+, typical views 3,254, tops near 195k; sound sits next to dark country so the same production skills carry over; US share only 0.71."
+    },
+    {
+     "niche": "romantic_oldies_50s60s",
+     "why": "C n=2 with typical views 4,304 and 21% 10k+, but the 50% hit rate (Velvet Rose) depends on real names, and Timeless fell to 26-79 views/day."
+    },
+    {
+     "niche": "vintage_country_instrumental",
+     "why": "C n=3, top-video median 186,510 (countrylineradio 280k), but typical views only 698 and recent demand 25.9/day: a lottery, and instrumental gets few subs."
+    },
+    {
+     "niche": "folk_oldtime_gospel",
+     "why": "US 0.97 and the highest typical views in A (9,010), but only n=1 clean AI channel (appalachiangracegospel 1,100 subs / 27.5k top): an untested country neighbour."
+    },
+    {
+     "niche": "rock_n_roll_50s",
+     "why": "C n=2, both with 10k+, top 111k, US 0.79, but typical views 407 and 3% of videos at 10k+: depends on rare hits."
+    }
+   ]
+  },
+  {
+   "analysis": "Everyone will read Ranking C and pick outlaw_country_rap. Its ceiling is a 45,052 top-video median (n=10). The pack holds a niche 16x bigger that C drops only because the classifier could not read 3 of its 6 channels: love_songs_70s90s. Ranking A #1 at 84.1, 17 points clear of #2. Typical video 8,386 (3.6x outlaw), top-video median 713,900, 6/6 channels with a 10k+ video, 42% hit share, 97 subs/day (3.2x outlaw), fresh demand 632/day, TA 0.97. Momentum 1.65: of 26 niches only it and vintage_jazz (1.29) sit above 1.0; the C top-5 sit at 0.24-0.70, past peak. The clean path is proven once: alwaysinlove_lil, ai_original, 8,410 subs, 1,385,861 top. Its decade tags (70s / 80s / 90s love songs) carry 13.3-13.5M views each across 4 channels; outlaw's biggest tag carries 2.1M. Three decade tags = three friend channels on one Suno prompt family.\n\nSecond miss: the mid-century cluster (love 6, romantic 9, nostalgia 5, rock_n_roll 3, vintage_jazz 2, oldies_hits 3, cozy_jazz 2 = 30 channels) outweighs the Southern cluster (outlaw 10, gothic 5, blues 4, country_instr 4, folk 2 = 25) and yields more winners per search: romantic 3->35 anomalies, love 4->14, outlaw 6->22. nostalgia_scenes is the visual chassis for all of it: 5/5 ai_original, 477k top, fastest first-10k (pctl 100), found with 0 searches, and it localizes to the TA order (1959 Pennsylvania town, 1958 Bavarian Christmas market, 1950s Paris cafe). Its winter window is open: Solavelle's 503-min Christmas video did 1,970 views on day 1, States' winter repeat 849.\n\nThird: 3h is the watch-hour engine, 4,000 YPP hours = 1,333 full plays. And the audience wants to buy: HCT comments ask 'anything for sale?', States links Spotify. AdSense is the floor.",
+   "pick": "love_songs_70s90s",
+   "pick_reason": "Biggest ceiling in the pack (top-video median 713,900, typical 8,386, 97 subs/day, 6/6 channels with 10k+, n=6), one of only two niches still accelerating (momentum 1.65), already proven clean once (alwaysinlove_lil: ai_original, 1,385,861 top, 8,410 subs), and it splits into three friend channels by decade tag (70s/80s/90s love songs, 13.3-13.5M views each). Niche median video 90.5 min = one 20-song loop; a 3h video is two loops.",
+   "top10": [
+    {
+     "niche": "love_songs_70s90s",
+     "why": "A #1 84.1 (n=6): top-video median 713,900, typical 8,386, 6/6 with 10k+, 42% hit share, momentum 1.65, 97 subs/day; clean proof alwaysinlove_lil 1,385,861 top on 8,410 subs."
+    },
+    {
+     "niche": "nostalgia_scenes",
+     "why": "C #2 (n=5, 5/5 clean): 477k top, 42.4 subs/day (best in C top-5), fastest first-10k (pctl 100), surfaced with 0 searches; winter window open now (503-min Christmas video 1,970 views day 1); the scene localizes to US/DE/FR."
+    },
+    {
+     "niche": "romantic_oldies_50s60s",
+     "why": "Richest vein in the pack: 3 searches -> 35 anomalies (12 per search), n=9 with 8 having 10k+; in C typical 4,304 (pctl 100), fresh demand 219 (pctl 93); AI-disclosed Timeless Oldies hit 64,732 at 31% hit rate."
+    },
+    {
+     "niche": "outlaw_country_rap",
+     "why": "C #1 72.4, n=10, 10/10 with 10k+, TA 1.0 (en:266), momentum 0.7 best in C, likes 1.8-5.6% = fan audience that subscribes; only the ceiling is small (45k median top)."
+    },
+    {
+     "niche": "balearic_chillout",
+     "why": "C's best typical video (3,904) and top median (189,903); Azure: 31% hits, median 7,247, 189,903 views in 20 days (~9,495/day, fastest in all handlooks); 2h standard makes 3h natural; de/fr comments already present."
+    },
+    {
+     "niche": "dark_country_gothic",
+     "why": "n=5, 5/5 clean, 4/5 with 10k+, momentum 0.58 (2nd in C); HCT audience asks 'anything for sale?' and leaves a 42:55 timestamp on a 49-min video: a fictional-county universe is a brand with merch/Spotify upside, not a playlist."
+    },
+    {
+     "niche": "folk_oldtime_gospel",
+     "why": "Highest typical video in the entire pack (9,010, pctl 100 in A), top median 254,640, TA 0.97, 0 searches ever run; 1 clean channel at 27,541 = untouched vein in the US South."
+    },
+    {
+     "niche": "relax_ambient",
+     "why": "A #2 67.1 (n=5): fresh demand 660/day (pack high, pctl 100), 67 subs/day, 4/5 with 10k+; 2 searches -> 0 anomalies means the screener has not mined it; 1 clean channel at 80,794."
+    },
+    {
+     "niche": "vintage_country_instrumental",
+     "why": "C top median 186,510 (pctl 93) on a typical 698 = 267x lottery ratio; 3/3 clean, countrylineradio 279,921; instrumental = no lyric/vocal risk and DE/FR-ready (de, pt comments)."
+    },
+    {
+     "niche": "vintage_jazz",
+     "why": "Momentum 1.29, the only niche besides love_songs above 1.0; fresh demand 564 (pctl 92), top median 177,006, n=2; no clean channel yet, so a fictional 1940s crooner takes the whole lane."
+    }
+   ]
+  },
+  {
+   "analysis": "Fresh eyes. The rankings hide three things.\n\n1) No winner uses the owner's format. 20 Suno songs at 3.5–4.5 min each already make 70–90 min. That is the winners' length: States 72 min, OCR 80–88, HCT 49–58. A 3 h loop adds about 100 min of repeats. No channel in 9,032 uploads has proven that works. The only channel that loops is East West South (it plays the album twice). It baits with real rapper names and its top video is only 20,861. A loop is also exactly the \"repetitive content\" the policy names. Drop the loop and publish 70–120 min. If you go long anyway, pick instrumental niches, where repeats go unnoticed.\n\n2) Ranking C is not as clean as it looks. Balearic (n=3) has \"Cafe Del Mar\", a real brand, in 7 of 7 titles on both channels looked at by hand. 0 of 3 disclose AI, and viewers write thank-you notes to \"Café del Mar\". That is the same crutch as artist names. rap_classics is #1 in B only because 5 of 6 channels put real names in titles. Its clean n=1.\n\n3) Germany and France barely appear. Across the comment tallies of the top 4 niches (C1–C4), there are 0 German and 6 French comments. Build for the USA.\n\nWhich niche fits the whole spec? nostalgia_scenes (n=5, all ai_original). Solavelle already runs the owner's recipe: it names Suno, discloses AI, uses no artist names, and makes 2 h videos. It reached a 477k top and 4,590 subs. Two separate channels confirm it: States (instrumental US towns) hit 122k with US comments like \"I was 6 then\", and Nostalgic Main Street hit 110k. Subs/day is 42.4 vs 30.3 for outlaw. Weak points: hit rate 11%, lead share 0.78, and autumn is ending. Outlaw (n=10) is the safer bet on views. But it is a crowd of 10 near-copies, and its cleanest channel (OCR) has the lowest likes, 0.8–1.1%.",
+   "pick": "nostalgia_scenes",
+   "pick_reason": "It is the only niche where a winner already uses the owner's exact recipe. Solavelle names Suno, discloses AI, uses no artists and makes 2 h videos, and got a 477k top and 4,590 subs. Two more channels confirm the idea: States of Old America (122k) and Nostalgic Main Street (110k). That is 3 of 5 channels with a 100k+ top. Comments are 95% English, and States shows real older Americans reminiscing about 1959. Each video changes place, season and year, so each friend can own a separate \"world\" instead of cloning one template. Launch the US small-town instrumental line (like States) with winter and Christmas scenes now. Autumn is fading. A States winter repeat got 849 views on day 1, and Solavelle's Christmas test got 1,970. Use 70–120 min with no loop and add timestamps (none of the 4 channels checked by hand has them). Risks: hit rate 11%, one video holds about 80% of Solavelle's views, and there are almost no shared search tags, so traffic depends on YouTube recommending the videos.",
+   "top10": [
+    {
+     "niche": "nostalgia_scenes",
+     "why": "C n=5, all ai_original. Winners already match the owner's spec (Suno named, AI disclosed, 71–122 min). Tops of 477k, 122k and 110k on three different channels. Subs/day 42.4, 95% English comments, and a ready winter/Christmas window."
+    },
+    {
+     "niche": "outlaw_country_rap",
+     "why": "Strongest evidence: C n=10, all 10 have a 10k+ video, lead share 0.28, 100% English. But it is crowded with near-copies (OB copies OUM), winners run 28–88 min, a loop of lyric songs gets noticed, and the clean OCR has only 0.8–1.1% likes."
+    },
+    {
+     "niche": "dark_country_gothic",
+     "why": "Most honest niche (4 of 5 disclose AI). HCT viewers ask to buy the music and an older audience writes warm comments, a real-audience signal. Typical video is only 1,334 views and 10k+ share 0.07."
+    },
+    {
+     "niche": "balearic_chillout",
+     "why": "Best typical views in C (3,904) and 120-min videos are normal here. But every hit title leans on the real brand 'Cafe Del Mar', 0 of 3 disclose AI, Azure has only 1,460 subs after 311k views on two videos, ru:15 comments, and it is a summer product launching into winter."
+    },
+    {
+     "niche": "blues",
+     "why": "C n=3, typical 3,254, two channels near 195k tops (rabbitdust, bluescage), mostly instrumental so a loop fits. Comments only 71% English (ru:10)."
+    },
+    {
+     "niche": "romantic_oldies_50s60s",
+     "why": "C n=2 has the best typical views in C (4,304, 10k+ share 0.21). But Velvet Rose's 50% hit rate comes with real names, and Timeless Oldies dropped to 26–79 views/day."
+    },
+    {
+     "niche": "vintage_country_instrumental",
+     "why": "C n=3, tops 186k–280k, instrumental so a loop fits. But typical is only 698, share 0.06 and fresh demand 25.9: a lottery with few winning tickets."
+    },
+    {
+     "niche": "love_songs_70s90s",
+     "why": "Biggest pond: its search phrases find videos averaging 39,828 views and its tags carry 13–14M views. One ai_original channel (alwaysinlove_lil) has 1.39M top and 8,410 subs. But clean n=1 and no hand look."
+    },
+    {
+     "niche": "relax_ambient",
+     "why": "The only niche where long looped background is normal. Highest fresh demand in A (660/day), 10k+ share 0.3. But only 1 ai_original channel (1,930 subs / 80,794 top)."
+    },
+    {
+     "niche": "rock_n_roll_50s",
+     "why": "C n=2, clean, top median 111k, and it sits next to nostalgia_scenes (route-66, 1950s). Typical is 407 and share 0.03, so it is only a side line. rap_classics_90s00s is left out on purpose: its B #1 comes from real rapper names, and its clean n=1."
+    }
+   ]
+  },
+  {
+   "analysis": "Executor view: pick the niche where Monday morning is already written down. That is outlaw_country_rap. n=10, all ai_original, 10/10 channels have a 10k+ video, hit share 13–26%, median 1.3–4k, US-English comments 1.0. The handlook gives the full build: 80–90 min road mix, one fixed thumbnail (bearded man, pickup, dog, sunset, 2-word blackletter title), title formula \"New Country Rap Road Mix 2026 | Thing, Feeling & Road Word\", 6–7 uploads/wk. The biggest clean hit (OCR 338k) had no profanity, no flags. Day-1 health is measurable: OCR did 4,516 on 12 Oct; the dead copies (OUM) do 16–105. Subs/day median 30.3, so 1,000 subs is ~33 days at winner pace; smallest channel OB still hit 1,800. No season dependency: hits landed Aug–Sep and new uploads still start healthy in October.\n\nTwo execution notes. Length: 3 h is untested everywhere in the pack; winners run 26–125 min, OCR median 86. Ship 85 min for videos 1–4, test 3 h as video 5, keep whichever day-1 number wins. Volume: 20 new songs per video x 6/wk is 120 Suno downloads a week; that is the real bottleneck, not ideas. Budget it before launch.\n\nWhy not the others first: nostalgia_scenes (n=5) is 11% hit, 0.78 lead-channel share, and autumn-driven; the window is closing, next step is a Christmas test with 1 day of data. balearic_chillout (n=3) has the best typical video (3,904) and 31% hits at Azure, but 0.78 TA with ru:15, and every title leans on the Cafe Del Mar brand. Both are fine second channels for friends. rap_classics_90s00s clean path is n=1: a test, not a plan. love_songs_70s90s ai_original is n=1: a hunch.\n\nFirst step tomorrow: 20 hick-hop tracks, 1 thumbnail, 85-min upload, AI disclosure line, timecodes. Judge day-1 views against 450–4,500.",
+   "pick": "outlaw_country_rap",
+   "pick_reason": "Largest clean sample (n=10, 10/10 with a 10k+ video), US audience 1.0, no season effect, and the recipe is fully specified (length 80–90 min, thumbnail, title formula, cadence 6–7/wk), so launch needs no guessing: 20 tracks, 1 thumbnail, 85-min upload, measure day-1 views vs 450–4,500.",
+   "top10": [
+    {
+     "niche": "outlaw_country_rap",
+     "why": "n=10 ai_original, 10/10 channels with 10k+, hit share 13–26%, US comments 1.0, complete build recipe; the only niche with no open question before upload #1."
+    },
+    {
+     "niche": "balearic_chillout",
+     "why": "n=3 ai_original, best typical video in C (median 3,904), Azure 31% hits at 6.85/wk, instrumental so no lyric/vocal risk; drop the Cafe Del Mar brand and it is a copy-paste launch."
+    },
+    {
+     "niche": "nostalgia_scenes",
+     "why": "n=5 ai_original, Solavelle already proves Suno on a 477k hit, but 11% hit rate and autumn-driven; start the instrumental 1958-town line for winter/Christmas, not now as channel #1."
+    },
+    {
+     "niche": "dark_country_gothic",
+     "why": "n=5, 4/5 with 10k+, HCT path is the cleanest on policy (full AI disclosure, 12 tracks/50 min with timecodes, warm older audience); median only 1,334 so slower to subs."
+    },
+    {
+     "niche": "romantic_oldies_50s60s",
+     "why": "C n=2 with median 4,304 and 21% hit share; female-vocal Suno ballads at 45–55 min are easy to make, but the 50% hit channel (Velvet Rose) used real names, so the clean path is thin."
+    },
+    {
+     "niche": "blues",
+     "why": "n=3 ai_original, 3/3 with 10k+, median 3,254, 15% share; doable with slide guitar/harmonica prompts, but ru:10 in comments dilutes the US target."
+    },
+    {
+     "niche": "vintage_country_instrumental",
+     "why": "n=3 ai_original, top 186,510 shows a ceiling and instrumental is cheapest to produce; median 698 means a low floor and slow subs."
+    },
+    {
+     "niche": "rap_classics_90s00s",
+     "why": "B #1 (n=6, median 4,729) but 5/6 ride real artist names; the clean fictional-group version is n=1, so it is a test video, not a channel plan."
+    },
+    {
+     "niche": "rock_n_roll_50s",
+     "why": "n=2 ai_original, 2/2 with 10k+, top 111k, but median 407; a lottery ticket with a known title/thumbnail style."
+    },
+    {
+     "niche": "love_songs_70s90s",
+     "why": "A #1 (n=6, top median 713,900) and one ai_original channel hit 1.39M, but that is n=1; worth one side test, not a launch."
+    }
+   ]
+  }
+ ],
+ "order": [
+  "The Expansionist",
+  "The Executor",
+  "The Contrarian",
+  "The Outsider",
+  "The First Principles Thinker"
+ ],
+ "reviews": [
+  "**1. Strongest: E.** Its numbers check out against the pack: 10k views × 20 min ≈ 3,333 h; likes 1.7–5.6% on fan channels vs 0.5–1.2% on background channels; 266 of 271 comments in English. It is the only one that names the real gate, which is subs. Subs/day is flat at 30–42 across the C top 4. It also drops the loop on evidence, flags that OUM and OB may share an owner, and gives each friend a different niche. Flaw: \"no season effect\" is unproven. B makes the same pick and is less critical.\n\n**2. Biggest blind spot: A.** love_songs_70s90s has 3 unknown, 1 covers, 1 compilation and 1 ai_original channel, and 0 disclose AI. Its 713,900 top median, 8,386 typical views and 1.65 momentum come from channels that probably use real recordings. The clean version is n=1. Calling \"unknown\" a classifier failure is spin. A also reads relax's 2 searches → 0 anomalies as \"unmined\", but it was searched and nothing was found. Its three decade-clone friend channels are the linked-template pattern the pack warns can get all channels terminated. Runner-up C: \"every big hit landed Aug 24–Sep 26\" is false (Sunset Lunar 249k on Jul 26, OUM 272k on Aug 17). HCT's 3.5% subs per top view is an artifact of a small top video (OB scores 5.2%).\n\n**3. All five missed:**\n- Season and channel age are confounded. Every channel started in Jul–Aug, so every hit is both late summer/autumn and weeks 1–4. B/E's \"no season effect\", C's \"summer hits\" and A/D's \"winter window\" cannot be tested here. States' autumn and winter videos were both uploaded in August.\n- Sunset Lunar is the only long-format evidence: median 152 min and 1,638 median views, vs Azure at 120 min and 7,247.\n- No one planned for Content ID claims from colliding Suno songs.",
+  "**1. Strongest: E.** Every number checks (likes 1.7–5.6% fan vs 0.5–1.2% background, 266/271 US, winners 26–129 min, Azure 1,460 subs/190k). It names the real gate (subs, not hours), kills the loop on policy grounds, and alone treats \"friends\" as a linked-account termination risk. B is a close second as a build sheet. Both claim outlaw has \"no season effect\" — but every outlaw hit is Aug–Sep; there is zero winter data.\n\n**2. Biggest blind spot: A.** love_songs_70s90s clean n=1. The 3 \"unknown\" channels (blossomheartmusic 36k subs/2.5M top) are almost surely real recordings, so the 13M-view tags measure demand for real songs, not Suno. A's \"three friend channels on one prompt family\" is exactly the template network the policy terminates. A also cites \"1958 Bavarian Christmas market\" and \"1950s Paris cafe\" — neither is in the files. (C errs too: HCT 3.5% is not best subs/top-view; OB is 5.2%, and the ratio rewards small tops.)\n\n**3. All five missed:** (a) Content ID — Suno outputs collide; a loop triples match surface. (b) TA evidence is contaminated: handlooks flag templated/bot/owner comments on OCR, OUM, OB, Timeless, States, Archive, Mic Dynasty. (c) Velvet Rose and Timeless Oldies share a creation date (2026-07-07) — like OUM/OB, shared owners shrink n. (d) No kill rule: hits land weeks 1–4, so set \"N videos, no 10k → switch.\"",
+  "**1. Strongest: E.** It is the only response that ties the pick to the real YPP gate, which is subscribers. Subs/day is flat across the C top 4 (30.3–42.4), so the niche choice barely moves it. Watch hours come easily: 10k views × 20 min ≈ 3,333 h. E also rejects the 3 h loop with evidence: winners run 26–129 min, and the EWS album played twice tops out at 20,861. It flags that friend channels on linked accounts risk termination, and it answers survivorship directly (10/10 ai_original channels with a 10k+ video). Flaw: its hope on subs rests on the OUM/OB like rates (1.8–5.6%). Those are the explicit channels E itself says not to copy. Clean OCR sits at 0.8–1.1%.\n\n**2. Biggest blind spot: A.** It picks from Ranking A. There, love_songs' numbers come from 3 unknown, 1 covers and 1 artist_compilation channel, with AI disclosed 0 and clean n=1. The 13.3–13.5M decade tags are demand for real hits, which a no-names Suno channel cannot serve. A also reads relax_ambient's \"2 → 0 anomalies\" as \"not mined\", but it was searched and nothing was found. Its \"highest typical video\" for folk (9,010) comes from a covers channel. Runner-up: C. Its \"winter = 1/5 of autumn\" uses a Vermont video uploaded Aug 28. Its \"all big hits Aug 24–Sep 26\" ignores Sunset Lunar 249k (Jul 26) and IMR 133k (Aug 2).\n\n**3. All five missed** the pack's Suno warning: outputs can collide between users, and there is no guaranteed copyright. Copying genre, BPM, key and mood next to 10 near-copy AI channels is the worst setup for Content ID claims. None proposed testing 2–3 niches with a day-1 kill rule, though C and A call the top-3 gap noise.",
+  "**1. Strongest: E.** Its numbers check (likes OUM 1.8–4.7% vs OCR 0.8–1.1%; en 266/271; OCR 338k/282k clean). It is the only one that ties the pick to the real gate (subs, not hours), kills the loop, flags the OUM/OB shared-owner caveat, and treats friends as separate niches, not clones. B is a close second: best execution plan, has a day-1 kill number.\n\n**2. Biggest blind spot: A.** love_songs_70s90s is A #1 on 3 \"unknown\" + 1 artist_compilation + 1 covers channel; the 13M-view decade tags are their views, not Suno's; clean n=1. \"Three friend channels on one Suno prompt family\" is the linked-template termination path. It endorses 3h = two loops. (C also slips: \"every big hit Aug 24–Sep 26\" misses OUM 272k Aug 17, IMR 133k Aug 2, Sunset Lunar 249k Jul 26; States' \"Vermont winter\" was published Aug 28.)\n\n**3. All missed:** season and channel age are confounded. Every handlook channel was created Jul–Aug, and every big hit came in weeks 1–4, which is also Aug–Sep. \"Autumn multiplier\" (A, C, D) and \"no season effect\" (B, E) are both unprovable here; judge by day-1 views, not month. Also none priced Suno Content-ID collisions (20 new tracks per video), and none proposed a few search days on never-searched niches (nostalgia 0, folk 0, gothic 2→0) to fix the n bias before committing.",
+  "1. **Strongest: E.** It works only from clean data: outlaw has n=10, all ai_original, and 10/10 have a 10k+ video. Its math checks out. 10k views × 20 min ≈ 3,333 h, so subs are the real gate, and subs/day across the C top 4 is flat (30–42). It drops the loop for 60–90 min and gives each friend a different niche. Flaw, shared with B: \"no season effect\" is unsupported, since all OCR/OUM/OB hits landed Aug 17–Sep 26. Also, its high fan like rates come from OUM/OB (explicit titles, Confederate flags). Clean OCR gets 0.8–1.1%.\n\n2. **Biggest blind spot: A.** Every love_songs number (8,386 typical, 713,900 top, momentum 1.65, 13M tag views) comes from 3 unknown, 1 covers and 1 compilation channel. None of the 6 disclose AI, and the clean path is n=1. A makes the same error with folk (the 9,010 typical is blackopal, a covers channel) and vintage_jazz (no ai_original channel). Runner-up is C:\n   - \"Best subs-per-view\" is false: OB 5.2% beats HCT 3.5%.\n   - \"Every big hit Aug 24–Sep 26\" is false: Sunset Lunar 249k landed Jul 26, OUM 272k Aug 17.\n   - Its \"winter\" Vermont video was uploaded Aug 28.\n   - It skips gothic's TA of 0.77 and HCT's track reuse (56 unique of 84 lines).\n\n3. **All five missed two things.**\n   - Every winner launched in Jul–Aug 2026, so \"hits in weeks 1–4\" and \"the autumn boost\" cannot be told apart. No niche shows an October launch. Friends can test this: 2–3 niches at once, 4 videos each, stop if day-1 views are under 100.\n   - Suno outputs collide. 20 tracks per video means many chances of a Content ID claim, and no response plans to own or register the tracks."
+ ],
+ "review_models": [
+  "opus",
+  "fable",
+  "opus",
+  "fable",
+  "opus"
+ ],
+ "verdict": {
+  "agrees": "1. The C top-3 gap (72.4 / 64.6 / 63.5 at n=10 / 5 / 3) is noise. Un-shrunk raw scores are ~77 / 73 / 70 (statistician). Nobody should pick on the composite alone.\n2. Subs, not watch hours, are the YPP gate. Views do not convert: OCR 338,367 top → 4,660 subs (1.4%), Solavelle 476,926 → 4,590 (1.0%), Azure 189,903 → 1,460 (0.8%), Mic Dynasty 206,226 → 1,290 (0.6%). Subs/day is flat across the C top 4 (30.3–42.4). Like rate marks fan vs wallpaper: 1.7–5.6% (OUM, OB, IMR, HCT, Archive) vs 0.5–1.2% (OCR, Azure, Mic Dynasty). One 10k video at ~20 min average ≈ 3,333 watch hours, so hours come easily.\n3. The 3 h loop is untested and the loopers are the weakest. No winner runs 180+ min (winners 26–129 min; Azure exactly 120; OCR 80–88; HCT 49–58; States 72). EWS plays its album twice and tops at 20,861. Sunset Lunar at a 152-min median gets 1,638 median views and 9% hits vs Azure at 120 min → 7,247 and 31%. The 715-min test did 834 on day 1. 20 Suno songs ≈ 70–90 min anyway. 4 of 5 advisors and all 5 reviewers: publish 70–120 min unique, no loop.\n4. love_songs_70s90s is a mirage for the clean path: 3 unknown + 1 covers + 1 compilation, 0 disclose AI, clean n=1 (alwaysinlove_lil 8,410 / 1,385,861). All 5 reviewers named it the biggest blind spot.\n5. Crutches to drop: real names (rap_classics 5/6 channels; Velvet Rose's 50% hit rate), \"Cafe Del Mar\" (7/7 titles on both balearic channels, 0/3 disclose AI, viewers thank the brand), Confederate flags (OCR 1/7, OB 3/7), profanity/middle finger (OUM 5/7).\n6. Hits land early: IMR 133k / 98.5k in its first 2 weeks (created Jul 19), HCT 75.8k / 53.8k / 49.4k on days 10–20 (created Aug 3), Sunset Lunar's 4 hits in its first 3.5 weeks (created Jul 15), Solavelle's 477k on day 40 (created Jul 29). The first uploads need the best thumbnail and title.\n7. Cheap edge nobody uses: tracklist + timecodes. 0 of 28 oldies videos, 0 of OCR/OUM/OB, 0 of Azure/Sunset Lunar. Only IMR and HCT have them, and both have hits.\n8. Germany and France barely exist in the data: 0 de and 6 fr comments across the C top-4 tallies (outlaw fr:2, balearic fr:4). Build for the USA.\n9. Friends = a different niche and a different persona each, on separate accounts. Cloned templates on linked accounts are the termination path the pack names.",
+  "clashes": "1. WHICH NICHE. outlaw_country_rap (First Principles, Executor; all 5 peer reviews rate this case the strongest) vs nostalgia_scenes (Outsider: Solavelle runs the owner's exact recipe, names Suno, 477k) vs dark_country_gothic (Contrarian: cleanest policy posture, 4/5 disclose AI and 4/5 have 10k+) vs love_songs_70s90s (Expansionist: A #1 84.1, momentum 1.65). Why they split: outlaw has the most replication (n=10, 10/10 with a 10k+ video, lead share 0.28) but is crowded (10 channels × 6.44/wk ≈ 64 videos/wk) and OUM's 3 newest sit at 16–105 views; nostalgia proves the exact setup once but on lead share 0.78, 11% hit rate, AI disclosed 1/5; gothic has typical 1,334 and fresh 75/day (lowest of the C top 5) and 2 searches → 0 anomalies; love_songs clean n=1.\n2. SEASON. \"Autumn multiplier, winter = 1/5\" (Contrarian, Executor, Expansionist) vs \"no season effect\" (First Principles, Outsider). Reviewers: both unprovable. Every handlook channel was created Jul–Aug, so \"autumn\" and \"weeks 1–4\" are the same event. States' \"Vermont winter\" video (23,757) was uploaded Aug 28. Christmas tests are 1 day old (503-min London 1,970; 714-min Tromsø 372).\n3. LOOP / LENGTH. Expansionist: 3 h = two loops = watch-hour engine. Everyone else: drop it (numbers in Agrees #3). Chairman sides with the majority; the owner said length may change if the data says so, and it does.\n4. SUBS PER TOP VIEW. Contrarian: HCT 3.5% is the best in the pack. Reviews: OB is 5.2% (1,800 / 34,531) and the ratio rewards small tops; OCR 1.4%, Azure 0.8%. It is not a niche signal.\n5. CADENCE. Executor: 6–7/wk. Pack: volume cuts the median (Azure 6.85/wk → 7,247 median; Sunset Lunar 10.07/wk → 1,638; Velvet Rose 2.2/wk → 50% hits; Timeless 3.6/wk → collapse to 26–79/day). Chairman: 5–6/wk while every video is unique; never reshuffle a pool (Mic Dynasty 87 unique of ~121 tracklist lines; IMR 26 of 41; HCT 56 of 84).",
+  "blind_spots": "- Season × channel age are confounded (all handlook channels created Jul–Aug 2026). Judge by day-1 views, not by month.\n- Suno Content ID collisions: the pack says outputs may collide between users and copyright is not guaranteed. 20 tracks per video = 20 claim surfaces; a loop triples them. No advisor planned an unlisted-upload copyright check or a claim-dispute routine.\n- Shared owners shrink n: OB copies OUM's title tail; Velvet Rose and Timeless Oldies were both created 2026-07-07. Outlaw may be n=9; romantic's clean n=2 is thinner than it looks.\n- No kill rule in any response.\n- Comment-based TA is contaminated: the handlooks flag templated / bot / owner comments on OCR, OUM, OB, Timeless, States, Archive, Mic Dynasty. The 1.0 and 0.95 shares are upper bounds.\n- The only long-format evidence is Sunset Lunar (152-min median → 1,638 median views, 9% hits). None of the advisors used it as the long-format benchmark.\n- Factual slips the reviewers caught: Contrarian's \"every big hit Aug 24–Sep 26\" (Sunset Lunar 249k Jul 26, IMR 133k Aug 2, OUM 272k Aug 17); Expansionist's \"1958 Bavarian Christmas market\" and \"1950s Paris cafe\" are not in the files.\n- Chairman's own catch: the one October data point of a healthy outlaw start is OCR's 4,516 views on day 1 (Oct 12), an established channel, not a launch. OUM's 16–105 came after a pause (3.8/wk), which the handlook flags as a possible impressions cut, not proof the niche is dead.\n- n-bias stays unfixed: nostalgia 0 own searches, folk 0, gothic 2 → 0. The pack cannot say whether these are small ponds or unsearched ones. Any search days must be an explicit owner ask (quota rule).",
+  "recommendation": "Launch outlaw_country_rap first, but not as the 11th template. Build it as a named fictional artist with a fixed face and a 2-word brand (the HCT persona model inside outlaw's sound), OCR-clean: no profanity, no flags, no brands, AI line in every description plus the synthetic label (5 of 10 outlaw channels already disclose and still win; HCT discloses fully and hit 75.8k).\n\nWhy outlaw: it is the only niche where replication is proven at scale (n=10, all ai_original, 10/10 with a 10k+ video, lead share 0.28, 6 searches → 22 anomalies at 9,938 avg views, fresh demand 173/day, momentum 0.7 best in C, TA 1.0 with en 266 of 271), and the cleanest channel in it (OCR) holds the biggest clean hits (338,367 and 282k, no profanity, no names). The cost is crowding (~64 videos/wk) and a low ceiling median (45,052), so the persona and the tracklist are the differentiators, not the genre.\n\nFormat: 20 new Suno songs played once, ~80–90 min, no loop, tracklist + timecodes. Thumbnail: one fixed template (full-height figure, old pickup, dog, golden sunset, 2-word blackletter brand); OCR's three biggest (338k, 282k, 115k) all sit on it. Title: \"New Country Rap Road Mix 2026 | [Thing], [Feeling] & [Road word]\" (79–96 chars, no emoji, no caps) with nostalgia words (Broken Radios, County Fair Nights, Diesel Memories), not hard words. Cadence 5–6/wk, every video unique. Test 3 h once as video 5 and keep whichever day-1 number wins.\n\nKill rule: no 10k+ video by week 4 (~24 uploads) → switch the channel to nostalgia_scenes, instrumental 1958-town line (States: 72 min, 121,711 top, older US commenters).\n\nFriends: nostalgia_scenes (instrumental, States line, winter scenes) and dark_country_gothic (own invented county, 12 tracks / 50 min, HCT line). Separate accounts, separate personas, no shared template text.\n\nExpect subs to be the slow part: at OCR's 1.4% views-to-subs, 1,000 subs ≈ 72k views. Watch hours come from one 10k video (10k × 20 min ≈ 3,333 h).",
+  "first_step": "One video, gated. Make 20 Suno tracks for ONE persona on the paid plan (a human presses Download, keep the files), cut an ~85-min unique video with timecodes and the AI disclosure line, upload it UNLISTED and read YouTube's copyright check before publishing (the pack's Suno-collision risk). Publish only if clean, then score day-1 views: 450–4,500 = healthy (OCR 4,516; OB 576–664; HCT 526–639; IMR 530), under 100 = suppressed (OUM 16–105; Timeless 26–79/day). Do not build the friends' channels until this number exists.",
+  "top10": [
+   {
+    "rank": 1,
+    "niche": "outlaw_country_rap",
+    "why": "C #1 72.4; n=10, all ai_original, 10/10 with a 10k+ video; typical 2,333; top median 45,052 (OCR 338,367 and 282k clean); hit share 0.16 (handlook 13–26%); subs/day 30.3; fresh 173/day; momentum 0.7 (best in C); TA 1.0 (en 266/271); 6 searches → 22 anomalies at 9,938 avg views.",
+    "risk": "Crowded (10 ch × 6.44/wk ≈ 64 videos/wk); OUM's newest 16–105 views; ceiling median 45k is the lowest of the C top 5; OUM/OB may share an owner (n=9); flags and profanity in neighbours. Copy OCR-clean + an HCT persona, never the OUM template."
+   },
+   {
+    "rank": 2,
+    "niche": "nostalgia_scenes",
+    "why": "C #2 64.6; n=5, all ai_original; top median 110,185 (Solavelle 476,926, States 121,711, Main Street 110,185); subs/day 42.4 (best in C top 5); typical 1,854; TA 0.95; fastest first-10k (pctl 100); Solavelle names Suno Premier and discloses = the owner's recipe proven once.",
+    "risk": "11% hit rate; lead share 0.78 (Porto ≈ 80% of the shown views); AI disclosed 1/5; autumn and channel age confounded; Christmas tests 1 day old (1,970 / 372); 6–8 videos/wk on one template. Friend channel #1, instrumental 1958-town line."
+   },
+   {
+    "rank": 3,
+    "niche": "dark_country_gothic",
+    "why": "C #4 60.9; n=5, all ai_original; 4/5 with 10k+; 4/5 disclose AI; top median 75,806 (IMR 133,235, HCT 75,806); momentum 0.58 (2nd in C); HCT: 12 tracks / 50 min with timecodes, likes 1.8–2.1%, viewers ask 'anything for sale?', a 42:55 timestamp on a 49-min video.",
+    "risk": "Typical 1,334 and fresh 75/day (lowest of C top 5); share 0.07; 2 searches → 0 anomalies; TA 0.77 (ru:7); track reuse (HCT 56 unique of 84, IMR 26 of 41). Small pond: friend channel #2 with its own invented county."
+   },
+   {
+    "rank": 4,
+    "niche": "balearic_chillout",
+    "why": "C #3 63.5; n=3, all ai_original, 3/3 with 10k+; best typical video in C (3,904) and best top median (189,903); Azure 31% hits, median 7,247 at 6.85/wk on a 120-min standard; fresh 160/day.",
+    "risk": "'Cafe Del Mar' in 7/7 titles on both channels (viewers thank the brand); 0/3 disclose AI; TA 0.78 with ru:15; momentum 0.24 (worst in C top 5); wallpaper subs (Azure 1,460 on 189,903; likes 0.6–1.2%); summer genre; Sunset Lunar at 10/wk → 1,638 median."
+   },
+   {
+    "rank": 5,
+    "niche": "blues",
+    "why": "C #7 57; n=3 ai_original, 3/3 with 10k+; typical 3,254 (pctl 86); share 0.15; fresh 92.8; tags relaxing / study / background fit long videos; no names, no season; production sits next to outlaw and gothic.",
+    "risk": "Clean top median only 35,342; TA 0.71 (ru:10); subs/day 23.9 (pctl 14); 3 searches → 2 anomalies at 1,888 avg."
+   },
+   {
+    "rank": 6,
+    "niche": "romantic_oldies_50s60s",
+    "why": "C #5 58.9; n=2 ai_original; typical 4,304 (best in C); share 0.21; fresh 219 (pctl 93); richest search vein in the pack (3 → 35 anomalies at 20,789 avg); female-vocal 45–55 min ballads are cheap in Suno.",
+    "risk": "The 50% hit rate (Velvet Rose) rides real names, faces, song lists and Mercury/Capitol logos; Timeless Oldies (names in tags) fell to 26–79/day; both created 2026-07-07 (shared owner?); comments pt/ar/ko (TA 0.79)."
+   },
+   {
+    "rank": 7,
+    "niche": "vintage_country_instrumental",
+    "why": "C #9 50.1; n=3 ai_original; top median 186,510 (countrylineradio 279,921); subs/day 43.1; instrumental = no vocal or lyric risk, loop-tolerant; de:2 in comments.",
+    "risk": "Typical 698; share 0.06; fresh 25.9/day; one '*' channel (harmonymiles 5,680 subs / 7,639 top); a lottery with a weak floor."
+   },
+   {
+    "rank": 8,
+    "niche": "rock_n_roll_50s",
+    "why": "C #10 46.5; n=2 ai_original, 2/2 with 10k+; top median 111,347 (rockabillystation 146,626, franksjukebox 122,208); route 66 / 1950s tags sit next to nostalgia_scenes.",
+    "risk": "Typical 407; share 0.03; subs/day 15.35 (pctl 7); fresh 71.5. Side line only."
+   },
+   {
+    "rank": 9,
+    "niche": "love_songs_70s90s",
+    "why": "A #1 84.1 (n=6): typical 8,386, top median 713,900, 6/6 with 10k+, momentum 1.65 (one of two niches above 1.0), subs/day 97, fresh 632; decade tags carry 13.3–13.5M views; clean proof once: alwaysinlove_lil 8,410 / 1,385,861.",
+    "risk": "3 unknown + 1 covers + 1 compilation; 0 disclose AI; clean n=1; the tag views are demand for real recordings; tl:8 in comments; no hand look. One side test, not a launch."
+   },
+   {
+    "rank": 10,
+    "niche": "relax_ambient",
+    "why": "A #2 67.1 (n=5); fresh 660/day (pack high); share 0.3; 4/5 with 10k+; subs/day 67; long looped background is normal here.",
+    "risk": "Clean n=1 (cozyhauntednights222 1,930 / 80,794); 4 unknown; 2 searches → 0 anomalies at 827 avg; speed pctl 20. Unverified."
+   }
+  ],
+  "work_order": [
+   {
+    "task": "Channel bible for the outlaw launch: persona (name, fixed face, 2-word brand), palette (golden sunset / black / cream), thumbnail template (full-height figure + old pickup + dog + dirt road, blackletter 2-word brand), title formula with a 30-title bank of nostalgia words, AI disclosure line, banned list (flags, profanity, brands, real names, 'in the style of').",
+    "agent": "marketing-content-creator",
+    "deliverable": "1-page bible + 30 titles (79–96 chars each)",
+    "depends_on": "none",
+    "checked_by": "design-brand-guardian"
+   },
+   {
+    "task": "Suno prompt family + batch 1 of 20 tracks: hick-hop / country trap (low 808, acoustic + slide + banjo, male raspy verse, sung hook), one tempo band per video, every track unique, no reuse pool, no V1 suffixes, no prompt text in track names. Log each download (paid plan, human click).",
+    "agent": "engineering-prompt-engineer",
+    "deliverable": "prompt sheet + 20 audio files + download log",
+    "depends_on": "row 1",
+    "checked_by": "game-audio-engineer"
+   },
+   {
+    "task": "Thumbnails + titles for videos 1–8 from the bible: 16:9 full frame, no black bars, only the 2-word brand as text, no flags, no logos, no watermarks.",
+    "agent": "design-image-prompt-engineer",
+    "deliverable": "8 thumbnails + 8 titles",
+    "depends_on": "row 1",
+    "checked_by": "marketing-video-optimization-specialist"
+   },
+   {
+    "task": "Policy and Content ID gate for every video: AI line in the description, synthetic-content label, unlisted upload → read YouTube's copyright check → publish only if clean; dispute routine for a Suno collision claim; confirm Suno paid-plan commercial terms for downloaded songs.",
+    "agent": "support-legal-compliance-checker",
+    "deliverable": "go/no-go checklist, signed per video",
+    "depends_on": "rows 2 and 3",
+    "checked_by": "legal-document-review"
+   },
+   {
+    "task": "Launch scoreboard + kill rule: per video log day-1 / day-3 / day-7 views, like %, subs delta; thresholds 450–4,500 healthy, under 100 suppressed; 3 h test as video 5 vs the 85-min baseline; week-4 rule: no 10k+ video in ~24 uploads → switch to nostalgia_scenes instrumental.",
+    "agent": "project-management-experiment-tracker",
+    "deliverable": "one sheet + a weekly verdict line",
+    "depends_on": "row 4",
+    "checked_by": "academic-statistician"
+   },
+   {
+    "task": "Friends' partition: friend A = nostalgia_scenes instrumental 1958-town line (72 min, winter scenes, States model); friend B = dark_country_gothic with its own invented county (12 tracks / 50 min, timecodes, HCT model). Separate accounts, personas, thumbnails, description text; a 'never share' list.",
+    "agent": "business-strategist",
+    "deliverable": "2 one-page bibles + the never-share list",
+    "depends_on": "row 5 (first day-1 number exists)",
+    "checked_by": "support-legal-compliance-checker"
+   },
+   {
+    "task": "n-bias fix, ONLY on the owner's explicit go (quota rule): search days on never-searched phrases for nostalgia_scenes (0 own searches), dark_country_gothic (2 → 0), folk_oldtime_gospel (0); re-run Ranking C with the new n.",
+    "agent": "product-trend-researcher",
+    "deliverable": "updated Ranking C table",
+    "depends_on": "owner's direct ask",
+    "checked_by": "academic-statistician"
+   }
+  ]
+ },
+ "check": "**Verdict check: NEEDS WORK.** I found 12 wrong or unsupported claims, 3 ranking orders the data does not back, and 6 understated risks. My confidence in the #1 pick is 0.5.\n\n**(1) Wrong or unsupported claims**\n- **Raw scores:** the verdict says \"~77 / 73 / 70\". The C percentile rows give outlaw 76.9, balearic 72.5, nostalgia 70.5 (pack L174–176). Before shrinking, balearic beats nostalgia.\n- **Timecodes:** \"Only IMR and HCT have them\" is false. EWS has them on 7/7 (rap_balearic L99). Mic Dynasty has them on 5/7, top 206k (L157). OCR (338k) and Solavelle (477k) have none and hold the biggest hits. The \"cheap edge\" claim has no support.\n- **\"0 de\" (no German comments):** the tallies list only the top 5 languages. Azure (rap_balearic L281) and Solavelle (oldies L255) both have German comments.\n- **\"Every handlook channel created Jul–Aug\":** Mic Dynasty was created 2026-05-18 (L135), OUM in 2017, EWS in 2018. Mic Dynasty's 206k came about 120 days in, which goes against \"hits land early\".\n- **Gothic momentum \"2nd in C\":** it is 3rd. Electronic is 2nd at 0.68 (pack L164).\n- **Balearic \"best typical in C (3,904)\":** romantic's 4,304 is higher (L158). The verdict says so itself at #6.\n- **rock_n_roll top median 111,347:** this is the median of rockabillystation (146,626) and rockinmainstreet (76,068). franksjukebox is not in the C pair.\n- **harmonymiles (5,680 subs / 7,639 top):** this channel is not \"*\". Its top is bigger than its subs (definition at L12).\n- **\"~20 min average view\":** this is made up. The files have no retention data (country L9).\n- **\"1,000 subs ≈ 72k views\":** the 1.4% is subs per top video. OCR's total views are about 1M+ (its top 4 alone are 776k), so the real rate is about 0.45%. That means about 200k+ views for 1,000 subs.\n- **Outlaw hit rate \"13–26%\":** OCR, OUM and OB give 15–26%. The 13% is HCT, which is gothic.\n- **Advisor and reviewer vote counts:** these are not in the files.\n\n**(2) Ranking order the data does not back**\n- **Gothic #3 above balearic:** gothic is lower in every ranking: A #14 vs #12, B #6 vs #5, C #4 vs #3.\n- **Blues #5 above romantic:** blues is lower in B (55.7 vs 64.4) and C (57 vs 58.9). Blues also has no hand look.\n- **Romantic \"3 → 35 anomalies\":** this count covers the whole niche (n=9, mostly real-name channels). The clean C path is only n=2, and neither channel was hand-looked.\n\n**(3) Understated risks**\n- **Day-1 gate:** the \"healthy\" range (450–4,500) comes from established channels at 1–2 days old (OCR has 4,660 subs). Timeless's 26–79 is per day over 7–9 days, a different measure. A new channel will likely read as \"suppressed\" and get killed falsely.\n- **Clean outlaw is thin:** only OCR among the 3 of 10 outlaw channels that were looked at by hand. OUM and OB are explicit, and no channel runs the persona-plus-outlaw mix.\n- **Survivorship:** \"10/10 with 10k+\" partly reflects the screener's 1,000-sub filter (pack L15). The kill rule is calibrated on winners only.\n- **Template policy:** one fixed thumbnail plus one title formula at 5–6 videos a week is the template pattern the pack warns about (L7).\n- **3 h test:** one video against one baseline is noise. Mic Dynasty shows a 5–10x spread under the same title (L153).\n- **Production load:** 5–6 videos a week means 100–120 Suno downloads a week, each pressed by hand.\n\n**(4) Confidence the #1 pick is the right first launch: 0.5**\n- **For:** outlaw has the best replication in C (n=10, 10/10 ai_original with a 10k+ video), the best momentum and the best search yield (22 anomalies).\n- **Against:**\n  - The recommended clean persona version rests on OCR alone.\n  - Its ceiling is the lowest of the C top 5 (45k).\n  - About 64 videos a week compete in it.\n  - The bad day-1 gate could kill a working channel."
+}
