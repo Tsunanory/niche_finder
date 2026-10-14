@@ -1,0 +1,303 @@
+"""Numbers mirror of the Google Sheet v2 for the owner's Mac, and a second pair of eyes on the sync alarm.
+
+One cycle per start (launchd runs it every 10 minutes, see com.niche-finder.numbers-mirror.plist):
+1. Download the whole Sheet as xlsx (it is shared "anyone with the link: viewer", so no login). Three failed downloads
+   in a row raise a notification: a mirror that cannot see the Sheet must not look fine.
+2. When the file differs from the last one converted, or the Numbers file is gone, Numbers opens it and saves it as a
+   Numbers document; that replaces `~/Desktop/Niche finder — аномалии.numbers`.
+3. Read the tab «Синхронизация» (written by `finder.py --sync` in the cloud) and notify when it says ТРЕВОГА, when the
+   cloud missed its «Следующая отметка не позже», or when the tab is not there at all.
+4. Everything goes to ~/Library/Logs/niche-numbers.log. A cycle never raises: the next start tries again.
+
+Stdlib only and python 3.9: it runs under /usr/bin/python3, and a launchd job cannot read ~/Desktop, so mac/install.sh
+copies this file to ~/Library/Application Support/niche-numbers/ and the plist starts it from there.
+Never touches the Google Sheet (read-only) and never calls the YouTube API.
+"""
+import hashlib
+import http.client
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.request
+import zipfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Optional
+from xml.etree import ElementTree as ET
+
+SHEET_ID = "1O1IVeyUJAqI-dtRTaJ9ODCZwHGhD6I4nyRiwYettgdg"
+EXPORT_URL = "https://docs.google.com/spreadsheets/d/%s/export?format=xlsx" % SHEET_ID
+STATUS_TAB = "Синхронизация"
+APP_DIR = Path.home() / "Library" / "Application Support" / "niche-numbers"
+LOG_FILE = Path.home() / "Library" / "Logs" / "niche-numbers.log"
+TARGET = Path.home() / "Desktop" / "Niche finder — аномалии.numbers"
+# The status tab is written in the cloud's local time (TZ=Asia/Ho_Chi_Minh, UTC+7, no daylight saving) as plain text.
+SHEET_TZ = timezone(timedelta(hours=7))
+FETCH_TIMEOUT = 60
+CONVERT_TIMEOUT = 300  # Numbers waiting on a dialog must not hold the job forever
+FAIL_LIMIT = 3  # failed downloads in a row before the first notification
+HOLD = 3600  # the same notification at most once an hour
+MISSING_HOLD = 6 * 3600  # no status tab means the cloud is not connected yet: say so rarely
+
+MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+NS = {"m": MAIN_NS}
+
+# Numbers is asked, not driven: open the xlsx, save it as a Numbers document, close it unsaved, and quit Numbers only
+# when this script started it (the owner may have other documents open). The two paths arrive as arguments.
+CONVERT_SCRIPT = """on run argv
+set src to POSIX file (item 1 of argv)
+set dst to POSIX file (item 2 of argv)
+set wasRunning to application "Numbers" is running
+set doc to missing value
+set problem to ""
+tell application "Numbers"
+try
+set doc to open src
+save doc in dst as Numbers
+on error msg
+set problem to msg
+end try
+try
+if doc is not missing value then close doc saving no
+end try
+if not wasRunning then quit saving no
+end tell
+if problem is not "" then error problem
+end run"""
+# The text arrives as an argument too, so a quote in a message can never break the script.
+NOTIFY_SCRIPT = """on run argv
+display notification (item 1 of argv) with title "Niche finder" sound name "Basso"
+end run"""
+
+log = logging.getLogger("numbers_mirror")
+
+
+def osascript(script: str, *args: str, timeout: int = 30) -> subprocess.CompletedProcess:
+    argv = ["osascript"] + [part for line in script.splitlines() for part in ("-e", line)] + list(args)
+    return subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout)
+
+
+def fetch(url: str) -> bytes:
+    # ponytail: the timeout is per socket read, not for the whole download; fine for a few MB, add a deadline if not
+    request = urllib.request.Request(url, headers={"User-Agent": "niche-numbers/1"})
+    with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT) as answer:
+        return answer.read()
+
+
+def download() -> Optional[bytes]:
+    """The Sheet as xlsx bytes, or None. A login page comes back as 200 HTML when the sharing is switched off, so
+    anything that is not a zip counts as a failed download."""
+    try:
+        data = fetch(EXPORT_URL)
+    except (OSError, http.client.HTTPException) as error:
+        log.warning("Таблица не скачалась: %s", error)
+        return None
+    if not data.startswith(b"PK"):
+        log.warning("Таблица не скачалась: пришёл не xlsx (%d байт)", len(data))
+        return None
+    return data
+
+
+def shared_strings(z: zipfile.ZipFile) -> list:
+    if "xl/sharedStrings.xml" not in z.namelist():
+        return []
+    root = ET.fromstring(z.read("xl/sharedStrings.xml"))
+    # text runs of a rich string are <r><t>; phonetic hints (<rPh>) are left out
+    return ["".join(t.text or "" for t in si.findall("m:t", NS) + si.findall("m:r/m:t", NS))
+            for si in root.iterfind("m:si", NS)]
+
+
+def cell_text(cell, strings: list) -> str:
+    kind = cell.get("t")
+    if kind == "inlineStr":
+        return "".join(t.text or "" for t in cell.iterfind("m:is//m:t", NS))
+    value = cell.findtext("m:v", "", NS)
+    return strings[int(value)] if kind == "s" else value
+
+
+def read_status(xlsx: Path) -> Optional[dict]:
+    """The rows of the tab «Синхронизация» as {«Что»: «Значение»}, or None when the workbook has no such tab.
+
+    Workbook -> relationships -> sheet xml, because the sheet files are not named after the tabs. Google writes shared
+    strings and absolute relationship targets, finder.write_xlsx inline strings and relative ones; both are read.
+    """
+    with zipfile.ZipFile(xlsx) as z:
+        book = ET.fromstring(z.read("xl/workbook.xml"))
+        rid = next((s.get("{%s}id" % REL_NS) for s in book.iterfind("m:sheets/m:sheet", NS)
+                    if s.get("name") == STATUS_TAB), None)
+        if rid is None:
+            return None
+        target = next(r.get("Target") for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
+                      if r.get("Id") == rid)
+        sheet = ET.fromstring(z.read(target.lstrip("/") if target.startswith("/") else "xl/" + target))
+        strings = shared_strings(z)
+    status = {}
+    for row in sheet.iterfind("m:sheetData/m:row", NS):
+        cells = {re.match("[A-Z]+", c.get("r")).group(): cell_text(c, strings) for c in row.iterfind("m:c", NS)}
+        if cells.get("A"):
+            status[cells["A"]] = cells.get("B", "")
+    status.pop("Что", None)
+    return status
+
+
+def sheet_time(text: str) -> Optional[datetime]:
+    try:
+        return datetime.strptime(text.strip(), "%Y-%m-%d %H:%M").replace(tzinfo=SHEET_TZ)
+    except ValueError:
+        return None
+
+
+def alarm_for(status: Optional[dict], now: datetime) -> Optional[tuple]:
+    """(message, hold in seconds) when the owner should hear about the sync, else None. One alarm per cycle, the worst
+    first: the cloud's own alarm, then a cloud that went quiet, then a Sheet that has no status tab yet."""
+    if status is None:
+        return "В таблице нет вкладки «%s»: облако ещё не подключено" % STATUS_TAB, MISSING_HOLD
+    state = status.get("Состояние", "")
+    if state.startswith("ТРЕВОГА"):
+        return state, HOLD
+    deadline = status.get("Следующая отметка не позже", "")
+    due = sheet_time(deadline)
+    if deadline and due is None:
+        log.warning("Не понял время «Следующая отметка не позже»: %r", deadline)
+    if due is not None and now > due:
+        return "Облако не отметилось в таблице: ждали до %s" % deadline, HOLD
+    return None
+
+
+def notify(message: str) -> bool:
+    try:
+        done = osascript(NOTIFY_SCRIPT, message)
+    except (OSError, subprocess.SubprocessError) as error:
+        log.error("Уведомление не показано: %s", error)
+        return False
+    if done.returncode != 0:
+        log.error("Уведомление не показано: %s", done.stderr.strip()[:200])
+    return done.returncode == 0
+
+
+def alert(state: dict, message: str, hold: int, now: datetime) -> None:
+    """Notify, unless this same message was shown less than `hold` seconds ago. A notification that did not show is
+    not remembered, so the next cycle tries again."""
+    sent, stamp = state.setdefault("sent", {}), now.timestamp()
+    for old in [m for m, t in sent.items() if stamp - t > MISSING_HOLD]:
+        del sent[old]  # the longest hold has passed: the state file does not grow with every new message
+    log.warning("Тревога: %s", message)
+    if message in sent and stamp - sent[message] < hold:
+        return
+    if notify(message):
+        sent[message] = stamp
+
+
+def convert(xlsx: Path, out: Path) -> None:
+    done = osascript(CONVERT_SCRIPT, str(xlsx), str(out), timeout=CONVERT_TIMEOUT)
+    if done.returncode != 0 or not out.exists():
+        raise RuntimeError(done.stderr.strip()[:200] or "Numbers не сохранил файл (код %d)" % done.returncode)
+
+
+def remove(path: Path) -> None:
+    """A Numbers document is a file or, in older versions, a package directory."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def replace_target(new: Path, target: Path) -> None:
+    """Put `new` in the place of `target`: the old one is moved aside first and comes back if the new one cannot be
+    moved in, so a failed cycle never leaves the owner without a file."""
+    old = target.with_name("." + target.name + ".old")
+    remove(old)  # a leftover of a cycle that died between the two moves
+    had_old = os.path.lexists(target)
+    if had_old:
+        os.rename(target, old)
+    try:
+        shutil.move(str(new), str(target))
+    except Exception:
+        if had_old:
+            remove(target)  # whatever a half-done copy left
+            os.rename(old, target)
+        raise
+    remove(old)
+
+
+def load_state(path: Path) -> dict:
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def save_state(path: Path, state: dict) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def mirror(data: bytes, xlsx: Path, work: Path, target: Path, state: dict, now: datetime) -> None:
+    """Step 2: convert and replace when the Sheet changed or the file is gone. A failure is told to the owner and
+    retried next cycle (the hash is stored only after a good replace)."""
+    digest = hashlib.sha256(data).hexdigest()
+    try:
+        if digest == state.get("hash") and os.path.lexists(target):
+            return
+        out = work / "mirror.numbers"
+        convert(xlsx, out)
+        replace_target(out, target)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        log.error("Не удалось обновить Numbers-файл: %s", error)
+        alert(state, "Не удалось обновить файл Numbers: %s" % str(error)[:80], HOLD, now)
+        return
+    state["hash"] = digest
+    log.info("Numbers-файл обновлён (таблица %d КБ)", len(data) // 1024)
+
+
+def run_cycle(app_dir: Path, target: Path, now: datetime) -> None:
+    app_dir.mkdir(parents=True, exist_ok=True)
+    state_file = app_dir / "state.json"
+    state = load_state(state_file)
+    work = app_dir / "work"
+    shutil.rmtree(work, ignore_errors=True)  # a killed cycle leaves it behind
+    try:
+        data = download()
+        if data is None:
+            state["fails"] = state.get("fails", 0) + 1
+            if state["fails"] >= FAIL_LIMIT:
+                alert(state, "Google-таблица не скачивается", HOLD, now)
+            return
+        state["fails"] = 0
+        work.mkdir()
+        xlsx = work / "sheet.xlsx"
+        xlsx.write_bytes(data)
+        mirror(data, xlsx, work, target, state, now)
+        status = read_status(xlsx)
+        found = alarm_for(status, now)
+        if found:
+            alert(state, found[0], found[1], now)
+        log.info("Цикл: таблица %d КБ, состояние: %s", len(data) // 1024,
+                 "нет вкладки" if status is None else status.get("Состояние", "?"))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        save_state(state_file, state)
+
+
+def main() -> int:
+    """Always 0: launchd restarts nothing on failure here, the next start is the retry, and the traceback is in the log."""
+    try:
+        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        # ponytail: no log rotation (about 15 KB a day); add a RotatingFileHandler if it ever matters
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
+                            filename=str(LOG_FILE), encoding="utf-8")
+        run_cycle(APP_DIR, TARGET, datetime.now(timezone.utc))
+    except Exception:
+        log.exception("Цикл упал")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

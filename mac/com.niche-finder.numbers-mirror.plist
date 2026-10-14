@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template: mac/install.sh replaces __HOME__ with the real home folder (launchd does not expand ~ or $HOME)
+     and writes the result to ~/Library/LaunchAgents. The script is started from Application Support because a
+     launchd job cannot read ~/Desktop without a privacy grant. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.niche-finder.numbers-mirror</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>__HOME__/Library/Application Support/niche-numbers/numbers_mirror.py</string>
+    </array>
+    <key>StartInterval</key>
+    <integer>600</integer>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>LANG</key>
+        <string>en_US.UTF-8</string>
+    </dict>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/niche-numbers.err.log</string>
+</dict>
+</plist>
