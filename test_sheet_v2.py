@@ -47,6 +47,11 @@ def body_of(bodies, key):
     return next(b for b in bodies if b["key"] == key)
 
 
+def last_push(calls):
+    """The tabs the last push wrote, in order: it sends one tab a call and keeps the others, so the written tabs are the push."""
+    return [t for call in calls for t in call["sheets"] if t["mode"] != "keep"][-(len(finder.SHEET_TABS) - 1):]
+
+
 class SheetCase(unittest.TestCase):
     def setUp(self):
         finder.WARNED_COLUMNS.clear()
@@ -399,8 +404,8 @@ class DataTest(T.RunCase):
         self.fake.videos["v_new"]["snippet"]["tags"] = ["western gothic", "gothic"]
         self.fake.videos["v_young"]["snippet"]["tags"] = ["western gothic", "gothic"]
         self.run_finder(["a"], T.NOW)
-        bodies = self.sent[-1]["sheets"]
-        self.assertEqual([b["key"] for b in bodies][-3:], ["phrases", "suggest", "help"])
+        bodies = last_push(self.sent)
+        self.assertEqual([b["key"] for b in bodies], [key for key, _ in finder.SHEET_TABS if key != "lists"])
         checked = 0
         for body in bodies:
             if body["mode"] == "keep":
@@ -436,7 +441,7 @@ class DataTest(T.RunCase):
 
     def test_the_first_push_carries_the_formats_that_cure_the_numbers_shown_as_dates(self):
         self.run_finder(["a"], T.NOW)
-        tab = body_of(self.sent[-1]["sheets"], "anomalies_1")
+        tab = body_of(last_push(self.sent), "anomalies_1")
         head = tab["rows"][0]
         self.assertEqual(tab["formats"][head.index("Подписчики")], "#,##0")
         self.assertEqual(tab["formats"][head.index("Просмотры топ-видео")], "#,##0")

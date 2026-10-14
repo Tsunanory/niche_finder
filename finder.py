@@ -99,8 +99,9 @@ their long videos, in four tabs by age and by how many long videos they have.
 - Lists in a shared Google Sheet: with the lines `SHEETS_WEBHOOK_URL=...` and `SHEETS_WEBHOOK_TOKEN=...` in `.env`
   (see `sheets_webhook.gs`) every run mirrors its workbook there (the four tabs "Аномалии 1" to "Аномалии 4" = every
   channel's latest snapshot, the full table, then "Списки", "Фразы", "Подсказки" and "Справка"; the per-run sheets stay in the workbook only; the table is pushed once after the
-  search and again after the crawl; each push first reads the four tabs back and is held back, with an error line and
-  the file `SYNC_ALARM`, when the Sheet cannot be read or holds a channel the database does not know: a fresh or wrong
+  search and again after the crawl, each tab in a call of its own (the Apps Script kills a run at 6 minutes, and a push
+  of all tabs in one call can leave a tab empty); each push first reads the four tabs back and is held back, with an
+  error line and the file `SYNC_ALARM`, when the Sheet cannot be read or holds a channel the database does not know: a fresh or wrong
   database must not wipe it) and reads the phrases, their black list, the tags of the black and the white
   list of TA and the black list of channels from the tab "Списки" (the files are then only the fallback). The script
   finds each tab by a permanent key sent with it, so the tabs may be renamed. Every column has a number format, bound
@@ -155,8 +156,12 @@ their long videos, in four tabs by age and by how many long videos they have.
   `finder.db` or the workbook, and needs only SHEETS_WEBHOOK_URL and SHEETS_WEBHOOK_TOKEN in `.env` (and, to read another
   Sheet than Sheet v2, a line SHEETS_ID=). Every SYNC_EVERY (120) seconds it copies the database (read only), builds the
   tabs from the copy, reads the four anomaly tabs of the Sheet back (one xlsx export; a tab by its name, else by its
-  place, so a renamed tab is still read) and pushes when the payload changed or
-  SYNC_HEARTBEAT (30 minutes) passed; then it checks that every channel of the payload is in the Sheet. It does not push
+  place, so a renamed tab is still read) and writes the tabs that changed since their last write, each in a call of
+  its own (the others ride along as "keep"; SHEETS_TIMEOUT = 400 s covers the 6 minutes the script may run); then it
+  checks that every channel of the payload is in the Sheet. A call that got no answer is no alarm by itself: for an
+  anomaly tab the check decides, any other tab is tried again next cycle and its second failure in a row is an alarm; a
+  tab short of channels is written again by the next cycles (SYNC_REWRITES). Every SYNC_HEARTBEAT (30 minutes) it writes
+  its status tab alone, no data. It does not push
   when the Sheet cannot be read, nor when the Sheet holds a channel that the database does not know (a fresh or wrong
   database must not wipe it). Any fault is an alarm: the file `SYNC_ALARM` in the data folder (with the message) exists
   exactly while it lasts, `sync.log` gets an ERROR every cycle, and the last tab of the Sheet, «Синхронизация», tells the
@@ -303,7 +308,8 @@ MERGE_BUSY_SECONDS = 120  # --merge-db waits this long for the lock of a live fi
 # Sheet v2, shared "anyone with the link: viewer", so --sync reads it without a login; a line SHEETS_ID= in .env overrides it
 SHEET_ID = "1O1IVeyUJAqI-dtRTaJ9ODCZwHGhD6I4nyRiwYettgdg"
 SYNC_EVERY = 120  # seconds between two cycles of --sync
-SYNC_HEARTBEAT = 30 * 60  # seconds: --sync pushes even when nothing changed once its last push is this old (it also proves the sync is alive)
+SYNC_HEARTBEAT = 30 * 60  # seconds: --sync writes its status tab (and no data) once the last status is this old: it proves the sync is alive
+SYNC_REWRITES = 2  # a tab that is not whole in the Sheet after its write is written again at most this many cycles in a row (the script has a daily quota of run time)
 SYNC_NEXT_RUN_UTC = "07:01"  # when the cloud's daily run starts: the sync promises a sign of life 3 hours after it
 SYNC_RUNNING_MINUTES = 45  # while a run is on, the sync promises its next sign of life within this
 SYNC_READ_TIMEOUT = 60  # seconds for one read of the Sheet
@@ -317,7 +323,7 @@ LINK_HEADER = "Ссылка на канал"  # the column of an anomaly tab tha
 API_KEY: str | None = None  # set by main()
 SHEETS_URL: str | None = None  # the shared Google Sheet's Apps Script web app and its token: both optional, set by main()
 SHEETS_TOKEN: str | None = None
-SHEETS_TIMEOUT = 300  # the script rewrites every missing tab, which can take a while on the first push
+SHEETS_TIMEOUT = 400  # seconds: longer than the 6 minutes after which Apps Script kills a run, so its answer, or its error page, always comes back
 ANOMALY_TABS = (  # (key, name, most long videos, old): the Sheet finds a tab by its key, so people may rename it
     ("anomalies_1", "Аномалии 1", FEW_VIDEOS, False), ("anomalies_2", "Аномалии 2", MAX_VIDEOS - 1, False),
     ("anomalies_3", "Аномалии 3", FEW_VIDEOS, True), ("anomalies_4", "Аномалии 4", MAX_VIDEOS - 1, True))
@@ -1264,6 +1270,19 @@ def sheet_bodies(sheets: list[tuple[str, list[float], list[list]]]) -> list[dict
     return [body for body in bodies if body]
 
 
+def keep_of(tab: dict) -> dict:
+    """A tab of a body as the Apps Script keeps it: its content untouched, only its place ("Списки" keeps its own body,
+    which has the notes of its header)."""
+    return tab if tab["mode"] == "keep" else {"key": tab["key"], "name": tab["name"], "mode": "keep"}
+
+
+def lone_call(tabs: list[dict], tab: dict) -> dict:
+    """The body that writes `tab` and nothing else: every other tab of `tabs` rides along as "keep", so the order of the
+    Sheet stays. The Apps Script kills a run at 6 minutes, in the middle of a tab (a tab is cleared before it is written):
+    one tab a call keeps a call short, and a call that dies has damaged one tab, not the whole Sheet."""
+    return {"sheets": [tab if t is tab else keep_of(t) for t in tabs]}
+
+
 def push_sheets(sheets: list[tuple[str, list[float], list[list]]]) -> None:
     """Mirror the workbook into the shared Google Sheet through its Apps Script web app; never fatal.
 
@@ -1271,21 +1290,27 @@ def push_sheets(sheets: list[tuple[str, list[float], list[list]]]) -> None:
     which stay in the workbook only (and «Справка» at the end). The tabs go: the four anomaly tabs (a visitor opens the
     first and wants the channels), "Списки" (people edit it, so the script only sets its place), "Фразы", "Подсказки",
     "Справка". Every tab carries a stable key besides its name, and the script finds a tab by it, so people may rename a
-    tab. The script replaces every tab but "Списки" every time, so a push that failed, or that ran twice, is repaired by
-    the next one. What each tab holds is sheet_bodies': only the columns the owner approved.
+    tab. Each tab but "Списки" is written in a call of its own (lone_call), all of them, every time, so a push that failed,
+    or that ran twice, is repaired by the next one. The first call that does not get "ok" ends the push: a dead network
+    would otherwise cost one SHEETS_TIMEOUT per tab at the end of the run. What each tab holds is sheet_bodies': only the
+    columns the owner approved.
     """
     if not (SHEETS_URL and SHEETS_TOKEN):
         return
     tabs = sheet_bodies(sheets)
-    if not tabs:
+    for tab in tabs:
+        if tab["mode"] == "keep":
+            continue
+        answer = sheets_call(lone_call(tabs, tab),
+                             "Google-таблица не обновилась (%s): данные сохранены, следующий запуск её допишет")
+        if answer is not None and answer.startswith("ok"):
+            continue
+        if answer is not None and answer.startswith("columns"):  # the script refuses a tab whose formats or notes do not match its columns
+            log.warning("Google-таблица: у вкладок %s не совпали списки колонок, в таблицу ничего не записано",
+                        answer[len("columns"):].strip().replace(",", ", ") or "?")
+        elif answer is not None:
+            log.warning("Google-таблица не обновилась (ответ: %s): проверьте токен и адрес в .env", answer[:40] or "пусто")
         return
-    answer = sheets_call({"sheets": tabs},
-                         "Google-таблица не обновилась (%s): данные сохранены, следующий запуск её допишет")
-    if answer is not None and answer.startswith("columns"):  # the script refuses a tab whose formats or notes do not match its columns
-        log.warning("Google-таблица: у вкладок %s не совпали списки колонок, в таблицу ничего не записано",
-                    answer[len("columns"):].strip().replace(",", ", ") or "?")
-    elif answer is not None and not answer.startswith("ok"):
-        log.warning("Google-таблица не обновилась (ответ: %s): проверьте токен и адрес в .env", answer[:40] or "пусто")
 
 
 def tag_key(name: str) -> str:
@@ -3642,17 +3667,29 @@ def sync_lock(folder: Path):
     return handle
 
 
+def tab_hash(body: dict) -> str:
+    """What a tab of the Sheet holds, as a digest of its body: the same body, the same digest."""
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
 def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
     """Steps 1 to 7 of a sync cycle; raises SyncAlarm(message) for any fault. `old` is the state record of the cycle
-    before, `new` the record of this one: it gets what the cycle learns on the way.
+    before, `new` the record of this one: it gets what the cycle learns on the way, also when the cycle ends in an alarm.
 
     1 a copy of finder.db (read only, the backup API), prepared; 2 the lists; 3 the payload: the workbook's sheets
     built from the copy, as the Sheet's bodies; 4 the Sheet read; 5 the guard: no push when the Sheet cannot be read
     (fail closed) or holds a channel the database does not know (a fresh or wrong database must never wipe it); 6 the
-    push, when the payload changed or SYNC_HEARTBEAT passed since the last one; 7 the check that every channel of the
-    payload is in the Sheet, up to SYNC_VERIFY_TRIES reads SYNC_VERIFY_PAUSE seconds apart after a push. Without a push
-    the first read is the check: rows that vanished are an alarm, but they are not pushed again before the heartbeat
-    (the Apps Script has a daily quota of run time).
+    push: each tab whose body differs from the one last written (state tab_hashes) or that is marked dirty goes in a call
+    of its own (lone_call), in tab order; 7 the check that every channel of the payload is in the Sheet, up to
+    SYNC_VERIFY_TRIES reads SYNC_VERIFY_PAUSE seconds apart after a write to an anomaly tab. Without a write the first
+    read is the check.
+
+    A tab counts as written when the script answered "ok" or, for an anomaly tab whose call got no answer (it timed out:
+    the script may have finished), when the check finds all its channels in the Sheet; only then its hash is stored.
+    A tab the check finds short of channels is marked dirty (state `dirty`: tab key -> cycles in a row it was not whole)
+    and written again by the next cycles, at most SYNC_REWRITES times, whatever the hash; the alarm stays until the Sheet
+    holds them. Any other tab whose call got no ok stays unwritten and is tried again next cycle; the second cycle in
+    a row it fails is an alarm. "forbidden" and "columns ..." are refusals of the script: an alarm at once.
     """
     source, work = folder / "finder.db", folder / SYNC_DIR
     if not source.exists():
@@ -3686,43 +3723,75 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
     lost = lost_history(sheet, stored, lists["channels"])
     if lost:
         raise SyncAlarm(lost)
-    digest = hashlib.sha256(json.dumps(bodies, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()  # the status tab is not in it
-    last_push = parse_moment(old.get("last_ok_push_at"))
-    pushed = digest != old.get("payload_hash") or last_push is None or (now - last_push).total_seconds() >= SYNC_HEARTBEAT
-    if pushed:
-        # the tab rides along with what the last cycle said: this cycle's verdict is not known before the check
-        status = status_body(old if old.get("state") else {"state": "ALARM", "message": "первая выгрузка ещё не проверена"})
-        answer = sheets_call({"sheets": [*bodies, *([status] if status else [])]},
-                             "Google-таблица не обновилась (%s): данные сохранены, следующий цикл повторит")
-        if answer is None:
-            raise SyncAlarm("выгрузка не дошла: нет связи с Google-таблицей")
-        if not answer.startswith("ok"):
-            raise SyncAlarm("выгрузка отклонена: %s" % answer[:80])
-        new.update(last_ok_push_at=now.isoformat(timespec="seconds"), payload_hash=digest)
-    missing = {link for name, links in payload.items() for link in links - sheet.get(name, set())}
-    for attempt in range(SYNC_VERIFY_TRIES if pushed else 0):
+    hashes = {body["key"]: tab_hash(body) for body in bodies if body["mode"] != "keep"}  # "Списки" is kept, never written
+    done, dirty = dict(old.get("tab_hashes") or {}), dict(old.get("dirty") or {})
+    new.update(tab_hashes=done, dirty=dirty)  # filled in below: a fault further on must not lose what is already written
+    new.pop("payload_hash", None)  # the one hash of the whole payload, from before one tab a call
+    todo = [body for body in bodies if body["key"] in hashes
+            and (hashes[body["key"]] != done.get(body["key"]) or 0 < dirty.get(body["key"], 0) <= SYNC_REWRITES)]
+    refusals, unanswered, sent = [], [], []  # sent: the tabs the script answered "ok" to
+    for body in todo:
+        answer = sheets_call(lone_call(bodies, body), "Google-таблица не обновилась (%s): данные сохранены, следующий цикл повторит")
+        if answer is not None and answer.startswith("ok"):
+            sent.append(body)
+            done[body["key"]] = hashes[body["key"]]
+        elif answer is not None and answer.startswith(("forbidden", "columns")):
+            refusals.append((body, "выгрузка отклонена: %s" % answer[:80]))
+        else:  # no answer, or the error page of a script that died: the check below decides, for the anomaly tabs
+            unanswered.append((body, "нет связи с Google-таблицей" if answer is None else "ответ: %s" % (answer[:80] or "пусто")))
+    if sent:
+        new["last_ok_push_at"] = now.isoformat(timespec="seconds")
+    check = {body["name"] for body in [*sent, *(body for body, _ in unanswered)] if body["key"] in anomaly_keys}  # what to wait for
+    for attempt in range(SYNC_VERIFY_TRIES if check else 0):
         if attempt:
             time.sleep(SYNC_VERIFY_PAUSE)
         sheet = read_sheet_links(SHEET_ID)
-        missing = {link for name, links in payload.items() for link in links - sheet.get(name, set())}
-        if not missing:
+        if not any(payload[name] - sheet.get(name, set()) for name in check):
             break
-    if missing:
-        raise SyncAlarm("найдено, но нет в таблице: %d каналов: %s" % (len(missing), ", ".join(sorted(missing)[:10])))
-    if pushed:
-        log.info("Синхронизация: в таблицу выгружено каналов %d (в базе %d), все на месте", len(shown), len(channels))
+    refused = {body["key"] for body, _ in refusals}
+    gone = {body["key"]: payload[body["name"]] - sheet.get(body["name"], set()) for body in bodies
+            if body["name"] in payload and body["key"] not in refused}  # the channels of a tab the Sheet lacks
+    gone = {key: links for key, links in gone.items() if links}
+    shown_whole = [body for body, _ in unanswered if body["key"] in anomaly_keys and body["key"] not in gone]
+    for body in shown_whole:  # the Sheet shows the whole tab although the call got no ok: it was written
+        done[body["key"]] = hashes[body["key"]]
+    if shown_whole:
+        sent += shown_whole
+        new["last_ok_push_at"] = now.isoformat(timespec="seconds")
+    # ponytail: an unanswered write to an anomaly tab is proved by its channels' links only; a changed cell of a channel
+    # that was there before is not seen, the next change of the tab writes it
+    stuck = {body["key"]: why for body, why in unanswered if body["key"] not in anomaly_keys}
+    for key in hashes:
+        if key not in refused:
+            if key in gone or key in stuck:
+                dirty[key] = dirty.get(key, 0) + 1
+            else:
+                dirty.pop(key, None)
+    problems = list(dict.fromkeys(why for _, why in refusals))
+    if gone:
+        missing = set().union(*gone.values())
+        problems.append("найдено, но нет в таблице: %d каналов: %s" % (len(missing), ", ".join(sorted(missing)[:10])))
+    problems += ["вкладка «%s» не записывается: %s" % (body["name"], why) for body, why in unanswered
+                 if body["key"] in stuck and dirty[body["key"]] >= 2]
+    if problems:
+        raise SyncAlarm("; ".join(problems))
+    if sent:
+        log.info("Синхронизация: в таблицу записано вкладок %d из %d, каналов %d (в базе %d), все на месте",
+                 len(sent), len(hashes), len(shown), len(channels))
 
 
 def sync_cycle(folder: Path, now: datetime | None = None) -> bool:
     """One cycle of the sync (see sync_check); True when OK, False on an alarm. It never raises for a fault of the cycle:
     an exception becomes an alarm, with its traceback in sync.log.
 
-    BASE/sync/state.json keeps the record: state (OK or ALARM), message, checked_at, last_ok_push_at, payload_hash,
-    channels_in_db, channels_in_tabs, hidden_by_rules, finder_running, next_expected_by, and status_sent, the verdict the
-    Sheet's status tab last got. The file SYNC_ALARM (with the message) exists exactly while the state is ALARM; every
-    cycle in alarm logs an ERROR. After the check the status tab is written alone ("keep" for every other tab: nothing
-    else is rewritten, the order stays) when a data push happened or the verdict (state, message, whether a run is on)
-    differs from the one the Sheet has.
+    BASE/sync/state.json keeps the record: state (OK or ALARM), message, checked_at, last_ok_push_at (the last cycle that
+    wrote a data tab), tab_hashes (the digest of each data tab last written, see sync_check), dirty, channels_in_db,
+    channels_in_tabs, hidden_by_rules, finder_running, next_expected_by, and status_sent and status_at, the verdict and the
+    time the Sheet's status tab last got. The file SYNC_ALARM (with the message) exists exactly while the state is ALARM;
+    every cycle in alarm logs an ERROR. After the check the status tab is written alone ("keep" for every other tab:
+    nothing else is rewritten, the order stays) when a data tab was written, the verdict (state, message, whether a run is
+    on) differs from the one the Sheet has, or SYNC_HEARTBEAT passed since its last write: that call is the heartbeat, it
+    proves the sync is alive and writes no data.
     """
     now = now or datetime.now(timezone.utc)  # UTC like run()'s: the data window is compared with run_at as text; local time is for people (the status tab)
     (folder / SYNC_DIR).mkdir(exist_ok=True)
@@ -3746,13 +3815,15 @@ def sync_cycle(folder: Path, now: datetime | None = None) -> bool:
     else:
         alarm.unlink(missing_ok=True)
     verdict = [new["state"], new["message"], running]  # the run too: the promise (45 minutes, or tomorrow's) changes when it starts and ends
-    if new.get("last_ok_push_at") != old.get("last_ok_push_at") or verdict != old.get("status_sent"):
+    beat = parse_moment(old.get("status_at"))
+    if (new.get("last_ok_push_at") != old.get("last_ok_push_at") or verdict != old.get("status_sent")
+            or beat is None or (now - beat).total_seconds() >= SYNC_HEARTBEAT):
         status = status_body(new)
         if status is not None:
             keep = [{"key": key, "name": name, "mode": "keep"} for key, name in SHEET_TABS]
             answer = sheets_call({"sheets": [*keep, status]}, "Состояние синхронизации не записано в таблицу (%s)")
             if answer is not None and answer.startswith("ok"):
-                new["status_sent"] = verdict
+                new.update(status_sent=verdict, status_at=now.isoformat(timespec="seconds"))
             elif answer is not None:
                 log.warning("Состояние синхронизации не записано в таблицу (ответ: %s)", answer[:40] or "пусто")
     write_sync_state(folder, new)

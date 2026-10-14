@@ -3999,12 +3999,11 @@ class StarTest(RunCase):
     def test_the_google_sheet_gets_the_star_in_the_same_column(self):
         self.stored()
         sent = []
-        answer = io.BytesIO(b"ok 2")
         with mock.patch.object(finder, "SHEETS_URL", "https://x.invalid/exec"), mock.patch.object(finder, "SHEETS_TOKEN", "T"), \
                 mock.patch.object(finder, "read_sheet_links", return_value={}), \
-                mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout=None: sent.append(request) or answer):
+                mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout=None: sent.append(request) or io.BytesIO(b"ok 2")):
             finder.write_table(self.folder, push=True)
-        tab = json.loads(sent[0].data)["sheets"][0]
+        tab = json.loads(sent[0].data)["sheets"][0]  # the first call writes the first tab
         self.assertEqual(core(tab["rows"][0])[:3], ["Score", "*", "Ссылка на канал"])
         self.assertEqual({r[2]: r[1] for r in map(core, tab["rows"][1:])},
                          {'=HYPERLINK("%s")' % url(c): "*" if c == "C_less" else "" for c in ("C_less", "C_equal", "C_more", "C_none")})
@@ -4085,12 +4084,11 @@ class WhiteSheetTest(RunCase):
         parent = "https://www.youtube.com/@parent"
         self.store(("C_a", 3000, 10, None, None, 1), ("C_b", 1000, 10, "Германия", parent, 1))
         sent = []
-        answer = io.BytesIO(b"ok 2")
         with mock.patch.object(finder, "SHEETS_URL", "https://x.invalid/exec"), mock.patch.object(finder, "SHEETS_TOKEN", "T"), \
                 mock.patch.object(finder, "read_sheet_links", return_value={}), \
-                mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout=None: sent.append(request) or answer):
+                mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout=None: sent.append(request) or io.BytesIO(b"ok 2")):
             finder.write_table(self.folder, push=True, white_order=["США", "Германия"])
-        run = json.loads(sent[0].data)["sheets"][0]
+        run = json.loads(sent[0].data)["sheets"][0]  # the first call writes the first tab
         self.assertEqual((run["name"], run["widths"]), ("Аномалии 1", with_heat(ANOMALY_WIDTHS, HEAT_WIDTHS)))
         self.assertEqual(run["rows"][0], with_heat(ANOMALY_HEADER))
         self.assertEqual([(r[2], r[9], r[10]) for r in map(core, run["rows"][1:])],
@@ -5095,6 +5093,18 @@ class SheetsCellTest(unittest.TestCase):
         self.assertEqual(finder.sheets_cell(None, "@"), "")
 
 
+def one_push(bodies):
+    """The calls of one push put back into the list of tabs the Sheet ends up with. A push sends one tab a call and keeps
+    the others in their places, so each call must hold exactly one written tab."""
+    for body in bodies:
+        assert len([t for t in body["sheets"] if t["mode"] != "keep"]) == 1, body["sheets"]
+    written = {t["key"]: t for body in bodies for t in body["sheets"] if t["mode"] != "keep"}
+    return {**bodies[0], "sheets": [written.get(t["key"], t) for t in bodies[0]["sheets"]]}
+
+
+PUSH_CALLS = len(finder.SHEET_TABS) - 1  # a push writes every tab but "Списки", one call each
+
+
 class SheetsPushTest(RunCase):
     URL = "https://script.google.com/macros/s/ID/exec"
     FAILED = "Google-таблица не обновилась (%s): данные сохранены, следующий запуск её допишет"
@@ -5131,12 +5141,18 @@ class SheetsPushTest(RunCase):
                           {"term": "gothic", "channel_id": "C_young", "anomaly": 1},
                           {"term": "western gothic", "channel_id": "C_new", "anomaly": 1},
                           {"term": "western gothic", "channel_id": "C_young", "anomaly": 1}])
-        (request, timeout), = self.sent
-        self.assertEqual((request.full_url, request.get_method(), request.get_header("Content-type")),
-                         (self.URL, "POST", "application/json"))
-        self.assertEqual(timeout, finder.SHEETS_TIMEOUT)
-        payload = json.loads(request.data)
-        self.assertEqual(payload["token"], "TOK")
+        self.assertEqual(len(self.sent), PUSH_CALLS)  # one call a tab
+        for request, timeout in self.sent:
+            self.assertEqual((request.full_url, request.get_method(), request.get_header("Content-type")),
+                             (self.URL, "POST", "application/json"))
+            self.assertEqual(timeout, finder.SHEETS_TIMEOUT)
+        self.assertEqual(finder.SHEETS_TIMEOUT, 400)  # longer than the 6 minutes the script may run
+        calls = [json.loads(request.data) for request, _ in self.sent]
+        self.assertEqual([c["token"] for c in calls], ["TOK"] * PUSH_CALLS)
+        self.assertEqual([[t["key"] for t in c["sheets"] if t["mode"] != "keep"] for c in calls],
+                         [[key] for key, _ in finder.SHEET_TABS if key != "lists"])  # one written tab a call, in tab order
+        self.assertTrue(all([t["key"] for t in c["sheets"]] == [key for key, _ in finder.SHEET_TABS] for c in calls))  # the others kept
+        payload = one_push(calls)
         *tabs, lists, phrases, suggestions, help_tab = payload["sheets"]  # anomaly tabs, lists, phrases, suggestions, help
         self.assertEqual({k: v for k, v in lists.items() if k != "notes"},
                          {"key": "lists", "name": "Списки", "mode": "keep"})  # only its place and its notes: the content is theirs
@@ -5167,7 +5183,7 @@ class SheetsPushTest(RunCase):
         suggestion_logs = [r.getMessage() for r in logs.records if r.getMessage().startswith("Подсказки:")]
         self.assertEqual(len(suggestion_logs), 2)
         self.assertTrue(all(message.startswith("Подсказки: нет;") for message in suggestion_logs))
-        newest = json.loads(self.sent[-1][0].data)["sheets"]
+        newest = one_push([json.loads(request.data) for request, _ in self.sent[-PUSH_CALLS:]])["sheets"]
         self.assertEqual([(t["key"], t["name"], t["mode"]) for t in newest],
                          [*[(key, name, "replace") for key, name in zip(TAB_KEYS, TAB_NAMES)],
                           ("lists", "Списки", "keep"), ("phrases", "Фразы", "replace"), ("suggest", "Подсказки", "replace"),
@@ -5186,7 +5202,7 @@ class SheetsPushTest(RunCase):
         self.run_finder(["a"], NOW)
         with self.assertLogs("finder", level="INFO"):
             self.assertTrue(self.run_finder(["a"], NOW + timedelta(hours=1))["recent"])
-        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(len(self.sent), PUSH_CALLS)
 
     def test_a_failed_push_is_a_warning_and_the_run_is_still_saved(self):
         self.answer = TimeoutError("timed out")
@@ -5221,7 +5237,7 @@ class SheetsPushTest(RunCase):
             stats = self.run_finder(["a"], NOW)
         self.assertEqual([r.getMessage() for r in logs.records], [LOCKED])
         self.assertFalse(stats["table"])
-        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(len(self.sent), PUSH_CALLS)
 
 
 class TagsTest(unittest.TestCase):

@@ -441,6 +441,7 @@ class ReadSheetLinksTest(unittest.TestCase):
 
 
 UNSET = object()
+DATA_TABS = [key for key, _ in finder.SHEET_TABS if key != "lists"]  # the tabs a push writes, one call each: "Списки" is only kept
 REAL_READ = finder.read_sheet_links  # SyncCase swaps it for the fake Sheet's; a few tests put it back
 
 
@@ -451,8 +452,10 @@ class FakeSheet:
         self.tabs = {name: set() for _, name, _, _ in finder.ANOMALY_TABS}
         self.calls = []  # every body that went through sheets_call
         self.answer = "ok 5"  # what the script answers; None = no network
+        self.answers = {}  # {tab key: the answer to the call that writes that tab}, over `answer`
         self.status_answer = UNSET  # when set (None: no network), the answer to a status-only call
         self.lands = True  # False: the script says "ok", the tabs do not change
+        self.lands_anyway = set()  # keys of tabs whose call lands although its answer is not "ok" (a timeout: the script finished)
         self.lag = 0  # the first reads after a push that still show the old tabs
         self.read_error = None
         self.reads = 0
@@ -467,14 +470,18 @@ class FakeSheet:
 
     def call(self, body, failed):
         self.calls.append(body)
-        only_status = all(t["mode"] == "keep" or t["key"] == "sync" for t in body["sheets"])
-        answer = self.status_answer if only_status and self.status_answer is not UNSET else self.answer
-        if answer is not None and answer.startswith("ok") and self.lands and not only_status:
-            self.pending = {t["name"]: {finder.norm_link(r[t["rows"][0].index(finder.LINK_HEADER)]) for r in t["rows"][1:]}
-                            for t in body["sheets"] if t["mode"] == "replace" and t["key"].startswith("anomalies_")}
+        data = [t for t in body["sheets"] if t["mode"] == "replace" and t["key"] != "sync"]
+        if not data:  # a status-only call
+            return self.answer if self.status_answer is UNSET else self.status_answer
+        tab = data[0]  # one tab a call: the tests check that elsewhere
+        answer = self.answers.get(tab["key"], self.answer)
+        if self.lands and ((answer is not None and answer.startswith("ok")) or tab["key"] in self.lands_anyway):
+            self.pending = {**(self.pending or {}), **{t["name"]: {finder.norm_link(r[t["rows"][0].index(finder.LINK_HEADER)]) for r in t["rows"][1:]}
+                                                       for t in data if t["key"].startswith("anomalies_")}}
             self.lag_left = self.lag
             if not self.lag:
-                self.tabs, self.pending = self.pending, None
+                self.tabs.update(self.pending)
+                self.pending = None
         return answer
 
     def read(self, sheet_id):
@@ -482,7 +489,8 @@ class FakeSheet:
         if self.read_error:
             raise self.read_error
         if self.pending is not None and self.lag_left <= 0:
-            self.tabs, self.pending = self.pending, None
+            self.tabs.update(self.pending)
+            self.pending = None
         elif self.pending is not None:
             self.lag_left -= 1
         return {name: set(links) for name, links in self.tabs.items()}
@@ -539,7 +547,12 @@ class SyncCase(unittest.TestCase):
         return path.read_text(encoding="utf-8").removesuffix("\n") if path.exists() else None
 
     def data_pushes(self):
+        """The calls that write a data tab (one tab each)."""
         return [c for c in self.sheet.calls if any(t["mode"] == "replace" and t["key"] != "sync" for t in c["sheets"])]
+
+    def written(self, since=0):
+        """The keys of the data tabs the calls from number `since` on wrote, in call order."""
+        return [t["key"] for c in self.sheet.calls[since:] for t in c["sheets"] if t["mode"] == "replace" and t["key"] != "sync"]
 
     def status_calls(self):
         return [c for c in self.sheet.calls if all(t["mode"] == "keep" or t["key"] == "sync" for t in c["sheets"])]
@@ -555,7 +568,8 @@ class SyncOkTest(SyncCase):
         said = [r.getMessage() for r in logs.records if r.levelno == logging.INFO]
         self.assertEqual(len(said), 1, said)  # one INFO line for a cycle that pushed
         self.assertTrue(said[0].startswith("Синхронизация: "), said)
-        self.assertEqual(len(self.data_pushes()), 1)
+        self.assertEqual(self.written(), DATA_TABS)  # one call a tab, then the status call
+        self.assertEqual(len(self.sheet.calls), len(DATA_TABS) + 1)
         self.assertEqual(len(self.status_calls()), 1)
         self.assertEqual(self.sheet.calls[0]["sheets"][0]["key"], "anomalies_1")
         self.assertEqual(self.sheet.tabs["Аномалии 1"], {url("A").casefold()})
@@ -563,15 +577,17 @@ class SyncOkTest(SyncCase):
         state = self.state()
         self.assertEqual((state["state"], state["message"]), ("OK", ""))
         self.assertEqual((state["channels_in_db"], state["channels_in_tabs"], state["hidden_by_rules"]), (2, 2, 0))
-        self.assertEqual(len(state["payload_hash"]), 64)
+        self.assertEqual(sorted(state["tab_hashes"]), sorted(DATA_TABS))
+        self.assertEqual(state["dirty"], {})
+        self.assertNotIn("payload_hash", state)
         self.assertEqual(state["last_ok_push_at"], NOW.isoformat(timespec="seconds"))
         self.assertIsNone(self.alarm_file())
 
-    def test_the_data_push_carries_the_status_tab_last_and_a_status_only_call_follows(self):
+    def test_the_status_tab_is_written_by_the_last_call_alone_with_every_other_tab_kept(self):
         self.cycle()
-        push, status = self.sheet.calls
-        self.assertEqual([t["key"] for t in push["sheets"]], [key for key, _ in finder.SHEET_TABS] + ["sync"])
-        sync = body_of(push, "sync")
+        *pushes, status = self.sheet.calls
+        self.assertTrue(all(t["key"] != "sync" for call in pushes for t in call["sheets"]))  # it rides with no data tab
+        sync = body_of(status, "sync")
         self.assertEqual((sync["name"], sync["mode"], sync["rows"][0], sync["formats"], sync["widths"]),
                          ("Синхронизация", "replace", ["Что", "Значение"], ["@", "@"], finder.SYNC_WIDTHS))
         self.assertEqual([r[0] for r in sync["rows"][1:]],
@@ -579,13 +595,11 @@ class SyncOkTest(SyncCase):
                           "Не показаны правилами вкладок", "Прогон", "Следующая отметка не позже"])
         self.assertEqual(len(sync["notes"]), 2)
         self.assertTrue(all(len(r) == 2 for r in sync["rows"]))
-        # the push says what the last cycle said (nothing yet: not claimed OK before the check); the second call says OK
-        self.assertTrue(status_of(push)["Состояние"].startswith("ТРЕВОГА: "))
         self.assertEqual([(t["key"], t["name"], t["mode"]) for t in status["sheets"][:-1]],
                          [(key, name, "keep") for key, name in finder.SHEET_TABS])
         self.assertTrue(all(set(t) == {"key", "name", "mode"} for t in status["sheets"][:-1]))  # nothing else is rewritten
         self.assertEqual(status["sheets"][-1]["key"], "sync")
-        self.assertEqual(status_of(status)["Состояние"], "OK")
+        self.assertEqual(status_of(status)["Состояние"], "OK")  # said after the check, not before it
         self.assertEqual(status_of(status)["Каналов в базе"], "2")
 
     def test_the_tab_names_the_sync_knows_are_those_the_data_push_makes(self):
@@ -609,12 +623,12 @@ class SyncOkTest(SyncCase):
         self.assertEqual(status["Следующая отметка не позже"], "2026-10-14 17:01 +0700")  # 07:01 UTC + 3 h = 10:01 UTC = 17:01 local
 
     def test_the_status_times_say_their_offset_so_that_no_reader_has_to_know_the_zone_of_the_sync(self):
-        for zone, offset, deadline in (("UTC", "+0000", "10:01"), ("Europe/Moscow", "+0300", "13:01"),
-                                       ("America/Los_Angeles", "-0700", "03:01")):
+        for n, (zone, offset, deadline) in enumerate((("UTC", "+0000", "10:01"), ("Europe/Moscow", "+0300", "13:01"),
+                                                      ("America/Los_Angeles", "-0700", "03:01"))):
             with self.subTest(zone=zone):
                 self.zone(zone)
                 self.running = False
-                self.cycle(minutes=31 * len(self.sheet.calls))  # a fresh heartbeat push each time
+                self.cycle(minutes=31 * n)  # a fresh heartbeat each time
                 status = status_of(self.sheet.calls[-1])
                 self.assertEqual(status["Следующая отметка не позже"], "2026-10-14 %s %s" % (deadline, offset))
                 self.assertTrue(status["Проверено"].endswith(" " + offset), status["Проверено"])
@@ -631,15 +645,16 @@ class SyncOkTest(SyncCase):
             finder.build_sheets(self.folder / "finder.db")  # no `now`: the default
         self.assertEqual(suggest.call_args.args[1].utcoffset(), timedelta(0))
 
-    def test_nothing_is_pushed_while_nothing_changes_and_a_heartbeat_pushes_every_30_minutes(self):
+    def test_nothing_is_sent_while_nothing_changes_and_the_heartbeat_is_a_status_call_every_30_minutes(self):
         self.cycle()
         done = len(self.sheet.calls)
         with self.assertNoLogs("finder", level="INFO"):
             self.assertTrue(self.cycle(minutes=2))
             self.assertTrue(self.cycle(minutes=29))
         self.assertEqual(len(self.sheet.calls), done)  # not even a status call: the state did not change
-        self.assertTrue(self.cycle(minutes=30))
-        self.assertEqual(len(self.data_pushes()), 2)
+        with self.assertNoLogs("finder", level="INFO"):
+            self.assertTrue(self.cycle(minutes=30))
+        self.assertEqual(len(self.data_pushes()), len(DATA_TABS))  # the data is not written again
         self.assertEqual(len(self.status_calls()), 2)
 
     def test_the_status_tab_is_written_again_when_the_run_starts_and_when_it_ends(self):
@@ -654,7 +669,7 @@ class SyncOkTest(SyncCase):
         self.running = False
         self.assertTrue(self.cycle(minutes=4))  # the run ended, no data changed, the heartbeat is far off
         self.assertEqual(len(self.status_calls()), written + 1)
-        self.assertEqual(len(self.data_pushes()), 1)  # a status call, no data push
+        self.assertEqual(len(self.data_pushes()), len(DATA_TABS))  # a status call, no data push
         status = status_of(self.sheet.calls[-1])
         self.assertEqual((status["Прогон"], status["Следующая отметка не позже"]), ("не идёт", "2026-10-14 17:01 +0700"))
         self.assertTrue(self.cycle(minutes=6))
@@ -668,8 +683,9 @@ class SyncOkTest(SyncCase):
     def test_a_new_channel_in_the_database_is_pushed_at_once(self):
         self.cycle()
         self.add_channels("C")
+        since = len(self.sheet.calls)
         self.assertTrue(self.cycle(minutes=2))
-        self.assertEqual(len(self.data_pushes()), 2)
+        self.assertEqual(self.written(since), ["anomalies_1", "anomalies_2"])  # a young channel: those two tabs, no other
         self.assertIn(url("C").casefold(), self.sheet.tabs["Аномалии 1"])
         self.assertEqual(self.state()["channels_in_db"], 3)
 
@@ -761,7 +777,7 @@ class SyncAlarmTest(SyncCase):
         self.sheet.tabs["Аномалии 1"] = {url("Z").casefold(), "https://www.youtube.com/@gone"}
         self.lists["channels"] = [cid("Z"), "https://www.youtube.com/@Gone/videos"]
         self.assertTrue(self.cycle())
-        self.assertEqual(len(self.data_pushes()), 1)
+        self.assertEqual(self.written(), DATA_TABS)
 
     def test_an_empty_database_is_an_alarm_not_an_empty_push(self):
         with closing(sqlite3.connect(self.folder / "finder.db")) as con, con:
@@ -777,21 +793,6 @@ class SyncAlarmTest(SyncCase):
         with self.assertLogs("finder", level="ERROR"):
             self.assertFalse(self.cycle())
         self.assertTrue(self.alarm_file().startswith("нет базы "))
-
-    def test_a_push_the_script_does_not_accept_is_an_alarm_and_is_tried_again(self):
-        for answer, message in (("forbidden", "выгрузка отклонена: forbidden"),
-                                ("columns anomalies_1,help", "выгрузка отклонена: columns anomalies_1,help"),
-                                ("", "выгрузка отклонена: "), ("x" * 200, "выгрузка отклонена: " + "x" * 80),
-                                (None, "выгрузка не дошла: нет связи с Google-таблицей")):
-            with self.subTest(answer=answer):
-                self.sheet.answer = answer
-                with self.assertLogs("finder", level="ERROR"):
-                    self.assertFalse(self.cycle())
-                self.assertEqual(self.alarm_file(), message)
-                self.assertIsNone(self.state().get("payload_hash"))  # not recorded: the next cycle pushes again
-        self.sheet.answer = "ok 5"
-        self.assertTrue(self.cycle(minutes=2))
-        self.assertEqual(self.state()["state"], "OK")
 
     def test_a_channel_that_does_not_reach_the_sheet_is_an_alarm_after_the_tries(self):
         self.sheet.lands = False
@@ -812,17 +813,6 @@ class SyncAlarmTest(SyncCase):
         self.sheet.lag = 1
         self.assertTrue(self.cycle())
         self.assertEqual(self.sleep.call_args_list, [mock.call(15)])
-
-    def test_rows_that_vanish_from_the_sheet_later_are_an_alarm_that_the_next_push_repairs(self):
-        self.cycle()
-        self.sheet.tabs["Аномалии 1"] = set()  # somebody cleared a tab
-        with self.assertLogs("finder", level="ERROR"):
-            self.assertFalse(self.cycle(minutes=2))
-        self.assertEqual(len(self.data_pushes()), 1)  # no push for this alone: a quota is no toy
-        self.assertTrue(self.alarm_file().startswith("найдено, но нет в таблице: 1 каналов: "))
-        self.assertTrue(self.cycle(minutes=31))  # the heartbeat push rewrites it
-        self.assertEqual(len(self.data_pushes()), 2)
-        self.assertIsNone(self.alarm_file())
 
     def real_read(self):
         """Put the real read_sheet_links back, over the fake Sheet's xlsx export."""
@@ -882,6 +872,188 @@ class SyncAlarmTest(SyncCase):
         self.assertTrue(self.cycle())
 
 
+class SyncLightPushTest(SyncCase):
+    """T7: a call writes one tab, a tab is written only when it changed, the heartbeat writes no data, and a slow script
+    is no alarm by itself (the Apps Script kills a run at 6 minutes, in the middle of a tab)."""
+
+    TABS = [key for key, _ in finder.SHEET_TABS]
+    DATA = DATA_TABS
+
+    def add_phrase(self, keyword, found=5):
+        """A phrase visit in the database: «Фразы» changes."""
+        with closing(sqlite3.connect(self.folder / "finder.db")) as con, con:
+            con.execute("INSERT OR REPLACE INTO funnel (run_at, keyword, found, blacklisted, ta, live_or_bad, too_short, qualified,"
+                        " channels, anomalies, cut) VALUES (?, ?, ?, 0, 0, 0, 0, ?, 3, 1, 0)",
+                        (finder.stamp(self.before), keyword, found, found))
+
+    def test_each_call_carries_one_data_tab_and_every_other_tab_as_keep_in_the_tab_order(self):
+        self.cycle()
+        *writes, status = self.sheet.calls
+        self.assertEqual(self.written(), self.DATA)  # in tab order, the status tab last, "Списки" never
+        self.assertEqual(len(writes), len(self.DATA))
+        for call in writes:
+            self.assertEqual([t["key"] for t in call["sheets"]], self.TABS)  # the body's order is the Sheet's order
+            self.assertEqual(len([t for t in call["sheets"] if t["mode"] != "keep"]), 1)
+            for t in call["sheets"]:
+                if t["mode"] == "keep":  # only its place; «Списки» keeps its notes body
+                    self.assertEqual(set(t), {"key", "name", "mode", "notes"} if t["key"] == "lists" else {"key", "name", "mode"})
+            self.assertTrue(body_of(call, "lists")["notes"])
+        self.assertEqual([t["key"] for t in status["sheets"]], self.TABS + ["sync"])
+        self.assertEqual([t["mode"] for t in status["sheets"]], ["keep"] * len(self.TABS) + ["replace"])
+
+    def test_only_the_tabs_that_changed_are_written_and_each_once(self):
+        self.cycle()
+        self.add_channels("C")  # a young channel: the first two tabs
+        since = len(self.sheet.calls)
+        self.assertTrue(self.cycle(minutes=2))
+        self.assertEqual(self.written(since), ["anomalies_1", "anomalies_2"])  # the others did not change: not sent
+        since = len(self.sheet.calls)
+        self.assertTrue(self.cycle(minutes=4))
+        self.assertEqual(self.written(since), [])  # nothing changed since
+
+    def test_a_hash_is_stored_only_for_a_write_the_script_answered_ok_to(self):
+        self.cycle()
+        before = self.state()["tab_hashes"]
+        self.assertEqual(sorted(before), sorted(self.DATA))
+        self.assertTrue(all(len(h) == 64 for h in before.values()))
+        self.add_phrase("lofi")  # «Фразы» changes
+        self.sheet.answers["phrases"] = "oops"
+        since = len(self.sheet.calls)
+        self.assertTrue(self.cycle(minutes=2))  # the first failure of a tab is no alarm
+        self.assertEqual(self.written(since), ["phrases"])
+        self.assertEqual(self.state()["tab_hashes"], before)  # no new hash: the answer was not ok
+        self.sheet.answers.clear()
+        since = len(self.sheet.calls)
+        self.assertTrue(self.cycle(minutes=4))
+        self.assertEqual(self.written(since), ["phrases"])  # once more, on its own
+        after = self.state()["tab_hashes"]
+        self.assertNotEqual(after["phrases"], before["phrases"])
+        self.assertEqual({k: v for k, v in after.items() if k != "phrases"}, {k: v for k, v in before.items() if k != "phrases"})
+        since = len(self.sheet.calls)
+        self.assertTrue(self.cycle(minutes=6))
+        self.assertEqual(self.written(since), [])
+
+    def test_the_heartbeat_is_the_status_call_alone_and_writes_no_data_tab(self):
+        self.cycle()
+        since = len(self.sheet.calls)
+        self.assertTrue(self.cycle(minutes=29))
+        self.assertEqual(len(self.sheet.calls), since)
+        self.assertTrue(self.cycle(minutes=31))
+        beat, = self.sheet.calls[since:]
+        self.assertEqual(self.written(since), [])
+        self.assertEqual([t["key"] for t in beat["sheets"]], self.TABS + ["sync"])
+        self.assertNotEqual(status_of(beat)["Проверено"], status_of(self.sheet.calls[since - 1])["Проверено"])  # it proves life
+        self.assertEqual(self.state()["last_ok_push_at"], NOW.isoformat(timespec="seconds"))  # and is no push
+        self.assertTrue(self.cycle(minutes=60))  # the next beat counts from this one
+        self.assertEqual(len(self.sheet.calls), since + 1)
+        self.assertTrue(self.cycle(minutes=62))
+        self.assertEqual(len(self.sheet.calls), since + 2)
+        self.assertEqual(self.written(since), [])
+
+    def test_a_timeout_on_an_anomaly_tab_that_the_sheet_shows_anyway_is_no_alarm_and_counts_as_written(self):
+        self.sheet.answers["anomalies_1"] = None  # the client gave up, the script finished
+        self.sheet.lands_anyway = {"anomalies_1"}
+        with self.assertNoLogs("finder", level="ERROR"):
+            self.assertTrue(self.cycle())
+        self.assertIsNone(self.alarm_file())
+        self.assertIn("anomalies_1", self.state()["tab_hashes"])
+        self.assertEqual(self.state()["dirty"], {})
+        since = len(self.sheet.calls)
+        self.assertTrue(self.cycle(minutes=2))
+        self.assertEqual(self.written(since), [])
+
+    def test_a_timeout_on_another_tab_is_retried_next_cycle_and_the_second_failure_in_a_row_is_the_alarm(self):
+        self.sheet.answers["help"] = None
+        self.assertTrue(self.cycle())  # the first failure: no alarm, the tab stays to be written
+        self.assertEqual(self.state()["dirty"], {"help": 1})
+        self.assertNotIn("help", self.state()["tab_hashes"])
+        message = "вкладка «Справка» не записывается: нет связи с Google-таблицей"
+        since = len(self.sheet.calls)
+        with self.assertLogs("finder", level="ERROR"):
+            self.assertFalse(self.cycle(minutes=2))
+        self.assertEqual(self.written(since), ["help"])  # only the tab that failed is tried again
+        self.assertEqual(self.alarm_file(), message)
+        self.assertEqual(status_of(self.status_calls()[-1])["Состояние"], "ТРЕВОГА: " + message)
+        with self.assertLogs("finder", level="ERROR"):
+            self.assertFalse(self.cycle(minutes=4))  # and again, and the alarm stays
+        self.sheet.answers.clear()
+        self.assertTrue(self.cycle(minutes=6))
+        self.assertEqual((self.alarm_file(), self.state()["dirty"]), (None, {}))
+        self.assertIn("help", self.state()["tab_hashes"])
+
+    def test_it_is_the_same_tab_failing_twice_in_a_row_that_raises_the_alarm(self):
+        self.sheet.answers = {"help": None, "suggest": None}
+        self.assertTrue(self.cycle())
+        self.assertEqual(self.state()["dirty"], {"suggest": 1, "help": 1})
+        self.sheet.answers = {"suggest": "<html>Exceeded maximum execution time</html>"}  # «Справка» is written now
+        with self.assertLogs("finder", level="ERROR"):
+            self.assertFalse(self.cycle(minutes=2))
+        self.assertEqual(self.alarm_file(), "вкладка «Подсказки» не записывается: ответ: <html>Exceeded maximum execution time</html>")
+        self.assertEqual(self.state()["dirty"], {"suggest": 2})
+
+    def test_a_refusal_of_the_script_is_an_alarm_at_once_and_the_tabs_are_tried_again(self):
+        for answer in ("forbidden", "columns anomalies_1,help"):
+            with self.subTest(answer=answer):
+                self.sheet.answer = answer
+                with self.assertLogs("finder", level="ERROR"):
+                    self.assertFalse(self.cycle())
+                self.assertEqual(self.alarm_file(), "выгрузка отклонена: " + answer)  # said once, not once a tab
+                self.assertEqual(self.state()["tab_hashes"], {})
+        self.sheet.answer = "ok 5"
+        self.assertTrue(self.cycle(minutes=2))
+        self.assertEqual(self.written(), self.DATA * 2 + self.DATA)
+
+    def test_no_answer_or_an_error_page_is_no_refusal_the_sheet_decides_for_the_anomaly_tabs(self):
+        for answer in (None, "", "x" * 200):
+            with self.subTest(answer=answer):
+                self.sheet.answer = answer
+                with self.assertLogs("finder", level="ERROR"):
+                    self.assertFalse(self.cycle())
+                self.assertTrue(self.alarm_file().startswith("найдено, но нет в таблице: 2 каналов: "), self.alarm_file())
+                self.assertEqual(self.state()["tab_hashes"], {})
+        self.sheet.answer = "ok 5"
+        self.assertTrue(self.cycle(minutes=2))
+        self.assertIsNone(self.alarm_file())
+        self.assertEqual(sorted(self.state()["tab_hashes"]), sorted(self.DATA))
+
+    def test_a_tab_that_lost_rows_in_the_sheet_is_marked_and_rewritten_alone_next_cycle(self):
+        self.cycle()
+        self.sheet.tabs["Аномалии 1"] = set()  # somebody cleared a tab
+        since = len(self.sheet.calls)
+        with self.assertLogs("finder", level="ERROR"):
+            self.assertFalse(self.cycle(minutes=2))
+        self.assertEqual(self.written(since), [])  # found out: the alarm first, the repair is next cycle's
+        self.assertTrue(self.alarm_file().startswith("найдено, но нет в таблице: 1 каналов: "))
+        self.assertEqual(self.state()["dirty"], {"anomalies_1": 1})
+        since = len(self.sheet.calls)
+        self.assertTrue(self.cycle(minutes=4))
+        self.assertEqual(self.written(since), ["anomalies_1"])  # that tab, no other
+        self.assertIsNone(self.alarm_file())
+        self.assertEqual(self.state()["dirty"], {})
+        self.assertEqual(self.sheet.tabs["Аномалии 1"], {url("A").casefold()})
+
+    def test_a_tab_whose_rows_never_show_up_is_rewritten_a_few_times_not_for_ever(self):
+        """The script has a daily quota of run time: a Sheet that never takes the rows (another file than the one read)
+        must not be written to every two minutes."""
+        self.sheet.lands = False
+        with self.assertLogs("finder", level="ERROR"):
+            for n in range(6):
+                self.cycle(minutes=2 * n)
+        self.assertEqual(self.written().count("anomalies_1"), 1 + finder.SYNC_REWRITES)
+        self.assertTrue(self.alarm_file().startswith("найдено, но нет в таблице: "))  # the alarm stays
+
+    def test_a_state_from_before_the_light_pushes_writes_every_tab_once_and_drops_the_old_hash(self):
+        (self.folder / "sync").mkdir()
+        (self.folder / "sync" / "state.json").write_text(json.dumps({"state": "OK", "message": "", "payload_hash": "f" * 64,
+                                                                    "last_ok_push_at": NOW.isoformat()}), encoding="utf-8")
+        self.assertTrue(self.cycle(minutes=2))
+        self.assertEqual(self.written(), self.DATA)
+        self.assertNotIn("payload_hash", self.state())
+
+    def test_the_client_waits_longer_than_the_six_minutes_the_script_may_run(self):
+        self.assertEqual(finder.SHEETS_TIMEOUT, 400)
+
+
 class RunPushGuardTest(SyncCase):
     """The finder run pushes the table twice (write_table(push=True): after the search stage and at the end). That push
     needs the guard the sync has, or a run on a fresh or wrong database wipes the Sheet and the sync, which compares the
@@ -904,6 +1076,27 @@ class RunPushGuardTest(SyncCase):
         with self.assertLogs("finder", level="ERROR"):
             self.assertFalse(self.cycle())  # and the sync says the same
 
+    def test_the_runs_push_writes_every_tab_one_per_call_in_tab_order_and_no_status_tab(self):
+        self.assertTrue(self.push())
+        keys = [key for key, _ in finder.SHEET_TABS]
+        self.assertEqual(self.written(), [key for key in keys if key != "lists"])
+        self.assertEqual(len(self.sheet.calls), len(keys) - 1)
+        for call in self.sheet.calls:
+            self.assertEqual([t["key"] for t in call["sheets"]], keys)
+            self.assertEqual(len([t for t in call["sheets"] if t["mode"] != "keep"]), 1)
+        self.assertEqual(self.status_calls(), [])
+
+    def test_the_runs_push_stops_at_the_first_call_that_fails_so_a_dead_network_costs_one_wait(self):
+        for answer in (None, "forbidden"):
+            with self.subTest(answer=answer):
+                self.sheet.calls.clear()
+                self.sheet.answer = answer
+                with self.assertLogs("finder", level="WARNING") as logs:
+                    self.assertTrue(self.push())
+                self.assertEqual(len(self.sheet.calls), 1)
+                said = [r.getMessage() for r in logs.records if r.getMessage().startswith("Google-таблица")]
+                self.assertEqual(len(said), 0 if answer is None else 1)  # a network error is said by sheets_call itself, which is mocked here
+
     def test_a_sheet_that_cannot_be_read_stops_the_run_push_too(self):
         self.sheet.read_error = finder.SyncAlarm("таблица не читается: URLError")
         with self.assertLogs("finder", level="ERROR"):
@@ -915,13 +1108,13 @@ class RunPushGuardTest(SyncCase):
         (self.folder / finder.SYNC_ALARM).write_text("таблица не читается: URLError\n", encoding="utf-8")
         self.sheet.tabs["Аномалии 1"] = {url("A").casefold()}
         self.assertTrue(self.push())
-        self.assertEqual(len(self.data_pushes()), 1)
+        self.assertEqual(self.written(), DATA_TABS)
         self.assertEqual(self.sheet.tabs["Аномалии 1"], {url("A").casefold()})
         self.assertIsNone(self.alarm_file())
 
     def test_a_new_empty_sheet_is_pushed(self):
         self.assertTrue(self.push())
-        self.assertEqual(len(self.data_pushes()), 1)
+        self.assertEqual(self.written(), DATA_TABS)
 
     def test_a_banned_channel_the_database_does_not_know_is_no_lost_history(self):
         self.sheet.tabs["Аномалии 1"] = {url("A").casefold(), url("Z").casefold()}
@@ -929,7 +1122,7 @@ class RunPushGuardTest(SyncCase):
             self.push()
         self.assertEqual(self.data_pushes(), [])
         self.push(banned=[cid("Z")])
-        self.assertEqual(len(self.data_pushes()), 1)
+        self.assertEqual(self.written(), DATA_TABS)
 
     def test_without_a_sheet_address_the_run_reads_nothing_and_pushes_nothing(self):
         with mock.patch.object(finder, "SHEETS_URL", None):
