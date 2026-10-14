@@ -1115,8 +1115,8 @@ COLUMN_HELP = {
             "Каналов в базе: все каналы, у которых есть замер. Каналов на вкладках: сколько из них на «Аномалии 1–4». "
             "Не показаны правилами вкладок: канал есть в базе, но не подошёл ни одной из четырёх вкладок и не в чёрном списке "
             "каналов. Прогон: идёт ли сейчас поиск (finder.py или run_all.py). Следующая отметка не позже: к этому времени "
-            "синхронизация должна обновить вкладку снова; если время прошло, она остановилась. Времена: ГГГГ-ММ-ДД чч:мм по часам "
-            "компьютера, где она работает.",
+            "синхронизация должна обновить вкладку снова; если время прошло, она остановилась. Времена: ГГГГ-ММ-ДД чч:мм и сдвиг от "
+            "UTC (+0700) по часам компьютера, где она работает.",
             "Пусто у «Последней удачной выгрузки», пока не было ни одной.",
         ),
     },
@@ -2950,7 +2950,7 @@ def build_sheets(db: Path, white_order=(), *, now: datetime | None = None, phras
     important first; a channel whose tag is not there, or that has none, comes after them all), then by score. The age
     is the tab's: an old channel's counts from its first long video. A database with no run and no snapshot has no tabs.
     """
-    now = now or datetime.now().astimezone()
+    now = now or datetime.now(timezone.utc)  # UTC, as run() passes it: run_at is stored in UTC and the suggestions compare it as text
     if blocked is None:
         blocked = lambda term: False
     is_banned = banned_test(banned)
@@ -3474,10 +3474,11 @@ def body_links(body: dict) -> set[str]:
 
 
 def sync_status_sheet(state: dict) -> tuple:
-    """The status tab as tab_body takes a sheet, from a state record of sync_cycle. Times are local, "YYYY-MM-DD HH:MM"."""
+    """The status tab as tab_body takes a sheet, from a state record of sync_cycle. Times are local with their offset,
+    "YYYY-MM-DD HH:MM +0700", so that a reader (the Mac mirror) needs to know nothing of the zone the sync runs in."""
     def when(iso):
         moment = parse_moment(iso)
-        return moment.astimezone().strftime("%Y-%m-%d %H:%M") if moment else ""
+        return moment.astimezone().strftime("%Y-%m-%d %H:%M %z") if moment else ""
 
     def number(key):
         return "" if state.get(key) is None else str(state[key])
@@ -3518,14 +3519,15 @@ def write_sync_state(folder: Path, state: dict) -> None:
 
 
 def finder_running() -> bool:
-    """True while a finder run is on this machine: a process whose command line holds finder.py or run_all.py but not
-    --sync (`ps -eo args`; any process that merely has such a name in its arguments counts, an editor too). A machine
-    without ps (or a ps that fails) says False."""
+    """True while a finder run is on this machine: a process with an argument whose file name is finder.py or run_all.py
+    and none that holds --sync (`ps -eo args`; an editor with that file open counts, ensure_finder.py or test_finder.py
+    do not). A machine without ps (or a ps that fails) says False."""
     try:
         listing = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return False
-    return any(("finder.py" in line or "run_all.py" in line) and "--sync" not in line for line in listing.splitlines())
+    return any(any(Path(word).name in ("finder.py", "run_all.py") for word in words) and not any("--sync" in word for word in words)
+               for words in map(str.split, listing.splitlines()))
 
 
 def next_expected(now: datetime, running: bool) -> datetime:
@@ -3633,9 +3635,10 @@ def sync_cycle(folder: Path, now: datetime | None = None) -> bool:
     channels_in_db, channels_in_tabs, hidden_by_rules, finder_running, next_expected_by, and status_sent, the verdict the
     Sheet's status tab last got. The file SYNC_ALARM (with the message) exists exactly while the state is ALARM; every
     cycle in alarm logs an ERROR. After the check the status tab is written alone ("keep" for every other tab: nothing
-    else is rewritten, the order stays) when a data push happened or the verdict differs from the one the Sheet has.
+    else is rewritten, the order stays) when a data push happened or the verdict (state, message, whether a run is on)
+    differs from the one the Sheet has.
     """
-    now = now or datetime.now().astimezone()
+    now = now or datetime.now(timezone.utc)  # UTC like run()'s: the data window is compared with run_at as text; local time is for people (the status tab)
     (folder / SYNC_DIR).mkdir(exist_ok=True)
     old = read_sync_state(folder)
     running = finder_running()
@@ -3656,7 +3659,7 @@ def sync_cycle(folder: Path, now: datetime | None = None) -> bool:
         log.error("СИНХРОНИЗАЦИЯ НАРУШЕНА: %s", message)
     else:
         alarm.unlink(missing_ok=True)
-    verdict = [new["state"], new["message"]]
+    verdict = [new["state"], new["message"], running]  # the run too: the promise (45 minutes, or tomorrow's) changes when it starts and ends
     if new.get("last_ok_push_at") != old.get("last_ok_push_at") or verdict != old.get("status_sent"):
         status = status_body(new)
         if status is not None:

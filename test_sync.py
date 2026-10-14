@@ -411,6 +411,13 @@ class SyncCase(unittest.TestCase):
     def cycle(self, minutes=0):
         return finder.sync_cycle(self.folder, NOW + timedelta(minutes=minutes))
 
+    def zone(self, name):
+        """Run the rest of the test with the machine in the time zone `name`."""
+        old = os.environ.get("TZ")
+        self.addCleanup(lambda: (os.environ.pop("TZ", None) if old is None else os.environ.update(TZ=old), time.tzset()))
+        os.environ["TZ"] = name
+        time.tzset()
+
     def state(self):
         return json.loads((self.folder / "sync" / "state.json").read_text(encoding="utf-8"))
 
@@ -473,23 +480,43 @@ class SyncOkTest(SyncCase):
         bodies = finder.sheet_bodies(finder.build_sheets(self.folder / "other.db", now=NOW))
         self.assertEqual([(b["key"], b["name"]) for b in bodies], list(finder.SHEET_TABS))
 
-    def test_the_status_times_are_local_and_the_run_and_the_deadline_are_told(self):
-        old = os.environ.get("TZ")
-        self.addCleanup(lambda: (os.environ.pop("TZ", None) if old is None else os.environ.update(TZ=old), time.tzset()))
-        os.environ["TZ"] = "Asia/Ho_Chi_Minh"
-        time.tzset()
+    def test_the_status_times_are_local_with_their_offset_and_the_run_and_the_deadline_are_told(self):
+        self.zone("Asia/Ho_Chi_Minh")
         self.running = True
         self.cycle()
         status = status_of(self.sheet.calls[-1])
-        self.assertEqual(status["Проверено"], "2026-10-14 10:00")  # 03:00 UTC
-        self.assertEqual(status["Последняя удачная выгрузка"], "2026-10-14 10:00")
+        self.assertEqual(status["Проверено"], "2026-10-14 10:00 +0700")  # 03:00 UTC
+        self.assertEqual(status["Последняя удачная выгрузка"], "2026-10-14 10:00 +0700")
         self.assertEqual(status["Прогон"], "идёт")
-        self.assertEqual(status["Следующая отметка не позже"], "2026-10-14 10:45")  # running: 45 minutes on
+        self.assertEqual(status["Следующая отметка не позже"], "2026-10-14 10:45 +0700")  # running: 45 minutes on
         self.running = False
         self.cycle(minutes=31)  # the heartbeat push again
         status = status_of(self.sheet.calls[-1])
         self.assertEqual(status["Прогон"], "не идёт")
-        self.assertEqual(status["Следующая отметка не позже"], "2026-10-14 17:01")  # 07:01 UTC + 3 h = 10:01 UTC = 17:01 local
+        self.assertEqual(status["Следующая отметка не позже"], "2026-10-14 17:01 +0700")  # 07:01 UTC + 3 h = 10:01 UTC = 17:01 local
+
+    def test_the_status_times_say_their_offset_so_that_no_reader_has_to_know_the_zone_of_the_sync(self):
+        for zone, offset, deadline in (("UTC", "+0000", "10:01"), ("Europe/Moscow", "+0300", "13:01"),
+                                       ("America/Los_Angeles", "-0700", "03:01")):
+            with self.subTest(zone=zone):
+                self.zone(zone)
+                self.running = False
+                self.cycle(minutes=31 * len(self.sheet.calls))  # a fresh heartbeat push each time
+                status = status_of(self.sheet.calls[-1])
+                self.assertEqual(status["Следующая отметка не позже"], "2026-10-14 %s %s" % (deadline, offset))
+                self.assertTrue(status["Проверено"].endswith(" " + offset), status["Проверено"])
+
+    def test_the_cycle_clock_is_utc_whatever_zone_the_machine_is_in(self):
+        """The run stores its time in UTC and the suggestions compare it as text: a clock in the local zone moves the
+        14-day window and the end of it by the offset."""
+        self.zone("Asia/Ho_Chi_Minh")
+        seen = []
+        with mock.patch.object(finder, "sync_check", lambda folder, now, old, new: seen.append(now)):
+            finder.sync_cycle(self.folder)
+        self.assertEqual(seen[0].utcoffset(), timedelta(0))
+        with mock.patch.object(finder, "suggest_sheet_of", wraps=finder.suggest_sheet_of) as suggest:
+            finder.build_sheets(self.folder / "finder.db")  # no `now`: the default
+        self.assertEqual(suggest.call_args.args[1].utcoffset(), timedelta(0))
 
     def test_nothing_is_pushed_while_nothing_changes_and_a_heartbeat_pushes_every_30_minutes(self):
         self.cycle()
@@ -501,6 +528,29 @@ class SyncOkTest(SyncCase):
         self.assertTrue(self.cycle(minutes=30))
         self.assertEqual(len(self.data_pushes()), 2)
         self.assertEqual(len(self.status_calls()), 2)
+
+    def test_the_status_tab_is_written_again_when_the_run_starts_and_when_it_ends(self):
+        """It promises a sign of life within 45 minutes while a run is on and, after it, the next day's: a promise that
+        is not renewed when the run ends expires on the Mac as 'the cloud went quiet' if the sync dies before the heartbeat."""
+        self.zone("Asia/Ho_Chi_Minh")
+        self.running = True
+        self.cycle()
+        written = len(self.status_calls())
+        self.assertTrue(self.cycle(minutes=2))  # nothing changed, the run goes on
+        self.assertEqual(len(self.status_calls()), written)
+        self.running = False
+        self.assertTrue(self.cycle(minutes=4))  # the run ended, no data changed, the heartbeat is far off
+        self.assertEqual(len(self.status_calls()), written + 1)
+        self.assertEqual(len(self.data_pushes()), 1)  # a status call, no data push
+        status = status_of(self.sheet.calls[-1])
+        self.assertEqual((status["Прогон"], status["Следующая отметка не позже"]), ("не идёт", "2026-10-14 17:01 +0700"))
+        self.assertTrue(self.cycle(minutes=6))
+        self.assertEqual(len(self.status_calls()), written + 1)  # still not running: nothing to say
+        self.running = True
+        self.assertTrue(self.cycle(minutes=8))  # a run starts: the tab says so, with the short promise
+        self.assertEqual(len(self.status_calls()), written + 2)
+        status = status_of(self.sheet.calls[-1])
+        self.assertEqual((status["Прогон"], status["Следующая отметка не позже"]), ("идёт", "2026-10-14 10:53 +0700"))
 
     def test_a_new_channel_in_the_database_is_pushed_at_once(self):
         self.cycle()
@@ -670,7 +720,7 @@ class SyncAlarmTest(SyncCase):
         self.sheet.status_answer = "ok 1"
         self.assertTrue(self.cycle(minutes=2))
         self.assertEqual(len(self.status_calls()), 3)
-        self.assertEqual(self.state()["status_sent"], ["OK", ""])
+        self.assertEqual(self.state()["status_sent"], ["OK", "", False])
         self.assertTrue(self.cycle(minutes=3))
         self.assertEqual(len(self.status_calls()), 3)  # taken: not sent again
 
@@ -717,6 +767,16 @@ class FinderRunningTest(unittest.TestCase):
         self.assertTrue(self.running("python3 run_all.py\n"))
         self.assertFalse(self.running("ARGS\npython3 /home/x/finder.py --sync\npython3 finder.py --sync-once\ntail -f finder.log\n"))
         self.assertFalse(self.running(""))
+
+    def test_only_a_script_named_finder_or_run_all_counts_not_a_name_that_ends_with_it_or_a_log(self):
+        for line in ("python3 /srv/ensure_finder.py", "python3 -m pytest test_finder.py", "python3 mini_run_all.py",
+                     "tail -f /srv/finder.log", "vim finder.py.bak", "python3 finder.pyc"):
+            with self.subTest(line=line):
+                self.assertFalse(self.running("ARGS\n%s\n" % line))
+        for line in ("python3 -u /srv/niche/finder.py", "/usr/bin/python3.11 finder.py --merge-db x.db",
+                     "/bin/sh /srv/run_all.py", "nohup python3 finder.py"):
+            with self.subTest(line=line):
+                self.assertTrue(self.running("ARGS\n%s\n" % line))
 
     def test_a_ps_that_fails_means_not_running(self):
         for err in (OSError("no ps"), subprocess.TimeoutExpired("ps", 10)):
