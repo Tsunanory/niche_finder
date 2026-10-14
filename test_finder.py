@@ -4001,6 +4001,7 @@ class StarTest(RunCase):
         sent = []
         answer = io.BytesIO(b"ok 2")
         with mock.patch.object(finder, "SHEETS_URL", "https://x.invalid/exec"), mock.patch.object(finder, "SHEETS_TOKEN", "T"), \
+                mock.patch.object(finder, "read_sheet_links", return_value={}), \
                 mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout=None: sent.append(request) or answer):
             finder.write_table(self.folder, push=True)
         tab = json.loads(sent[0].data)["sheets"][0]
@@ -4086,6 +4087,7 @@ class WhiteSheetTest(RunCase):
         sent = []
         answer = io.BytesIO(b"ok 2")
         with mock.patch.object(finder, "SHEETS_URL", "https://x.invalid/exec"), mock.patch.object(finder, "SHEETS_TOKEN", "T"), \
+                mock.patch.object(finder, "read_sheet_links", return_value={}), \
                 mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout=None: sent.append(request) or answer):
             finder.write_table(self.folder, push=True, white_order=["США", "Германия"])
         run = json.loads(sent[0].data)["sheets"][0]
@@ -4901,6 +4903,17 @@ class MainTest(unittest.TestCase):
             finder.main()  # the address is only read here: no request may leave the machine
         self.assertEqual((finder.SHEETS_URL, finder.SHEETS_TOKEN), ("https://script.google.com/x/exec", "tok"))
 
+    def test_the_sheet_id_comes_from_the_env_line_for_the_run_too(self):
+        """The run's push reads the Sheet before it writes (finder.push_allowed), so it needs the Sheet the sync has."""
+        stats = dict(NO_OP_STATS, keywords=1, quota_hit=False)
+        with mock.patch.object(finder, "SHEET_ID", "DEFAULT"), mock.patch.object(finder, "run", return_value=stats), \
+                self.assertLogs("finder", level="INFO"):
+            finder.main()
+            self.assertEqual(finder.SHEET_ID, "DEFAULT")  # no line: the Sheet the code knows
+            (self.tmp / ".env").write_text("YT_API_KEY=k\nSHEETS_ID=OTHER\n", encoding="utf-8")
+            finder.main()
+            self.assertEqual(finder.SHEET_ID, "OTHER")
+
     def test_the_black_list_of_channels_file_reaches_run_as_the_banned_entries(self):
         (self.tmp / "blacklist_channels.txt").write_text("\ufeff# nursery rhymes\nhttps://www.youtube.com/@gagatimerhymes\n",
                                                         encoding="utf-8")
@@ -5095,6 +5108,7 @@ class SheetsPushTest(RunCase):
         self.addCleanup(finder.WARNED_COLUMNS.clear)
         for patcher in (mock.patch.object(finder, "SHEETS_URL", self.URL),
                         mock.patch.object(finder, "SHEETS_TOKEN", "TOK"),
+                        mock.patch.object(finder, "read_sheet_links", return_value={}),  # the run's push reads the Sheet first: an empty one
                         mock.patch.object(finder.urllib.request, "urlopen", self.fake_urlopen)):
             patcher.start()
             self.addCleanup(patcher.stop)

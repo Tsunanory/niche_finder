@@ -882,6 +882,82 @@ class SyncAlarmTest(SyncCase):
         self.assertTrue(self.cycle())
 
 
+class RunPushGuardTest(SyncCase):
+    """The finder run pushes the table twice (write_table(push=True): after the search stage and at the end). That push
+    needs the guard the sync has, or a run on a fresh or wrong database wipes the Sheet and the sync, which compares the
+    Sheet with the same database, finds nothing wrong afterwards (the incident of 2026-10-10)."""
+
+    def push(self, **kwargs):
+        return finder.write_table(self.folder, push=True, now=NOW, **kwargs)
+
+    def test_a_run_whose_database_lacks_channels_the_sheet_holds_does_not_wipe_it(self):
+        held = {url(letter).casefold() for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"}  # the database knows A and B
+        self.sheet.tabs["Аномалии 1"] = set(held)
+        with self.assertLogs("finder", level="ERROR") as logs:
+            self.assertTrue(self.push())  # the workbook is saved: only the push is held back
+        self.assertEqual(self.data_pushes(), [])
+        self.assertEqual(self.sheet.tabs["Аномалии 1"], held)
+        message = self.alarm_file()
+        self.assertTrue(message.startswith("в базе нет 24 каналов, которые уже есть в таблице ("), message)
+        self.assertTrue(message.endswith("): база потеряла историю, нужна починка"), message)
+        self.assertEqual([r.getMessage() for r in logs.records], ["Выгрузка в Google-таблицу отменена: " + message])
+        with self.assertLogs("finder", level="ERROR"):
+            self.assertFalse(self.cycle())  # and the sync says the same
+
+    def test_a_sheet_that_cannot_be_read_stops_the_run_push_too(self):
+        self.sheet.read_error = finder.SyncAlarm("таблица не читается: URLError")
+        with self.assertLogs("finder", level="ERROR"):
+            self.assertTrue(self.push())
+        self.assertEqual(self.data_pushes(), [])
+        self.assertEqual(self.alarm_file(), "таблица не читается: URLError")
+
+    def test_a_database_that_knows_the_sheet_pushes_and_clears_an_alarm_left_by_an_earlier_refusal(self):
+        (self.folder / finder.SYNC_ALARM).write_text("таблица не читается: URLError\n", encoding="utf-8")
+        self.sheet.tabs["Аномалии 1"] = {url("A").casefold()}
+        self.assertTrue(self.push())
+        self.assertEqual(len(self.data_pushes()), 1)
+        self.assertEqual(self.sheet.tabs["Аномалии 1"], {url("A").casefold()})
+        self.assertIsNone(self.alarm_file())
+
+    def test_a_new_empty_sheet_is_pushed(self):
+        self.assertTrue(self.push())
+        self.assertEqual(len(self.data_pushes()), 1)
+
+    def test_a_banned_channel_the_database_does_not_know_is_no_lost_history(self):
+        self.sheet.tabs["Аномалии 1"] = {url("A").casefold(), url("Z").casefold()}
+        with self.assertLogs("finder", level="ERROR"):
+            self.push()
+        self.assertEqual(self.data_pushes(), [])
+        self.push(banned=[cid("Z")])
+        self.assertEqual(len(self.data_pushes()), 1)
+
+    def test_without_a_sheet_address_the_run_reads_nothing_and_pushes_nothing(self):
+        with mock.patch.object(finder, "SHEETS_URL", None):
+            self.assertTrue(self.push())
+        self.assertEqual((self.sheet.reads, self.sheet.calls), (0, []))
+
+    def test_a_surprise_in_the_read_is_a_refusal_not_a_crash_of_the_run(self):
+        with mock.patch.object(finder, "read_sheet_links", side_effect=EOFError("cut off")), \
+                self.assertLogs("finder", level="ERROR"):
+            self.assertTrue(self.push())
+        self.assertEqual(self.data_pushes(), [])
+        self.assertEqual(self.alarm_file(), "сбой проверки таблицы: EOFError")
+
+    def test_a_guard_that_cannot_read_the_database_or_write_its_alarm_never_stops_the_run(self):
+        built = finder.build_sheets(self.folder / "finder.db", now=NOW)
+        with mock.patch.object(finder.sqlite3, "connect", side_effect=sqlite3.OperationalError("database is locked")), \
+                mock.patch.object(finder, "build_sheets", return_value=built), mock.patch.object(finder, "write_xlsx"), \
+                self.assertLogs("finder", level="ERROR"):
+            finder.write_table(self.folder, push=True, now=NOW)
+        self.assertEqual(self.data_pushes(), [])
+        self.assertEqual(self.alarm_file(), "сбой проверки таблицы: OperationalError")
+        with mock.patch.object(finder.Path, "write_text", side_effect=PermissionError("read-only")), \
+                self.assertLogs("finder", level="ERROR"):
+            self.sheet.tabs["Аномалии 1"] = {url("Z").casefold()}
+            self.assertTrue(self.push())  # the refusal is said in the log even when the alarm file cannot be written
+        self.assertEqual(self.data_pushes(), [])
+
+
 class NextExpectedTest(unittest.TestCase):
     def test_a_running_finder_promises_a_sign_in_45_minutes_else_the_next_daily_run_plus_3_hours(self):
         at = lambda *parts: datetime(*parts, tzinfo=timezone.utc)

@@ -99,7 +99,9 @@ their long videos, in four tabs by age and by how many long videos they have.
 - Lists in a shared Google Sheet: with the lines `SHEETS_WEBHOOK_URL=...` and `SHEETS_WEBHOOK_TOKEN=...` in `.env`
   (see `sheets_webhook.gs`) every run mirrors its workbook there (the four tabs "Аномалии 1" to "Аномалии 4" = every
   channel's latest snapshot, the full table, then "Списки", "Фразы", "Подсказки" and "Справка"; the per-run sheets stay in the workbook only; the table is pushed once after the
-  search and again after the crawl) and reads the phrases, their black list, the tags of the black and the white
+  search and again after the crawl; each push first reads the four tabs back and is held back, with an error line and
+  the file `SYNC_ALARM`, when the Sheet cannot be read or holds a channel the database does not know: a fresh or wrong
+  database must not wipe it) and reads the phrases, their black list, the tags of the black and the white
   list of TA and the black list of channels from the tab "Списки" (the files are then only the fallback). The script
   finds each tab by a permanent key sent with it, so the tabs may be renamed. Every column has a number format, bound
   to its header text, and a note with its help (COLUMN_HELP); "Справка" lists them all. Only the columns that the owner
@@ -152,7 +154,8 @@ their long videos, in four tabs by age and by how many long videos they have.
   to the Google Sheet and check it, as a sidecar of the run: it never calls the YouTube API (no quota), never writes
   `finder.db` or the workbook, and needs only SHEETS_WEBHOOK_URL and SHEETS_WEBHOOK_TOKEN in `.env` (and, to read another
   Sheet than Sheet v2, a line SHEETS_ID=). Every SYNC_EVERY (120) seconds it copies the database (read only), builds the
-  tabs from the copy, reads the four anomaly tabs of the Sheet back as CSV and pushes when the payload changed or
+  tabs from the copy, reads the four anomaly tabs of the Sheet back (one xlsx export; a tab by its name, else by its
+  place, so a renamed tab is still read) and pushes when the payload changed or
   SYNC_HEARTBEAT (30 minutes) passed; then it checks that every channel of the payload is in the Sheet. It does not push
   when the Sheet cannot be read, nor when the Sheet holds a channel that the database does not know (a fresh or wrong
   database must not wipe it). Any fault is an alarm: the file `SYNC_ALARM` in the data folder (with the message) exists
@@ -3008,8 +3011,8 @@ def build_sheets(db: Path, white_order=(), *, now: datetime | None = None, phras
 
 def write_table(folder: Path, push: bool = False, white_order=(), *, now: datetime | None = None,
                 phrases=(), blocked=None, banned=()) -> bool:
-    """Rebuild the workbook from the database (see build_sheets), and with `push` mirror it to the Google Sheet; False
-    when Excel has the workbook open (the data is safe, the next run retries)."""
+    """Rebuild the workbook from the database (see build_sheets), and with `push` mirror it to the Google Sheet, unless
+    push_allowed refuses; False when Excel has the workbook open (the data is safe, the next run retries)."""
     sheets = build_sheets(folder / "finder.db", white_order, now=now, phrases=phrases, blocked=blocked, banned=banned)
     saved = True
     try:
@@ -3018,7 +3021,7 @@ def write_table(folder: Path, push: bool = False, white_order=(), *, now: dateti
         log.warning("Закройте %s в Excel: таблица открыта и не обновилась; "
                     "данные сохранены, следующий запуск её перепишет", TABLE)
         saved = False
-    if push:
+    if push and push_allowed(folder, banned):
         push_sheets(sheets)  # the open workbook does not matter to it
     return saved
 
@@ -3471,6 +3474,17 @@ def xlsx_rows(z: zipfile.ZipFile, path: str, strings: list[str]) -> list[dict[st
     return rows
 
 
+def lost_history(sheet: dict[str, set[str]], stored: list, banned=()) -> str | None:
+    """The alarm text when the Sheet (see read_sheet_links) holds channels that the database does not know, else None.
+    `stored` are the (channel_id, url) pairs of the database's snapshots, `banned` the raw entries of the black list of
+    channels: those may be missing from the database, they were taken out on purpose. A fresh or wrong database must
+    never wipe the Sheet, as happened on 2026-10-10."""
+    known = {norm_link(link) for _, link in stored}.union(*map(channel_links, banned))
+    lost = set().union(*sheet.values()) - known
+    return ("в базе нет %d каналов, которые уже есть в таблице (%s): база потеряла историю, нужна починка"
+            % (len(lost), ", ".join(sorted(lost)[:5]))) if lost else None
+
+
 def read_sheet_links(sheet_id: str) -> dict[str, set[str]]:
     """{tab name: the normalised links of its «Ссылка на канал» column} for each of the four anomaly tabs of the Sheet.
 
@@ -3506,6 +3520,35 @@ def read_sheet_links(sheet_id: str) -> dict[str, set[str]]:
     except (*NETWORK_ERRORS, zipfile.BadZipFile, ET.ParseError, *BAD_ITEM, IndexError) as err:
         raise SyncAlarm("таблица не читается: %s" % error_reason(err)) from err
     return found
+
+
+def push_allowed(folder: Path, banned=()) -> bool:
+    """The guard of the run's own push (write_table), the same check as step 5 of the sync for the other writer: True
+    when the Sheet can be read and holds no channel that the database in `folder` does not know. Otherwise False, with an
+    error line and the message in the file SYNC_ALARM: the table is not pushed. Without it a run on a fresh or wrong
+    database (a new VM, a rescued copy that lacks channels) replaces the four tabs with its own table, and the sync, which
+    compares the Sheet with the same database, finds nothing wrong afterwards. Never fatal: the run goes on, its data
+    stays in finder.db, and the sync (or the next run) pushes it once the database is whole. No Sheet address, no read."""
+    if not (SHEETS_URL and SHEETS_TOKEN):
+        return True  # push_sheets sends nothing
+    try:
+        with closing(sqlite3.connect(folder / "finder.db")) as con:
+            stored = con.execute("SELECT DISTINCT channel_id, url FROM snapshots").fetchall()
+        refusal = lost_history(read_sheet_links(SHEET_ID), stored, banned)
+    except SyncAlarm as err:
+        refusal = str(err)
+    except Exception as err:  # a locked database, a corrupt download: whatever it is, the guard must not stop the run
+        refusal = "сбой проверки таблицы: %s" % error_reason(err)
+    try:
+        if refusal is None:
+            (folder / SYNC_ALARM).unlink(missing_ok=True)  # an earlier refusal is over; the sync writes its own again every cycle it is in alarm
+        else:
+            (folder / SYNC_ALARM).write_text(refusal + "\n", encoding="utf-8")
+    except OSError:
+        pass  # the file is a courtesy to whoever watches the folder; the log line below is the alarm
+    if refusal is not None:
+        log.error("Выгрузка в Google-таблицу отменена: %s", refusal)
+    return refusal is None
 
 
 def body_links(body: dict) -> set[str]:
@@ -3640,10 +3683,9 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
     new.update(channels_in_db=len(channels), channels_in_tabs=len(shown),
                hidden_by_rules=max(0, len(channels) - len({c for c, u in stored if banned(c, u)}) - len(shown)))
     sheet = read_sheet_links(SHEET_ID)
-    lost = set().union(*sheet.values()) - {norm_link(link) for _, link in stored}.union(*map(channel_links, lists["channels"]))
+    lost = lost_history(sheet, stored, lists["channels"])
     if lost:
-        raise SyncAlarm("в базе нет %d каналов, которые уже есть в таблице (%s): база потеряла историю, нужна починка"
-                        % (len(lost), ", ".join(sorted(lost)[:5])))
+        raise SyncAlarm(lost)
     digest = hashlib.sha256(json.dumps(bodies, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()  # the status tab is not in it
     last_push = parse_moment(old.get("last_ok_push_at"))
     pushed = digest != old.get("payload_hash") or last_push is None or (now - last_push).total_seconds() >= SYNC_HEARTBEAT
@@ -3784,7 +3826,7 @@ def read_env(folder: Path) -> dict[str, str]:
 
 
 def main(argv=()) -> None:
-    global API_KEY, SHEETS_URL, SHEETS_TOKEN
+    global API_KEY, SHEETS_URL, SHEETS_TOKEN, SHEET_ID
     parser = argparse.ArgumentParser(description="Поиск молодых музыкальных каналов-аномалий на YouTube. Без аргументов: один запуск.")
     what = parser.add_mutually_exclusive_group()
     what.add_argument("--merge-db", metavar="PATH", help="добавить в finder.db строки другой базы finder (только вставка)")
@@ -3805,6 +3847,7 @@ def main(argv=()) -> None:
         API_KEY = env.get("YT_API_KEY", API_KEY)
         SHEETS_URL = env.get("SHEETS_WEBHOOK_URL", SHEETS_URL)
         SHEETS_TOKEN = env.get("SHEETS_WEBHOOK_TOKEN", SHEETS_TOKEN)
+        SHEET_ID = env.get("SHEETS_ID") or SHEET_ID  # the run's push reads the Sheet first (push_allowed), as the sync does
         if not API_KEY:
             log.error("Впишите ключ в %s строкой YT_API_KEY=...: ключа нет", BASE / ".env")
             sys.exit(1)

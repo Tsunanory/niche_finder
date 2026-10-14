@@ -379,9 +379,21 @@ class DataTest(T.RunCase):
         self.addCleanup(finder.WARNED_COLUMNS.clear)
         self.sent = []
         for patcher in (mock.patch.object(finder, "SHEETS_URL", self.URL), mock.patch.object(finder, "SHEETS_TOKEN", "TOK"),
+                        mock.patch.object(finder, "read_sheet_links", return_value={}),  # the run's push reads the Sheet first: an empty one
                         mock.patch.object(finder, "sheets_call", lambda body, failed: self.sent.append(body) or "ok 8")):
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def test_a_run_never_pushes_over_a_sheet_that_holds_channels_its_database_lacks(self):
+        """A run on a fresh or wrong database must not replace the Sheet's four tabs with its own table."""
+        with mock.patch.object(finder, "read_sheet_links", return_value={"Аномалии 1": {"https://www.youtube.com/@someone-else"}}), \
+                self.assertLogs("finder", level="ERROR") as logs:
+            stats = self.run_finder(["a"], T.NOW)
+        self.assertEqual(self.sent, [])  # neither the push in the middle of the run nor the one at its end
+        self.assertTrue(stats["table"])  # the workbook is written and the run is saved
+        self.assertTrue(any(r.getMessage().startswith("Выгрузка в Google-таблицу отменена: в базе нет 1 каналов")
+                            for r in logs.records))
+        self.assertTrue((self.folder / finder.SYNC_ALARM).exists())
 
     def test_a_number_is_never_text_and_a_date_never_a_number(self):
         self.fake.videos["v_new"]["snippet"]["tags"] = ["western gothic", "gothic"]
