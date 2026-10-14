@@ -14,6 +14,15 @@ cp "$HERE/numbers_mirror.py" "$APP/numbers_mirror.py"
 sed "s|__HOME__|$HOME|g" "$HERE/$LABEL.plist" > "$PLIST"
 plutil -lint "$PLIST"
 
+# The job may not write ~/Desktop (macOS privacy), so the Numbers file lives in $APP and the Desktop gets a link to it.
+# A plain file there (an older install) is moved into $APP first, so the link points at something from the start.
+NAME="Niche finder — аномалии.numbers"
+if [ -e "$HOME/Desktop/$NAME" ] && [ ! -L "$HOME/Desktop/$NAME" ]; then
+  rm -rf "$APP/$NAME"
+  mv "$HOME/Desktop/$NAME" "$APP/$NAME"
+fi
+ln -sfn "$APP/$NAME" "$HOME/Desktop/$NAME"
+
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true  # not loaded yet is fine
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 echo "Готово: $LABEL работает, первый цикл уже идёт. Лог: ~/Library/Logs/niche-numbers.log"

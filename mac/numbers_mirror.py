@@ -38,7 +38,10 @@ STATUS_TAB = "Синхронизация"
 STATUS_HEAD = ["Что", "Значение"]
 APP_DIR = Path.home() / "Library" / "Application Support" / "niche-numbers"
 LOG_FILE = Path.home() / "Library" / "Logs" / "niche-numbers.log"
-TARGET = Path.home() / "Desktop" / "Niche finder — аномалии.numbers"
+# A launchd job may not write ~/Desktop (macOS privacy, no prompt), so the file lives here and the Desktop holds a
+# symbolic link to it, made once by mac/install.sh (DESKTOP_LINK).
+TARGET = APP_DIR / "Niche finder — аномалии.numbers"
+DESKTOP_LINK = Path.home() / "Desktop" / "Niche finder — аномалии.numbers"
 # The times of the status tab are plain text with their own offset ("2026-10-14 17:40 +0700"): the cloud's time zone is
 # whatever its sync process runs in, so nothing here may assume one.
 SHEET_TIME = "%Y-%m-%d %H:%M %z"
