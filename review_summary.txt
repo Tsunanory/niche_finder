@@ -1,0 +1,420 @@
+===== apps-script-runtime issues: 5
+
+--- apps-script-runtime#1 [major] refuted=False uncertain_api=True
+TITLE: An empty or recreated tab is written without growing the grid, so a new Фразы tab (31 columns) breaks every later push
+WHERE: sheets_webhook.gs:108-113 (getRange at 109, setColumnWidth at 110); tab creation at sheets_webhook.gs:244; finder.py:200-205 (PHRASE_HEAD, 31 titles)
+SCENARIO: State: there is no Фразы tab. This happens with a new spreadsheet, and the header comment at sheets_webhook.gs:11-12 says a deleted tab gets made again. `ss.insertSheet(name)` (line 244) makes a sheet with the default grid of 1000 rows x 26 columns. finder pushes Фразы with 31 columns, and once there are about 15 runs of history it also has more than 1000 rows (all funnel rows are sent, finder.py:1228). mergeTab then sees lastRow === 0 and calls `sh.getRange(1, 1, s.rows.length, 31).setValues(...)`. Real SpreadsheetApp throws when a range goes past getMaxColumns()/getMaxRows(): "The coordinates of the range are outside the dimensions of the sheet." (I am confident of this but did not check it live. The repo's own mock enforces it at sheets_webhook.test.js:63-64.) My scratch run reproduces it under the mock: review/s1_empty_phrases.js throws 'a write right of the last column of the grid', leaving Фразы with lastRow=0. Result: doPost stops after the anomaly tabs. Подсказки is never written, and the tab order and Лист1 cleanup (lines 80-89) never run. Фразы stays empty, so every later push takes the same path and fails the same way, permanently. finder only logs a generic failure (see the error-reporting issue). The replaced code had the same write, but the new merge path grows the grid (lines 130 and 182-183) and this path still does not. The existing test at test.js:429-440 passes only because it pushes 20 columns.
+FIX: In the lastRow === 0 branch, grow the sheet before writing. If head.length > sh.getMaxColumns(), call sh.insertColumnsAfter(sh.getMaxColumns(), head.length - sh.getMaxColumns()). If s.rows.length > sh.getMaxRows(), call sh.insertRowsAfter(...) the same way. Only then call setValues and setColumnWidth. Add a test that pushes 31 columns and 1001+ rows into a 1000x26 empty sheet.
+VERDICT: I reproduced the issue against the committed code. The diff is already committed as 37d6cca on claude/vigilant-clarke-8gs9a7, and the working tree is clean.
+
+Code facts:
+- When a tab has no rows (getLastRow() === 0), mergeTab writes the push straight in: `sh.getRange(1, 1, s.rows.length, head.length).setValues(s.rows)` (sheets_webhook.gs:108-109). It then calls setColumnWidth for every pushed column (line 110) and makes the header bold over the full width (line 111). Nothing in this branch checks or grows getMaxColumns() or getMaxRows().
+- Only the merge path grows the grid: columns at line 130, rows at lines 182-183.
+- A missing tab is made with `ss.insertSheet(name)` (sheets_webhook.gs:244). The header comment at lines 11-12 says a deleted tab is made again.
+- PHRASE_HEAD and PHRASE_WIDTHS hold 31 entries each (finder.py:200-206, counted with ast). Every funnel row is sent (finder.py:1228, `SELECT * FROM funnel`).
+- push_sheets sends the tabs in this order: anomaly tabs, lists ("keep"), phrases, suggest (finder.py:542-544). If Фразы fails, Подсказки is never reached.
+
+Repro: /tmp/claude-0/-home-user-niche-finder/2e18e115-f9bb-55ee-8f81-aa1aeecbe4fe/scratchpad/review/v_empty31.js. It uses v_mock.js, a copy of sheets_webhook.test.js:1-120. The spreadsheet starts with Лист1 and Аномалии 1, and insertSheet is overridden to make a 1000x26 grid, the Google default. The script pushes Аномалии 1, then a 31-column Фразы, then Подсказки, twice. Output:
+- `push 1: THROWS: a write righ
+
+--- apps-script-runtime#2 [major] refuted=False uncertain_api=True
+TITLE: Matched rows are written one setValues per run of columns, so Фразы work grows with the whole history and outgrows the 300 s client timeout and the 6-minute Apps Script limit
+WHERE: sheets_webhook.gs:150-169 and 192-202 (writeRuns per matched row), 180-185 (new rows written only after the loop), 29/66 (LOCK_MS 5 min); finder.py:1201,1208,1214,1194 (key_score and Урожай × of every historical row use the current typical/base), 1228 (every funnel row is pushed), 1251 (newest first
+SCENARIO: Every push re-sends all Фразы rows of history (about 68 per run; finder.py:1138 estimates about 18k rows a year). In each historical row, key_score and 'Урожай ×' are recomputed against the current `typical` and `base`, so nearly every row has a changed cell on every push. Each such row then costs about 5 separate Range.setValues calls, because the empty cells (Прервано, Архианомалия, Рост, ...) and the kept Дата добавления split the row into runs. I measured this with the mock using rows built read-only from /home/user/niche_finder_run/finder.db (review/s2_calls.js): 30 runs of history gave 9,901 setValues calls in one push, 90 runs gave 29,701, and 180 runs gave 59,401. My estimate (not measured on the live service) is about 5-20 ms per small Range.setValues without interleaved reads. That makes one Фразы merge take roughly 50-200 s at 1 month of history and 150-600 s at 3 months. The 6-minute (360 s) execution limit is therefore reached within the first months, and finder's 300 s urlopen timeout even earlier. finder then logs 'timed out ... следующий запуск её допишет', but the next run repeats the same work. When the script is killed during the loop, the newest run's new rows are lost, even though they come first in the push (finder.py:1251), because they sit in `fresh` and are written only at lines 180-185. Подсказки, which is merged after Фразы, is never updated. A push waiting on waitLock(5 min) may already have used up to 5 of its 6 minutes before it starts. The old replace code wrote each tab with a single setValues.
+FIX: Bound the work per push. The simplest fix is in finder: push only the Фразы rows of the newest run, or of the last few runs. The Sheet never deletes rows, so history is already there. Alternatively, build the merged rows in memory and write each contiguous block of push-owned columns across all rows in one setValues. Formulas must be preserved with getFormulas(), and unchanged text cells should not be re-entered, because Sheets would parse them again. In any case, append `fresh` before updating matched rows, so a timeout cannot drop new rows. Consider a smaller LOCK_MS so a waiting push keeps time to finish.
+VERDICT: I reproduced the mechanism. Whether and when the push actually times out depends on how long one Range.setValues call takes in real Apps Script, which I could not run here.
+
+What I confirmed in the code:
+- finder.py:1228 pushes every funnel row on every run (`SELECT * FROM funnel ORDER BY run_at DESC`). Each old row is rebuilt against the current `typical` (finder.py:1200, used for key_score at 1208 and 1214) and the current `base` (finder.py:1201, used for Урожай × at 1219 via yield_cells, 1194). So old rows get new numbers on every push.
+- When a matched row changed, sheets_webhook.gs:157-167 puts every non-empty pushed cell into `next`, not only the changed cells. writeRuns (192-202) then makes one getRange().setValues per run of neighbouring columns.
+- New rows (`fresh`) are written in one call at 180-185, after the whole loop.
+- The tabs go in the order anomalies, then Фразы, then Подсказки (finder.py:542-544), and doPost merges them in that order (sheets_webhook.gs:75-79).
+- The old script wrote each tab with one setValues after sh.clear() (HEAD~1 sheets_webhook.gs:60-62).
+
+Reproduction (scratch/review/v_scale/sim.py and replay.js):
+- I copied /home/user/niche_finder_run/finder.db read-only. It holds only 1 run of 68 probe rows.
+- I added made-up daily runs: each phrase visited with chance 0.6, about 41 rows per run, consecutive windows, 12% chance of a new anomaly per visit.
+- For each cutoff k I ran the real finder.phrase_sheet_of and sheets_cell. I loaded push k-1 in
+
+--- apps-script-runtime#3 [major] refuted=False uncertain_api=False
+TITLE: A filled 'Дата добавления' is always kept, so the fresh-database dates from the 2026-10-10 incident permanently override the true, earlier first-seen dates
+WHERE: sheets_webhook.gs:162-163 (and 174 for repeated new rows)
+SCENARIO: After the wipe, the anomaly tabs and Подсказки hold the cloud copy's rows, all with 'Дата добавления' 2026-10-10 because its database was fresh. Real getValues returns these cells as Date objects. The owner's PC (de775f8, mode 'replace', 12 columns) then pushes the same channel with its real first-seen date 2026-09-20. Line 163 returns early because the existing cell is filled, so the sheet keeps 2026-10-10 for good. My scratch run review/s4_first_seen.js (mock, existing Date 2026-10-10, pushed '2026-09-20') answers 'ok 1' and the cell is still 2026-10-10. Every channel and tag both machines know keeps the wrong 'day the row first came' forever. This defeats the recovery that the merge is meant to give.
+FIX: For FIRST_SEEN columns, keep the earlier date instead of the existing one. Compare Utilities.formatDate(was, tz, 'yyyy-MM-dd') (or String(was) when the cell holds text) with the pushed 'yyyy-MM-dd', and write the pushed value when it is earlier. Apply the same rule when collapsing repeated new rows (line 174).
+VERDICT: The issue reproduces. The main problem is at sheets_webhook.gs:162-163. The second part, about line 174, cannot be reached from finder.
+
+Code facts:
+- sheets_webhook.gs:161-163 reads the existing cell `was`, sets `filled = was !== '' && was != null` and returns early for any FIRST_SEEN title. Nothing compares the two dates. The type of the cell (Date or text) does not matter, so no Apps Script behaviour is involved.
+- The constant FIRST_SEEN = ['Дата добавления'] is at sheets_webhook.gs:28.
+- finder fills that column with the earliest run date in the pushing machine's own database:
+  - anomaly tabs: `SELECT channel_id, MIN(run_at) FROM snapshots GROUP BY channel_id` (finder.py:2090-2091, used at 2109 and 2040);
+  - Фразы: MIN(run_at) per keyword from funnel (finder.py:1223-1225);
+  - Подсказки: MIN(run_at) from suggest_hits (finder.py:1468-1472).
+- The old finder de775f8 computes it the same way (`git show de775f8:finder.py`, lines 1764, 1032, 1232). Its 12-column ANOMALY_HEAD (line 1730-1731) includes 'Дата добавления', and its rows go out as mode "replace" with no "keys" (lines 445-447). The new script merges them by ROW_KEYS (sheets_webhook.gs:115), so the owner's rows do match the cloud rows.
+- So a machine with a fresh database always sends a later date than the true first sighting. Whichever machine pushes a row first fixes its date for good.
+- The only test of this rule (sheets_webhook.test.js:354) covers just the case where the sheet's date (09-25) is already earlier 
+
+--- apps-script-runtime#4 [minor] refuted=False uncertain_api=True
+TITLE: sameCell compares a pushed string with the parsed value real Sheets returns: percents and other re-parsed strings never compare equal
+WHERE: sheets_webhook.gs:221-227 (sameCell), 141-143 and 151 (keys built from display text vs raw pushed text); finder.py:1485 (share pushed as '57%'); sheets_webhook.test.js:62-69 (the mock stores strings as typed)
+SCENARIO: Real Range.setValues parses strings as if a user typed them. '57%' becomes 0.57 with a percent format, and getValues later returns 0.57. sameCell(0.57, '57%') then compares '0.57' with '57%' and returns false. As a result, an identical second push rewrites every Подсказки row and answers 'ok 1' instead of 'ok 0'. My scratch run review/s3_percent.js models Sheets' parse inside the mock and gets 4 writes on every repeat. The test 'the same push twice changes nothing' (test.js:381-391) passes only because the mock never parses. The same happens to 'TRUE'/'true', times like '12:00', and locale decimals such as '1,5' in ru_RU. When such a string is a key (a Подсказка or Фраза that Sheets turns into a boolean, a date, or a number like '1e3' or '007'), getDisplayValues shows 'TRUE', a date or '1000', which never equals keyText(pushed). A duplicate row is then appended on every push. That case is rare with today's phrases and tags.
+FIX: Push the share as a number (row['share']) and set a percent number format on new columns. Alternatively, in sameCell compare a string value against the cell's display value instead of String(getValues). For keys, read stored text the same way the push sends it, for example by sending keys already in display form, or by comparing after the same parse.
+VERDICT: I could not refute it. The code path behaves as reported once the mock parses strings the way the codebase itself says Sheets does. Whether real Apps Script setValues turns '57%' into 0.57 and 'true' into TRUE cannot be run here, so uncertain_api is true. The code already assumes this parsing in three places: sheets_webhook.gs:219-220 ("a pushed date is text like 2026-10-10 that the sheet turned into a date"), finder.py:480-481 (sheets_cell: "Google Sheets, which reads text like a typed entry") and sheets_webhook.gs:278 (setNumberFormat('@') to stop the date column being parsed).
+
+Code path:
+- finder.py:1485 pushes the share as the string f"{row['share']:.0%}", for example '57%'. sheets_cell (finder.py:479-489) passes it through unchanged.
+- On a repeat push, mergeTab reads the stored value with getValues (sheets_webhook.gs:137) and calls sameCell(was, value, tz) at line 165.
+- In sameCell (sheets_webhook.gs:221-227) the pushed value is a string, so the number branch at line 222 is skipped. The stored 0.57 is not a Date, so line 226 compares keyText(0.57)='0.57' with '57%'. They differ, so changed=true and writeRuns rewrites the row (line 167).
+- Row keys are built from getDisplayValues (lines 138 and 141-143) but compared with keyText of the raw pushed text (line 151). A key that Sheets parses therefore never matches the stored row.
+
+Reproduction: /tmp/claude-0/-home-user-niche-finder/2e18e115-f9bb-55ee-8f81-aa1aeecbe4fe/scratchpad/review/verify_s3.js. It reuses the real tes
+
+--- apps-script-runtime#5 [minor] refuted=False uncertain_api=True
+TITLE: Script failures (grid error, lock timeout, execution limit) reach finder as an HTML error page or timeout, logged with the wrong cause and wrong advice
+WHERE: sheets_webhook.gs:61-94 (no catch around the work); finder.py:545-548, 497-501
+SCENARIO: When doPost throws, for example from the getRange error in the first issue or from waitLock's 'Lock timeout: another process was holding the lock for too long.', Apps Script answers with its HTML error page instead of ContentService text. To my knowledge this comes back as HTTP 200 HTML; a 5xx status is also possible, and I have not verified which. With a 200 HTML page, finder.py:548 logs the first 40 characters ('<!DOCTYPE html>…') and 'проверьте токен и адрес в .env'. That advice is wrong, and the real message is lost. With a 5xx status or with the 300 s timeout, it logs '... следующий запуск её допишет', which is false for the persistent failures above. The user cannot tell that Фразы or Подсказки are stuck.
+FIX: Wrap the body of doPost (after the token check) in try/catch and return ContentService.createTextOutput('error ' + e.message), releasing the lock in finally. In finder, log answers that start with 'error' with their own message and without the token advice.
+VERDICT: I reproduced it in the finder code and in a VM run of the real doPost. Only the exact HTTP shape of Apps Script's answer to an uncaught exception remains unverified. The misleading log appears whichever shape it takes. The problem is minor, only about the log, and older than this change.
+
+1) sheets_webhook.gs:61-94 has no catch. waitLock at line 66 runs outside the try (67-93), and the try has only a finally. My scratch test review/repro_gs.js loads the real file in node vm. The probe still answers 'merge 1' (line 64, before the lock), so finder passes the probe. A push where waitLock throws 'Lock timeout: another process was holding the lock for too long.' gives: THREW out of doPost. A push where SpreadsheetApp.openById throws (line 68) also gives: THREW. In both cases no ContentService text is returned.
+
+2) An uncaught throw can never produce a body starting with 'ok', so finder takes one of two branches. review/repro_py.py runs the real finder.push_sheets with urllib.request.urlopen mocked: 'merge 1' for the probe, then the failure for the push.
+- 200 with the Apps Script HTML error page: finder.py:547-548 logs "Google-таблица не обновилась (ответ: <!DOCTYPE html><html><head><link rel="sh): проверьте токен и адрес в .env". The real message (Lock timeout / line 66) is cut off by answer[:40], and the token/URL advice is wrong.
+- HTTPError 500: finder.py:497-501 logs "Google-таблица не обновилась (500): данные сохранены, следующий запуск её допишет". HTTPError is an OSError, 
+===== data-safety issues: 10
+
+--- data-safety#1 [major] refuted=False uncertain_api=False
+TITLE: Pushes without a key from the 2026-10-08 finders fall back to the first column as the row key, so rows collapse into each other and overwrite existing ones
+WHERE: sheets_webhook.gs:77 (key = s.key || s.name), sheets_webhook.gs:115 (fallback `|| [head[0]]`), sheets_webhook.gs:24-27 (ROW_KEYS keyed by 'phrases'/'anomalies_N', not by tab name); the script claims to support these finders at sheets_webhook.gs:22 and :56-58. Senders: `git show f0cb242:finder.py` li
+SCENARIO: Reproduced in scratchpad/review/scen2.js (h1, h2, h3).
+(h1) The Фразы tab holds [2026-10-08 10.00, lofi, 40], [2026-10-08 10.00, jazz, 30], [2026-10-08 10.00, ambient, 20]. A finder from 2026-10-08 posts {name:'Фразы', mode:'replace'} with no key, carrying the same three phrases plus [2026-10-08 18.00, lofi] and [2026-10-08 18.00, jazz]. key becomes 'Фразы', ROW_KEYS has no such entry, so the key is ['Дата поиска'] alone. Result ("ok 1"): the lofi row now reads [2026-10-08 10.00, ambient, 21, 3], so lofi's data is lost and ambient appears twice. Run 18.00 adds one row (jazz) instead of two, so its lofi row is lost.
+(h2) The 'Аномалии' tab of that version is keyed by 'Score'. A sheet holds @alpha with Score 12.5. A push with @gamma at 12.5, @delta at 7.0 and @eps at 7.0 gives this: @alpha's row is overwritten by @gamma (alpha is gone), and @delta and @eps become one row (@eps).
+(h3) A run tab sent with mode 'once' by 2ea6c72 has two channels with Score 3.2. @a is overwritten by @b, which then appears twice.
+FIX: Never fall back to head[0]. Choose keys from the head itself: LINK in the head gives [LINK]; 'Дата поиска' together with 'Фраза' gives the phrase keys; 'Подсказка' gives the suggestion key. Also map the tab names ('Фразы', 'Подсказки', 'Аномалии', 'Аномалии 1-4') onto ROW_KEYS. When neither works, return false, as line 117 already does when a key column is missing.
+VERDICT: I reproduced the issue with my own script, /tmp/claude-0/-home-user-niche-finder/2e18e115-f9bb-55ee-8f81-aa1aeecbe4fe/scratchpad/review/v_keyless/repro.js. It loads the repo's own mock (makeSheet, makeSpreadsheet, post) from sheets_webhook.test.js and runs the real sheets_webhook.gs. The diff is now committed as 37d6cca and the working tree is clean. `node sheets_webhook.test.js` still prints "ok 18". No test sends a push without a key or with mode 'once'; the only Фразы push in the tests (sheets_webhook.test.js:413) carries key 'phrases'.
+
+Code path:
+- sheets_webhook.gs:77 `const key = s.key || s.name`
+- sheets_webhook.gs:115 `s.keys ... : ROW_KEYS[key] || [head[0]]`
+- ROW_KEYS (sheets_webhook.gs:24-27) has entries only for anomalies_1..4, phrases and suggest. A push named 'Фразы', 'Аномалии' or a run label such as '2026-10-08 05.25' therefore falls back to the first column.
+- For phrases that column is 'Дата поиска' (f0cb242:finder.py:570). For anomalies it is 'Score' (f0cb242:finder.py:587).
+- Existing rows are found through rowOf, which keeps the first sheet row per key (sheets_webhook.gs:140-144). Rows within one push collapse through freshOf (sheets_webhook.gs:148, 172-176).
+
+Who sends these pushes:
+- I listed every commit that changed finder.py. From 2ea6c72 to 9b22714 (2ea6c72, 16d84a4, f0cb242, d0c9ba0, e214a83, 1d47052, 9b22714) all use `def tab(sheet, mode)`, which sends only name, mode, widths and rows (f0cb242:finder.py:242-248, 2ea6c72:finder.py:228-234).
+- Star
+
+--- data-safety#2 [major] refuted=False uncertain_api=False
+TITLE: Rows that finder drops, and cells that become empty, are never removed or cleared, so the tabs fill with stale rows nobody can tell from current ones
+WHERE: sheets_webhook.gs:150-179 (a row is only updated or appended), sheets_webhook.gs:160 (an empty pushed cell is skipped); finder.py:384-390 (tabs_of moves a channel between tabs as its long-video count and age grow), finder.py:1457 and :1466 (a suggestion leaves the list once it is a phrase, is blocke
+SCENARIO: Reproduced in scen.js (e) and scen2.js (i, k).
+(e) Run 1 pushes @mover into Аномалии 1 with Score 40 and 25 videos. In run 2 it has 35 videos (more than FEW_VIDEOS=30), so finder puts it only in Аномалии 2 with Score 12. Afterwards Аномалии 1 still lists @mover with Score 40 and 25 videos, frozen for good, and Аномалии 2 lists it again with current values. The same happens to every channel that passes 90 days or 30 videos, and to a channel the user blacklists after it was pushed.
+(i) Подсказки gets 'outlaw' and 'slowcore'. The user adds 'outlaw' to Ключи and the next push carries only 'slowcore'. The sheet still offers 'outlaw' with 5 channels, permanently.
+(k) A row holds '*' and Белый список ЦА 'США'. A push sends '' for both, and both stay. Nothing on the row says when it was last pushed, so a visitor cannot tell current rows from stale ones.
+FIX: Write a 'Последний запуск' or 'Обновлено' cell on every pushed row (the push's run label), so stale rows can be seen and filtered. Alternatively, have finder send the current key set for each tab and let the script mark or move the rows that are not in it. For cells that really are empty, let finder tell 'known empty, clear it' (for example a sentinel or null) apart from 'unknown, keep it', at least for '*', Белый список ЦА and the Heat columns.
+VERDICT: I reproduced the issue. The cause is plain JS logic in mergeTab, so it does not depend on Apps Script behaviour. The repo is unmodified (git status is clean; the change is commit 37d6cca).
+
+Reproduction (scratch/review/v_stale/):
+- rows.py builds the pushed tabs with the real finder.ANOMALY_TABS, finder.tabs_of, finder.anomaly_row, finder.sheets_cell and finder.ROW_KEYS (finder imported with python3 -I; it has a __main__ guard at finder.py:2551).
+- run.js runs the real sheets_webhook.gs through the SpreadsheetApp mock from sheets_webhook.test.js. For contrast it also runs the HEAD~1 script, saved as old_webhook.gs.
+- tabs_of gives [0,1] for 25 videos and [1] for 35 videos (finder.py:384-390, FEW_VIDEOS=30 at :155, tab limits at :248-250).
+
+Push 1:
+- @mover: Score 40, 25 videos.
+- @star: Score 30, subs 9000, top video 5000 views, so '*'; white tag 'США'; Heat 2.5.
+- @banned: Score 20.
+- Подсказки: outlaw (5), slowcore (4).
+
+Push 2:
+- @mover: Score 12, 35 videos, so only tab 2.
+- @star: Score 31, subs 9100, top video 20000 views, so no '*'. White is '' and Heat is None, which sheets_cell turns into '' (finder.py:479-483).
+- @banned is gone (blacklisted).
+- Подсказки: slowcore (6) only.
+
+Result with the new script:
+- Аномалии 1 still lists @mover with Score 40 and 25 videos, while Аномалии 2 lists it with Score 12 and 35 videos.
+- The @star row in both tabs shows Score 31 (updated) next to '*' = "*", Белый список ЦА = "США" and Heat = 2.5, all stale. The row mixes new and old va
+
+--- data-safety#3 [major] refuted=False uncertain_api=False
+TITLE: 'Дата добавления' keeps the first date written, not the earliest, so the dates the 2026-10-10 wipe left can never be corrected, and a fresh db overwrites 'Найден через'
+WHERE: sheets_webhook.gs:163 (`if (filled && FIRST_SEEN.includes(title)) return;`), sheets_webhook.gs:174 (the same rule within one push), sheets_webhook.gs:28 (FIRST_SEEN holds only 'Дата добавления')
+SCENARIO: Reproduced in scen.js (a, d) and scen2.js (j).
+(d)/(j) This is the sheet as it is now: the cloud's fresh db wrote @both with Дата добавления 2026-10-10. The Mac's 12-column push then sends @both with its real first-seen date, 2026-09-15. The cell stays 2026-10-10. The same holds for every channel and every Подсказки term the cloud re-found, so the history's dates are lost unless the sheet version is restored by hand.
+(a) The 12-column sheet is restored, and @both has Найден через =HYPERLINK(".../@parent"), meaning it was found by crawling. A push from a fresh db sends 'поиск'. The cell becomes 'поиск' and the crawl parent is gone.
+FIX: For FIRST_SEEN, keep the earlier of the two dates: compare Utilities.formatDate(was, tz, 'yyyy-MM-dd') with the pushed text, and write when the pushed date is earlier. Treat 'Найден через' (and possibly 'Найден фразами') as provenance: overwrite it only when the pushed row's 'Дата добавления' is not later than the sheet's.
+VERDICT: I reproduced the date half of the issue against the committed sheets_webhook.gs (HEAD 37d6cca). The 'Найден через' half is real but weaker than claimed.
+
+Code path: in mergeTab, a pushed row whose key matches a sheet row goes through the per-cell loop. sheets_webhook.gs:162-163 computes `filled = was !== '' && was != null`, then `if (filled && FIRST_SEEN.includes(title)) return;`. FIRST_SEEN is ['Дата добавления'] (sheets_webhook.gs:28). So once that cell holds anything, no push can ever change it. The check does not depend on whether Sheets stored the value as a Date or as text, so no uncertain Apps Script behaviour is involved: getValues only has to return a non-empty value for a filled cell.
+
+Where the dates come from:
+- Current finder: 'Дата добавления' = MIN(run_at) per channel in the pushing machine's own db (finder.py:2090-2091, 2109, 2040).
+- The 12-column Mac version de775f8 computes the same value (de775f8:finder.py:1764) and sends key 'anomalies_1' etc. (de775f8:finder.py:439-446). So ROW_KEYS matches its rows by 'Ссылка на канал' (sheets_webhook.gs:25).
+- A fresh cloud db therefore writes 2026-10-10 for every channel. The header comment says that cloud push is what the sheet holds now (sheets_webhook.gs:13-18), and no doc in the repo says to restore the version history first.
+
+Repro: scratchpad/review/v_first_seen_min.js, run with node, using the vm mock lib.js that loads the real .gs file.
+- Case 1: the sheet's 20-column row for @both has Дата добавления 2026-10-
+
+--- data-safety#4 [minor] refuted=False uncertain_api=False
+TITLE: A push from an older layout updates only its own columns, leaving rows that mix two machines' snapshots
+WHERE: sheets_webhook.gs:157-166 (only the pushed titles are written; columns the push lacks keep the other machine's values); there is no snapshot time to order pushes by
+SCENARIO: Reproduced in scen.js (a then b).
+The cloud (20 columns) pushes @both with Score 47, Подписчики 4720, Heat 1.2, Охват 20 and Score по просмотрам 100. The Mac (crawl-playlists, 12 columns, 'replace') then pushes @both with Score 9.5, Подписчики 1100 and Просмотры топ-видео 40000. The row ends up with Score, Подписчики and Просмотры from the Mac, but Heat, Охват, Стабильность, Score по просмотрам and Лайков на 1000 still from the cloud's snapshot. Охват no longer equals Просмотры / Подписчики on that row, nothing marks the row as mixed, and whichever machine pushes last wins.
+FIX: Push a snapshot time (UTC) per row and update a row only from a snapshot that is not older. For a push that lacks the newer columns (old finders), either fill only empty cells of matched rows, or blank the newer finder's derived columns on rows it updates.
+VERDICT: I reproduced this against the committed code (HEAD 37d6cca on claude/vigilant-clarke-8gs9a7; the working tree is clean). I ran /home/user/niche_finder/sheets_webhook.gs in node through the scratch mock lib.js.
+
+Repro: /tmp/claude-0/-home-user-niche-finder/2e18e115-f9bb-55ee-8f81-aa1aeecbe4fe/scratchpad/review/v_mixed.js
+- Start with an empty 'Аномалии 1'.
+- Cloud push: the 20-column ANOMALY_HEAD layout, mode 'merge', keys ['Ссылка на канал']. The row for @both has Score 47, Подписчики 4720, Просмотры топ-видео 94400, Heat 1.2, Разгон 1.1, Охват 20, Просмотры за сутки 300, Стабильность 0.4, Score по просмотрам 100 and Лайков на 1000 0.5.
+- Mac push: the de775f8 layout (12 columns, mode 'replace', no keys; de775f8:finder.py:445 sends "replace", :1730-1731 has 12 titles). Its @both row has Score 9.5, Подписчики 1100, Просмотры топ-видео 40000.
+- Both pushes answer 'ok 1', and the tab still has a single data row.
+- That row reads: Score 9.5, Подписчики 1100, Просмотры топ-видео 40000 (from the Mac), but still Heat 1.2, Разгон 1.1, Охват 20, Просмотры за сутки 300, Стабильность 0.4, Score по просмотрам 100 and Лайков на 1000 0.5 (from the cloud).
+- Охват is defined as top-video views / subscribers (finder.py:2012, :2032 `reach = views / subs`). On this row it shows 20, while the row's own columns give 40000/1100 = 36.4. Nothing on the row marks it as mixed.
+
+Why it happens:
+- sheets_webhook.gs:76-78: any mode other than 'keep' is merged, 'replace' included (doc :56-57).
+- mergeTab
+
+--- data-safety#5 [minor] refuted=False uncertain_api=True
+TITLE: Matching compares the sheet's displayed text with the raw pushed text, so a key cell that Sheets converts is appended again on every push
+WHERE: sheets_webhook.gs:141-144 (sheet keys from getDisplayValues), sheets_webhook.gs:151 (pushed key from the raw value), sheets_webhook.gs:211-217 (keyText is case-sensitive and does not normalise); finder.py:480-481 notes that Sheets reads pushed text like a typed entry; terms are only filtered by leng
+SCENARIO: Reproduced in scen4.js by modelling Sheets turning the text "true" into the boolean TRUE (shown as 'TRUE'). A Подсказки push contains the tag 'true' (a 4-letter term, not a stop word, not all digits). Each push compares 'true' with the displayed 'TRUE', finds no match and appends the row again: after four pushes there are 2, 3, 4, then 5 data rows. The same applies to any key Sheets parses, such as a '1/2' tag that becomes a date. If the spreadsheet's locale reads 'Дата поиска' text like '2026-10-09 22.46' as a date-time (not verified here), every Фразы row would be duplicated on every push.
+FIX: Make finder write key cells as text by prefixing "'", which keyText already strips. In the script, set number format '@' on key columns before writing new rows, or compare on a canonical form: format Date values, lower-case booleans, and use getValues with the same normalisation on both sides.
+VERDICT: I could not refute it. The code logic is as reported, and the duplication reproduces once Sheets is modelled as converting typed text.
+
+Code path:
+- sheets_webhook.gs:138 reads the sheet's body with getDisplayValues().
+- sheets_webhook.gs:141-143 builds the existing-row keys from that displayed text (the `shown` array).
+- sheets_webhook.gs:151 builds the pushed row key from the raw pushed value `line[j]`.
+- keyText (sheets_webhook.gs:211-217) only trims the text, unwraps =HYPERLINK and strips a leading apostrophe. It does no case folding or type canonicalisation.
+- A pushed key that Sheets turns into another type therefore never matches its row. The row goes to the fresh rows (sheets_webhook.gs:170-178) and is appended again (sheets_webhook.gs:180-185) on every push.
+- New rows are written raw with setValues at sheets_webhook.gs:184.
+- On the finder side, sheets_cell (finder.py:479-489) adds an apostrophe only to text starting with = + - or @, and turns https:// links into formulas. Other text is sent as is, so "true" and "1/2" reach the sheet unprotected.
+- Terms are casefolded (_clean_tag, finder.py:1392-1398; suggestions, finder.py:1456). candidate_terms (finder.py:1411-1412) drops only terms by length or word count, stop-word terms, pure digits, and the channel title. I checked _STOP_WORDS (finder.py:225) and it holds neither 'true' nor 'false'. The Подсказки key is 'Подсказка' (finder.py:217, 220, 544), so the tag "true" can be a key.
+- Before this change (HEAD~1) every 
+
+--- data-safety#6 [minor] refuted=False uncertain_api=False
+TITLE: Фразы rows of the same run are duplicated when two dbs label the run in different time zones
+WHERE: finder.py:393-395 (label() uses the PC's local time), finder.py:220 and sheets_webhook.gs:26 (Фразы rows keyed by 'Дата поиска'+'Фраза')
+SCENARIO: Reproduced in scen.js (c). The same funnel rows are pushed by a UTC machine ('2026-10-09 19.46') and a UTC+3 Mac ('2026-10-09 22.46'), alternating three times. The tab ends with 4 rows for 2 (run, phrase) pairs. This is bounded (one copy per time zone; repeated pushes do not add more), but copying the Mac's finder.db to the cloud, an obvious way to restore history, would double every historical Фразы row, filler rows included.
+FIX: Key Фразы on a run id that does not depend on the time zone, for example a pushed UTC ISO run_at column, or build the label in one fixed zone.
+VERDICT: I reproduced this with the real code and the real database. Nothing in the repo was modified, and the db was opened read-only with mode=ro&immutable=1.
+
+Why it happens:
+- `label()` at finder.py:393-395 calls `datetime.fromisoformat(run_at).astimezone()` with no argument, so the "Дата поиска" string depends on the pushing computer's local time zone.
+- `phrase_sheet_of()` at finder.py:1225-1244 builds column 0 of every Фразы row with `label(r["run_at"])`. It re-sends the whole funnel history on every push.
+- `push_sheets()` at finder.py:542-544 sends keys `ROW_KEYS["phrases"]` = ['Дата поиска','Фраза'] (finder.py:220). The script's fallback for older finders uses the same keys (sheets_webhook.gs:26).
+- `mergeTab` (sheets_webhook.gs:115-178) matches rows by `rowKey`/`keyText` (sheets_webhook.gs:206-214). These only trim the text and unwrap HYPERLINK, so nothing makes two labels of the same run_at equal. A row that does not match is appended (sheets_webhook.gs:170-185). Rows are never removed.
+
+Reproduction 1 (scratch/review/tzdup/tz_phr.py): I ran `finder.phrase_sheet_of()` on /home/user/niche_finder_run/finder.db under two time zones.
+- `TZ=UTC` labels 2026-10-09T19:46Z as '2026-10-09 19.46'. Its first row is ['2026-10-10 10.29','clawhammer banjo',...].
+- `TZ=Europe/Moscow` gives '2026-10-09 22.46'. Its first row is ['2026-10-10 13.29','clawhammer banjo',...].
+- Each run produces 68 rows with 68 distinct keys.
+
+Reproduction 2 (scratch/review/tzdup/merge.js): I pushed both tabs 
+
+--- data-safety#7 [minor] refuted=False uncertain_api=False
+TITLE: Фразы keeps the 0-search filler rows of every past run, which the workbook drops
+WHERE: finder.py:1234-1246 (a filler row for each active phrase not searched in the newest run), sheets_webhook.gs:150-179 (rows are never removed)
+SCENARIO: Reproduced in scen.js (g). Three runs over phrases a, b, c, d, each searching only one of them. The workbook has 6 rows (the real rows plus the newest run's fillers). The Sheet has 12, including 6 'Поисков в запуске 0' rows for past runs that the workbook no longer shows. Each run adds about (active phrases − searched phrases) such rows for good.
+FIX: Do not push the filler rows (push funnel rows only), or tag them (for example 'Поисков в запуске' left empty instead of 0) so the next push can replace or clear them.
+VERDICT: I reproduced this from start to finish with the real code, not hand-written rows. I did not modify any repo file; the working tree is clean at HEAD 37d6cca, where the change is committed.
+
+**How the filler rows are made:** phrase_sheet_of (finder.py:1196) puts every funnel row into the workbook (finder.py:1228). It then adds a filler row only for the newest run, for each active phrase that run did not search (finder.py:1234-1246). A filler has "Поисков в запуске" = 0 (finder.py:1244) and is keyed by Дата поиска = label(newest) plus Фраза. Once a newer run exists, phrase_sheet_of no longer produces that run's fillers.
+
+**How the Sheet keeps them:** push_sheets sends Фразы as mode "merge" with keys ['Дата поиска','Фраза'] (finder.py:220, finder.py:543). mergeTab (sheets_webhook.gs:150-186) only updates rows whose key matches or appends new ones; nothing ever removes a row. The old script cleared the tab on every push (`git show HEAD~1:sheets_webhook.gs` line 60 `sh.clear()`, and finder.py at HEAD~1 line 521 sent phrases as "replace"). So before the change, past fillers disappeared on the next push.
+
+**Reproduction** (scratch/review/v_filler/build.py + push.js):
+- build.py runs finder.prepare and phrase_sheet_of on an in-memory database over 4 runs. Run 1 visits a, b, c and d; runs 2, 3 and 4 search only a, b and c respectively. It saves the four real pushes after applying sheets_cell.
+- push.js replays those pushes through the real sheets_webhook.gs, using the SpreadsheetApp mo
+
+--- data-safety#8 [minor] refuted=True uncertain_api=True
+TITLE: The merge never repairs the DATE formats the 2026-10-10 push left on columns I and L, and those rows are rewritten on every push
+WHERE: sheets_webhook.gs:119-134 (column formats are never set or reset), sheets_webhook.gs:222 (sameCell: a pushed number never equals a Date from getValues)
+SCENARIO: Reproduced in scen.js (d). This is the sheet now: the 20-column layout with I = Подписчики and L = Просмотры топ-видео still formatted as dates. The Mac's 12-column push lands under the right titles, but 1200 subscribers shows as 1903-04-14 and 60000 views as 2064-04-08, on new rows too. getValues returns Date objects for those cells, so an identical re-push still writes row 3 in 3 ranges every time.
+FIX: When a push maps a numeric column, reset its number format, for example setNumberFormat('0.###') for non-date titles and 'yyyy-mm-dd' for 'Дата топ-видео' and 'Дата добавления'. Or do a one-time repair of columns whose title is not a date column but whose format is a date.
+VERDICT: I could not reproduce this. It depends on an assumed sheet state that the code history argues against.
+
+1. The scenario's starting point is set by hand, not produced by any code. scen.js (d) assigns the date formats directly with `a1.dateCols = new Set([9, 12])` (scratch scen.js:84). In the mock, `dateCols` is a column-wide property that `clear()` never resets (scratch lib.js:31 `clear() { this.rows = []; this.validations = {}; }` and lib.js:52-53).
+
+2. Every deployed version of the script ran `sh.clear()` before writing a tab. That includes HEAD~1:sheets_webhook.gs:60, and `git log --all -- sheets_webhook.gs` shows it in every commit back to 2ea6c72. The Apps Script docs say Sheet.clear() "clears the sheet of content and formatting information", and number formats are formatting. So the 2026-10-10 cloud push of 20 columns should have reset the date formats the 12-column layout had on I ('Дата топ-видео') and L ('Дата добавления'). The only date formats left would come from Sheets auto-detecting the yyyy-mm-dd strings that push wrote, which in the 20-column layout land under N ('Дата топ-видео') and Q ('Дата добавления').
+
+3. Reproduction: scratch review/v_datefmt.js tracks number formats per cell. A written yyyy-mm-dd string gets a date format, a number written into a date cell keeps it, and `clear()` resets formats. It runs the old script (HEAD~1) and then the new one:
+   - 12-column push with the old script: date formats on columns [9, 12].
+   - 20-column push with the old
+
+--- data-safety#9 [minor] refuted=False uncertain_api=True
+TITLE: Rows are updated one at a time (about 4 setValues per row), and every historical Фразы row changes on every run, so large tabs can hit the Apps Script time limit before new rows are appended
+WHERE: sheets_webhook.gs:167 and :192-202 (writeRuns, one setValues per run of adjacent cells), sheets_webhook.gs:180-186 (new rows are appended only after all updates); finder.py:1200-1201, :1208, :1214, :1219 (key_score and Урожай × of every past row depend on figures for the whole list, which change eve
+SCENARIO: Reproduced in scen3.js. The next run's push of a 1000-row Фразы tab makes 4000 setValues calls, and a 4000-row tab makes 16000; the old script made 1. At a few ms per call (Google's own example: 10,000 single-cell writes take about 70 s), a Фразы tab of roughly 10k+ rows passes the 6-minute limit. The run's new Фразы rows (appended last), Подсказки (merged after Фразы) and the tab reordering then never happen, and the next run invalidates every row again.
+FIX: Build the updated body in memory and write it in contiguous blocks, for example one setValues per column range over all matched rows. Merge the existing HYPERLINK formulas back in (getFormulas) so writing the body back does not turn them into text.
+VERDICT: The mechanism reproduces against the actual code. The time-limit consequence is an extrapolation that depends on real Apps Script per-call cost, and the claim is somewhat overstated.
+
+Code facts:
+- Note: the diff is already committed as HEAD 37d6cca, so `git diff` is empty.
+- mergeTab sets next[c] for every non-empty pushed cell of a matched row (sheets_webhook.gs:157-166), not only for the cells that differ. When any cell differs it calls writeRuns (sheets_webhook.gs:167), which does one getRange plus one setValues per run of adjacent non-empty cells (sheets_webhook.gs:192-202). The comment at sheets_webhook.gs:102 ("only cells that change are written") does not describe what the code does.
+- New rows are written only after the update loop has finished (sheets_webhook.gs:180-186).
+- finder.py:546-548 sends anomaly tabs, then Списки, then Фразы, then Подсказки, and doPost reorders the tabs only after every merge (sheets_webhook.gs:75-86). If doPost dies inside the Фразы merge, the Фразы appends, the Подсказки merge and the tab reorder never run.
+- For every past Фразы row, `typical` and `base` are recomputed over the whole list (finder.py:1200-1201). They feed key_score (finder.py:1208, written at :1214) and Урожай × (finder.py:1219 via yield_cells, finder.py:1194).
+
+Reproduction (scratch/review/vperf):
+- sim.py copies the 68 real phrases read-only from niche_finder_run/finder.db. It synthesizes daily runs that each visit about 40 of them, then dumps finder.phrase_sheet_of pl
+
+--- data-safety#10 [minor] refuted=False uncertain_api=False
+TITLE: A push with a duplicate or empty column title silently drops values (latent: no finder version sends one)
+WHERE: sheets_webhook.gs:123-128 (both duplicates map to the same sheet column; an empty title maps to 0 and is skipped), sheets_webhook.gs:171 (for a new row, the later duplicate overwrites even with '')
+SCENARIO: Reproduced in scen.js (f). The push head is ['Ссылка на канал','Score','','Score'] with rows [@x, 7, 'lost?', 8] and [@y, 9, 'gone', '']. For @x, which is matched, Score becomes 8 and 7 is dropped. For @y, which is new, Score becomes '' and 9 is lost. 'lost?' and 'gone' are dropped without a warning. I checked ANOMALY_HEAD, PHRASE_HEAD and SUGGEST_HEAD on crawl-playlists, t8-lists-dates, v2-table and HEAD, and none has duplicates, so this is latent only.
+FIX: Reject (return false) a head with a duplicate non-empty title, or keep the first non-empty value. Log or answer something when a column has no title.
+VERDICT: I reproduced the issue, and it does not depend on any Apps Script behaviour. The repro is /tmp/claude-0/-home-user-niche-finder/2e18e115-f9bb-55ee-8f81-aa1aeecbe4fe/scratchpad/review/dup_repro.js, which reuses the SpreadsheetApp mock from sheets_webhook.test.js (copied to dup_prelude.js in the same folder).
+
+Setup: the sheet 'Аномалии 1' holds [['Ссылка на канал','Score'],['@x',1]]. The push has key anomalies_1, mode merge, keys ['Ссылка на канал'], head ['Ссылка на канал','Score','','Score'], and rows ['@x',7,'lost?',8] and ['@y',9,'gone',''].
+
+Result: the script answers 'ok 1' and the sheet becomes [['Ссылка на канал','Score'],['@x',8],['@y','']].
+- Row @x: Score is 8 and the pushed 7 is dropped.
+- Row @y: Score is '' and the pushed 9 is lost.
+- 'lost?' and 'gone' are dropped without any warning.
+
+The code paths:
+- sheets_webhook.gs:125-126: titles.indexOf(title) points the second 'Score' at the column the first one used, or just added.
+- sheets_webhook.gs:124: an empty title gets target 0.
+- sheets_webhook.gs:160: a matched row skips target 0, and the later non-empty duplicate overwrites next[c] at line 164.
+- sheets_webhook.gs:171: for a new row, the later duplicate overwrites cells[] even with '' (only target 0 is skipped).
+
+For comparison, the empty-sheet path at sheets_webhook.gs:108-113 writes all four columns as they are: [['Ssylka..','Score','','Score'],['@x',7,'lost?',8]]. Only the merge path loses data.
+
+The issue is latent, as reported. I parsed the *_HEAD consta
+===== python-and-ops issues: 7
+
+--- python-and-ops#1 [major] refuted=False uncertain_api=False
+TITLE: An empty pushed cell never erases, so flags and stale numbers in anomaly rows get stuck: '*' and the white-list tag can never be cleared
+WHERE: finder.py:2037 (star becomes ""), finder.py:2038-2040 (white None becomes ""), finder.py:2022-2027 (Разгон and Просмотры за сутки become None), merged by sheets_webhook.gs:160
+SCENARIO: In run 1 channel @x has 1800 subscribers and a top video with 77 views, so star is '*' and its white tag is 'Германия'. In run 2 the top video has 5000 views (star ""), the owner has removed the tag (white None), and the top video changed (pace None). finder.anomaly_row sends "" for those cells, and mergeTab skips empty values (gs:160). I replayed two real push_sheets bodies (scratchpad/review/fin_capture_star.py + fin_star.js) into the real sheets_webhook.gs. After run 2 the Sheet row reads '*'='*' next to 'Просмотры топ-видео'=5000 > 1800 subscribers, 'Белый список ЦА'='Германия', 'Разгон'=1.5 and 'Просмотры за сутки'=120 from run 1, beside run 2's Heat 0.9, which is computed from Разгон. The row now contradicts the meaning of '*' (gs:46) and of the white list. Before this change, replace always showed the current values.
+FIX: Push an explicit value for 'false or unknown' in columns that can legitimately go empty (for example '-' for no star or no tag), or send a per-tab list of columns that a push may clear (star, white tag, heat columns, likes, score by views) and let mergeTab write "" into those. Add a finder-to-script round-trip test: two pushes, the second one clearing a flag.
+VERDICT: I reproduced the issue end to end using the real code, with no network calls. The problem is in the plain JS merge logic, so it does not depend on how Apps Script behaves.
+
+Code path:
+- finder.py:2037 sets star = "" when top_views >= subs.
+- finder.py:2039 sends s["white"], which is None when no white tag matches. The tag comes from white_title, finder.py:1545-1547 and 2396.
+- heat_cells returns None for Разгон when there is no baseline (finder.py:2018, 2021-2025), and None for Просмотры за сутки when the top video changed (finder.py:2026).
+- sheets_cell turns None into "" (finder.py:482-483). push_sheets sends anomaly tabs with mode "merge" and keys ['Ссылка на канал'] (finder.py:542).
+- In mergeTab, a pushed row whose key matches an existing row goes through sheets_webhook.gs:150-167. Line 160 is `if (!c || value === '' || value == null) return;`, so an empty pushed cell never replaces a filled one.
+- Before this commit the script called sh.clear() (HEAD~1 sheets_webhook.gs:60) and wrote current values.
+
+Reproduction (scratchpad/review/v_starclear/capture.py, then replay.js):
+- capture.py builds a real finder.db, calls the real finder.write_table(push=True) twice, and captures both push bodies by faking urllib.request.urlopen.
+- Run r1 (2026-10-03, baseline r0 two days earlier, same top video): @x has 1800 subs, top video 77 views, white 'Германия'. The push sends '*'='*', Разгон 0.926, Просмотры за сутки 18.5, Белый список ЦА 'Германия'.
+- Run r2 (2026-10-12): new top vide
+
+--- python-and-ops#2 [major] refuted=False uncertain_api=False
+TITLE: Rows that are not in the newest run are never removed or marked: black-listed channels, used suggestions and placeholder phrase rows stay in the Sheet for good
+WHERE: finder.py:90-91 (still says the tabs are 'the newest run'), finder.py:85-86 and sheets_webhook.gs:45 (a black-listed channel 'never becomes an anomaly'), finder.py:1457 (a suggestion that is now a phrase or black-listed is skipped), finder.py:1234-1246 (placeholder rows of the newest run only), shee
+SCENARIO: Replayed in scratchpad/review/fin_merge.js. Run 1 pushes channel @x in Аномалии 1 and the suggestion 'western gothic'. The owner then puts @x on the black list of channels (it drops out of the checks, finder.py:2346/2362) and adds 'western gothic' to Ключи (suggestions skip it, finder.py:1457). Run 2's push contains neither, yet after it the Sheet still shows the @x row and the 'western gothic' row with run-1 numbers. There is no column telling a viewer which rows belong to the newest run. In the same way, a channel that moves from tab 1 to tab 2 (more long videos) or to tab 3 (gets old) appears in both tabs. Фразы keeps, for every past run, the 'Поисков в запуске 0' placeholder rows that the workbook drops at the next run. New rows are appended at the bottom, so the newest-first order of Фразы and the white-list-first, score order of the anomaly tabs are lost.
+FIX: Have finder send a 'last seen' cell (for example 'Последний запуск' = label(newest)) in every merged row, so stale rows can be told apart and filtered, or have the script grey out the rows a merge push did not contain. Push only the newest run's block of Фразы, without placeholder rows for older runs. Consider keeping Подсказки as a replaced tab: it is a derived top 20 with no history worth keeping. Update finder.py:90-91 and the Списки hints.
+VERDICT: I could not refute it. I reproduced it end to end. The pushes are real finder output, and the script that receives them is the real HEAD sheets_webhook.gs.
+
+**How I reproduced it** (no network)
+- `scratchpad/review/refute_stale/cap.py` builds a scratch finder.db with three runs: T1 = 2026-10-01, T2 = T1 + 6 days, T3 = T2 + 1 day. After each run it calls `finder.write_table(push=True, white_order=["США"])`. A fake urlopen answers the probe with "merge 1" and records the bodies.
+- `refute_stale/run.js` replays those bodies into the HEAD sheets_webhook.gs over a SpreadsheetApp mock. For comparison it also replays them into the HEAD~1 script with mode "replace", which is what the old finder sent.
+
+**The three runs**
+- **Run 1:** C_x, created 85 days ago, is young, so it goes in tabs 1 and 2. C_bl and C_plain are also in tabs 1 and 2. Phrases a and b are searched. The suggestion is 'western gothic'.
+- **Run 2:** the owner has black-listed C_bl, so it has no snapshot. 'western gothic' is now a phrase. C_x is 91 days old, so it is old and goes in tabs 3 and 4. A new white-list channel C_us (США, lowest score) appears. Phrase b is not searched, so it gets a 'Поисков в запуске 0' placeholder row.
+- **Run 3:** a and b are both searched.
+
+**What the merge script leaves after run 3**
+- **Аномалии 1:** C_bl 9000, C_plain 3200, C_x 5000, C_us 1100 США, in that order.
+  - C_bl was black-listed and is still there, with its run-1 figures.
+  - C_x is still in tab 1 with its run-1 figures (5000
+
+--- python-and-ops#3 [major] refuted=True uncertain_api=True
+TITLE: Every push rewrites every historic Фразы row one row at a time, and the cost grows with no limit (about 18k rows a year)
+WHERE: finder.py:1228 (all funnel rows of all runs are pushed), finder.py:1200-1201/1208/1214/1219 (key_score and 'Урожай ×' of old rows are recomputed from the newest run's typical/base), sheets_webhook.gs:167 and 192-201 (one or more setValues per changed row), finder.py:1138 (~18k rows/year), finder.py:
+SCENARIO: typical_rate and base change on almost every run, so every historic row has at least one changed cell in every push, and writeRuns writes it in several ranges because empty cells split the runs. Measured on the real gs with fin_scale.js: 500 historic rows take 2,500 setValues calls per push, 5,000 rows take 25,000, and 18,000 rows take 90,000. There are two pushes per run (finder.py:2469 and 2481). Once a merge runs past Apps Script's execution limit, it dies after the in-place updates but before the newest rows are appended (sheets_webhook.gs:180-186 run after the update loop) and before Подсказки is processed. That repeats on every push. finder then logs 'следующий запуск её допишет' (finder.py:546), which is false. Meanwhile the lock makes pull_lists wait, and when it hits its 300 s timeout the run uses the cached lists and ignores the owner's edits.
+FIX: On the finder side, push only the newest run's Фразы rows, or the rows changed since the last push. Older rows are already in the Sheet. On the script side, write the changed rows in one batched setValues over the body range.
+VERDICT: The mechanism is real, but the stated scale is too large, and the harm (time-limit kills, lost rows) depends on Apps Script timing that I could not check here.
+
+What the code does (confirmed):
+- finder.py:1228 pushes every funnel row on every push. push_sheets does not filter them (finder.py:536-544).
+- The key_score of an old row is recomputed with the current `typical` (finder.py:1200, 1208, 1214, 984-990). "Урожай ×" is recomputed with the current `base` (finder.py:1201, 1219, 1186-1194).
+- In the script, a matched row with any changed cell goes to writeRuns (sheets_webhook.gs:157-167). writeRuns calls setValues once per run of adjacent filled cells (sheets_webhook.gs:192-201).
+- New rows are appended only after the update loop (sheets_webhook.gs:180-186). Подсказки is sent after Фразы (finder.py:542-544).
+- There are two pushes per run (finder.py:2469 and 2481). The old script used one clear() plus one setValues per tab (git show HEAD~1:sheets_webhook.gs:60-62).
+
+What does not hold:
+1. The cost model is assumed, not measured. The issue's numbers (500 rows giving 2,500 calls, up to 18,000 rows giving 90,000) come from review/fin_scale.js. That script is synthetic: it forces key_score and Урожай × of every row to change on each push (`r[8] = 1 + run/10; r[29] = 2 + run/10`). It never runs finder's own output.
+2. A reproduction with finder's real output gives far smaller numbers. Files are in review/v_growth/ (sim.py, sim2.py, replay.js).
+   - Setup: the real first run (68 p
+
+--- python-and-ops#4 [minor] refuted=False uncertain_api=False
+TITLE: The Фразы row key 'Дата поиска' is rendered in the local time zone, so the same database pushed from another zone duplicates all phrase history
+WHERE: finder.py:393-395 (label uses astimezone() local time), finder.py:1231 ('Дата поиска' = label(run_at)), finder.py:220 (ROW_KEYS phrases)
+SCENARIO: The same finder.db (for example the owner's db copied to the cloud machine after the 2026-10-10 incident) pushed with TZ=Europe/Moscow sends the keys '2026-10-09 10.00|lofi'. Pushed with TZ=UTC, it sends '2026-10-09 07.00|lofi' (capture.py run under both TZ values). In fin_merge.js the Фразы tab then holds 4 rows for 2 visits: every funnel row of every run is added a second time.
+FIX: Key Фразы on a zone-free value. For example, push a run_at column in UTC ISO format (it can be narrow or hidden) and use it with 'Фраза' as the key, or render label() in a fixed zone for the Sheet.
+VERDICT: I reproduced this against the committed code at HEAD 37d6cca. The diff from the brief has since been committed and the working tree is clean.
+
+How the mechanism works:
+- run_at is stored as an aware UTC isoformat. See finder.py:1058 (`now.isoformat`) and finder.py:2527 (`datetime.now(timezone.utc)`).
+- label() at finder.py:393-395 converts that value with `.astimezone()` into the zone of the process that is pushing.
+- The Фразы 'Дата поиска' cell is label(run_at) at finder.py:1231, and label(newest) for the filler rows at finder.py:1241.
+- ROW_KEYS['phrases'] = ['Дата поиска','Фраза'] at finder.py:220 is sent as "keys" at finder.py:543. The script falls back to the same keys at sheets_webhook.gs:26.
+- mergeTab matches rows by rowKey/keyText string equality at sheets_webhook.gs:139-152 and 206-217. Nothing in that path normalizes zones. Any row whose key does not match is appended at sheets_webhook.gs:170-186, and rows are never removed.
+
+Reproduction (scratch dir review/tzv/):
+- cap.py imports a copy of finder.py and builds a db with prepare(). It inserts funnel rows for 'lofi' with run_at 2026-10-08T07:00:00+00:00 and 2026-10-09T07:00:00+00:00. It then calls the real phrase_sheet_of() and push_sheets(), with sheets_call stubbed so nothing touches the network.
+- Pushed keys for the same db in three zones:
+  - TZ=Europe/Moscow: '2026-10-09 10.00|lofi' and '2026-10-08 10.00|lofi'
+  - TZ=UTC: '2026-10-09 07.00|lofi' and '2026-10-08 07.00|lofi'
+  - TZ=Europe/Berlin: '2026-10-09 0
+
+--- python-and-ops#5 [minor] refuted=False uncertain_api=False
+TITLE: The anomaly row key is the channel URL, which follows the handle, so a renamed handle leaves a stale duplicate row
+WHERE: finder.py:1617 and 1623 (url = '@'+customUrl, else channel/UC…), finder.py:220 (key 'Ссылка на канал')
+SCENARIO: Channel UCabc is pushed as https://www.youtube.com/@old. The owner of the channel renames the handle, and the next check stores https://www.youtube.com/@new. The merge finds no match, so it appends a second row for the same channel. The @old row stays forever with old figures and a link that can later point to whoever takes the freed handle. With replace this could not happen.
+FIX: Add the channel id as a pushed column (it can be narrow) and use it as the anomaly key, keeping the link only for display.
+VERDICT: I reproduced it end to end with the real finder.py and the real sheets_webhook.gs. Nothing under /home/user/niche_finder was modified and nothing touched the network.
+
+Code path:
+- finder.py:1616-1617 and 1623 build the link from the current customUrl: "https://www.youtube.com/@handle", or "channel/<id>" when there is no handle.
+- Every recheck calls big_channels() again (finder.py:2358-2359), and each snapshot stores the new ch["url"] (finder.py:2395).
+- The anomaly tabs show the newest run's snapshots (finder.py:2120-2123), and anomaly_row puts s["url"] in "Ссылка на канал" (finder.py:2038).
+- sheets_cell turns that into =HYPERLINK("url") (finder.py:485-486). push_sheets sends keys=ROW_KEYS["anomalies"], which is ["Ссылка на канал"] (finder.py:220, 542).
+- mergeTab keys rows by that link text (sheets_webhook.gs:115, 139-144, 151-152 and rowKey/keyText at 206-217). An unmatched row is appended (170-179, 180-185), and no row is ever deleted.
+- The old script called sh.clear() on every write (git show 97e81b7:sheets_webhook.gs line 60), so a stale row could not survive there.
+
+Reproduction scripts are in /tmp/claude-0/-home-user-niche-finder/2e18e115-f9bb-55ee-8f81-aa1aeecbe4fe/scratchpad/review/.
+1. rename_push.py (python3 -I -B) subclasses test_finder.SheetsPushTest, which uses the fake YouTube API with urlopen mocked. It runs finder.run(["a"]) at NOW, where C_new has customUrl "@newlofi", then sets C_new's customUrl to "@renamedlofi" and runs again at NOW+1 day.
+   - DB sna
+
+--- python-and-ops#6 [minor] refuted=False uncertain_api=False
+TITLE: An outdated script stops all pushes, but only a mid-log WARNING says so: nothing at the end of the log, and exit code 0
+WHERE: finder.py:517-518 (log.warning), finder.py:2469/2481 (the pushes happen before the summary), finder.py:2498-2499 (REFUSALS are repeated at the end 'where the owner reads last')
+SCENARIO: The owner updates finder.py on the PC but has not deployed the new sheets_webhook.gs version. Every run then logs 'её скрипт старый…' twice, in the middle of finder.log, followed by the summary, scorecard and spend lines. The scheduled task exits 0, and the Sheet stays frozen for good. The same goes for the 'forbidden' probe answer.
+FIX: Remember the probe outcome and repeat it at the end of the run (as REFUSALS does), or log it at ERROR level. Probe once per run, not before each of the two pushes.
+VERDICT: I reproduced it offline, and nothing in it depends on how Apps Script behaves.
+
+**Setup.** The script is /tmp/claude-0/-home-user-niche-finder/2e18e115-f9bb-55ee-8f81-aa1aeecbe4fe/scratchpad/review/probe_tail/repro.py. It runs finder.main() from a scratch copy of finder.py with BASE pointed at the scratch folder. The YouTube API is faked with the test_finder.RunCase fixtures. urlopen is faked as the pre-2026-10-11 sheets_webhook.gs (HEAD~1, doPost at lines 45-78): its list read answers JSON and its push answers "ok N". There is no probe branch, so d.sheets.forEach throws on a probe. The repo was not touched and nothing went to the network.
+
+**Results.**
+- **Probe answered with an HTML error page (no crawl):** exit code 0, 1 probe, 0 pushes. The only Sheet line is a WARNING ("её скрипт старый…") at line 7 of 16. The log has no ERROR line. The last 5 lines, which watch.ps1:12 tails, are the scorecard and spend lines and say nothing about the Sheet.
+- **Probe answered "ok 0", with CRAWL_DEPTH=1:** 2 probes, 0 pushes. The same WARNING appears twice, at lines 7 and 11 of 20. Exit code 0, nothing at the end of the log.
+- **Probe answered "forbidden":** a WARNING at line 7 of 16, exit 0, nothing at the end.
+
+**Why, in the code:**
+- sheets_merge() (finder.py:509-519) returns False on any answer that is not "merge…", and logs only log.warning (finder.py:515 and 517-518). It records nothing for later.
+- push_sheets() then returns without pushing (finder.py:533).
+- The probe runs inside
+
+--- python-and-ops#7 [minor] refuted=False uncertain_api=True
+TITLE: After the probe answers 'merge', a failed push still says 'check the token and address', and that branch no longer has a test
+WHERE: finder.py:547-548; test_finder.py:5213-5220 (the old refusal test now makes the probe answer 'forbidden' as well)
+SCENARIO: The probe answers 'merge 1', which proves the token and URL are right. Then waitLock times out because another computer is merging, or SPREADSHEET_ID is still the placeholder, or mergeTab throws, and the script returns its HTML error page. finder logs 'Google-таблица не обновилась (ответ: <!DOCTYPE html>…): проверьте токен и адрес в .env', which points the owner at .env when the fault is in the script or the sheet. No test sends a 'merge' probe answer together with a non-'ok' push answer any more, so finder.py:548 is never exercised.
+FIX: After a successful probe, word the message as a script-side failure (for example: 'скрипт таблицы упал при слиянии: смотрите Executions в Apps Script'), and add a SheetsPushTest case with probe_answer 'merge 1' and an HTML push answer.
+VERDICT: I reproduced both halves of the issue. It is minor: a misleading log line and a code path with no test. The change is committed as 37d6cca and the working tree is clean.
+
+1. The wording is stale.
+- push_sheets returns at finder.py:533 unless sheets_merge() is true. sheets_merge() is true only when the probe answer starts with "merge" (finder.py:512-513). A 'forbidden' probe answer is now handled at finder.py:514-515.
+- The script checks the token first (sheets_webhook.gs:63, which answers 'forbidden') and answers the probe next (gs:64, 'merge 1'). So a 'merge 1' answer means the same SHEETS_URL and SHEETS_TOKEN that the push uses were accepted.
+- For a {sheets} body, the script only ever returns 'ok ' + written (gs:90). A non-'ok' answer can therefore come only from an exception after the probe: waitLock timing out (gs:66), openById failing (gs:68), or mergeTab/tabFor throwing (gs:78).
+- The probe returns at gs:64, before openById at gs:68. So a placeholder SPREADSHEET_ID (gs:20) passes the probe and fails only on the push. The token and address really are fine in that case.
+- Even so, finder.py:547-548 still logs "проверьте токен и адрес в .env".
+- Reproduction: scratchpad/review/repro_548.py patches urlopen so the probe answers b"merge 1" and the push answers an HTML error page. The output is "Google-таблица не обновилась (ответ: <!DOCTYPE html><html><body>Exception: Lo): проверьте токен и адрес в .env", and the calls are ['probe', 'push'].
+- In the commit, the message at f
