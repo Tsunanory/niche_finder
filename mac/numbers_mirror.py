@@ -3,10 +3,13 @@
 One cycle per start (launchd runs it every 10 minutes, see com.niche-finder.numbers-mirror.plist):
 1. Download the whole Sheet as xlsx (it is shared "anyone with the link: viewer", so no login). Three failed downloads
    in a row raise a notification: a mirror that cannot see the Sheet must not look fine.
-2. When the file differs from the last one converted, or the Numbers file is gone, Numbers opens it and saves it as a
-   Numbers document; that replaces `~/Desktop/Niche finder — аномалии.numbers`.
+2. When what the Sheet holds differs from the last conversion, or the Numbers file is gone, Numbers opens the file and
+   saves it as a Numbers document; that replaces `~/Desktop/Niche finder — аномалии.numbers`. "What the Sheet holds" is
+   the text and formula of every cell of every tab but the status tab, not the bytes: Google writes another zip on every
+   download (the shared strings and the styles come in another order) and the status tab changes with every heartbeat.
 3. Read the tab «Синхронизация» (written by `finder.py --sync` in the cloud) and notify when it says ТРЕВОГА, when the
-   cloud missed its «Следующая отметка не позже», or when the tab is not there at all.
+   cloud missed its «Следующая отметка не позже», or when the tab is not there at all. The tab is found by its name,
+   and, renamed, as the last tab whose header row is «Что», «Значение».
 4. Everything goes to ~/Library/Logs/niche-numbers.log. A cycle never raises: the next start tries again.
 
 Stdlib only and python 3.9: it runs under /usr/bin/python3, and a launchd job cannot read ~/Desktop, so mac/install.sh
@@ -24,7 +27,7 @@ import subprocess
 import sys
 import urllib.request
 import zipfile
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 from xml.etree import ElementTree as ET
@@ -32,11 +35,13 @@ from xml.etree import ElementTree as ET
 SHEET_ID = "1O1IVeyUJAqI-dtRTaJ9ODCZwHGhD6I4nyRiwYettgdg"
 EXPORT_URL = "https://docs.google.com/spreadsheets/d/%s/export?format=xlsx" % SHEET_ID
 STATUS_TAB = "Синхронизация"
+STATUS_HEAD = ["Что", "Значение"]
 APP_DIR = Path.home() / "Library" / "Application Support" / "niche-numbers"
 LOG_FILE = Path.home() / "Library" / "Logs" / "niche-numbers.log"
 TARGET = Path.home() / "Desktop" / "Niche finder — аномалии.numbers"
-# The status tab is written in the cloud's local time (TZ=Asia/Ho_Chi_Minh, UTC+7, no daylight saving) as plain text.
-SHEET_TZ = timezone(timedelta(hours=7))
+# The times of the status tab are plain text with their own offset ("2026-10-14 17:40 +0700"): the cloud's time zone is
+# whatever its sync process runs in, so nothing here may assume one.
+SHEET_TIME = "%Y-%m-%d %H:%M %z"
 FETCH_TIMEOUT = 60
 CONVERT_TIMEOUT = 300  # Numbers waiting on a dialog must not hold the job forever
 FAIL_LIMIT = 3  # failed downloads in a row before the first notification
@@ -122,34 +127,69 @@ def cell_text(cell, strings: list) -> str:
     return strings[int(value)] if kind == "s" else value
 
 
-def read_status(xlsx: Path) -> Optional[dict]:
-    """The rows of the tab «Синхронизация» as {«Что»: «Значение»}, or None when the workbook has no such tab.
+def read_book(xlsx: Path) -> list:
+    """Every tab of the workbook as (name, {cell ref: (text, formula)}) in tab order; the empty cells are left out.
 
     Workbook -> relationships -> sheet xml, because the sheet files are not named after the tabs. Google writes shared
-    strings and absolute relationship targets, finder.write_xlsx inline strings and relative ones; both are read.
+    strings and absolute relationship targets, finder.write_xlsx inline strings and relative ones; both are read. A file
+    that is not a workbook raises (BadZipFile, KeyError or ParseError).
     """
+    tabs = []
     with zipfile.ZipFile(xlsx) as z:
         book = ET.fromstring(z.read("xl/workbook.xml"))
-        rid = next((s.get("{%s}id" % REL_NS) for s in book.iterfind("m:sheets/m:sheet", NS)
-                    if s.get("name") == STATUS_TAB), None)
-        if rid is None:
-            return None
-        target = next(r.get("Target") for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
-                      if r.get("Id") == rid)
-        sheet = ET.fromstring(z.read(target.lstrip("/") if target.startswith("/") else "xl/" + target))
+        targets = {r.get("Id"): r.get("Target") for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
         strings = shared_strings(z)
+        for tab in book.iterfind("m:sheets/m:sheet", NS):
+            target = targets[tab.get("{%s}id" % REL_NS)]
+            sheet = ET.fromstring(z.read(target.lstrip("/") if target.startswith("/") else "xl/" + target))
+            cells = {}
+            for cell in sheet.iterfind("m:sheetData/m:row/m:c", NS):
+                text, formula = cell_text(cell, strings), cell.findtext("m:f", "", NS)
+                if text or formula:
+                    cells[cell.get("r")] = (text, formula)
+            tabs.append((tab.get("name"), cells))
+    return tabs
+
+
+def status_cells(book: list) -> Optional[dict]:
+    """The cells of the status tab: the tab named STATUS_TAB, else (people may rename tabs) the last tab, when its header
+    row is «Что», «Значение». None when the workbook has no such tab."""
+    for name, cells in book:
+        if name == STATUS_TAB:
+            return cells
+    if book and [book[-1][1].get(ref, ("", ""))[0] for ref in ("A1", "B1")] == STATUS_HEAD:
+        return book[-1][1]
+    return None
+
+
+def read_status(xlsx: Path) -> Optional[dict]:
+    """The rows of the status tab as {«Что»: «Значение»}, or None when the workbook has no such tab (see status_cells)."""
+    cells = status_cells(read_book(xlsx))
+    if cells is None:
+        return None
+    rows = {}
+    for ref, (text, _) in cells.items():
+        column, number = re.match(r"([A-Z]+)(\d+)", ref).groups()
+        rows.setdefault(int(number), {})[column] = text
     status = {}
-    for row in sheet.iterfind("m:sheetData/m:row", NS):
-        cells = {re.match("[A-Z]+", c.get("r")).group(): cell_text(c, strings) for c in row.iterfind("m:c", NS)}
-        if cells.get("A"):
-            status[cells["A"]] = cells.get("B", "")
-    status.pop("Что", None)
+    for number in sorted(rows):  # a later row of a label wins
+        if rows[number].get("A"):
+            status[rows[number]["A"]] = rows[number].get("B", "")
+    status.pop(STATUS_HEAD[0], None)
     return status
+
+
+def book_digest(book: list) -> str:
+    """sha256 of what the Sheet holds: the name, text and formula of every cell of every tab but the status tab."""
+    status = status_cells(book)
+    held = [[name, sorted([ref, text, formula] for ref, (text, formula) in cells.items())]
+            for name, cells in book if cells is not status]
+    return hashlib.sha256(json.dumps(held, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
 def sheet_time(text: str) -> Optional[datetime]:
     try:
-        return datetime.strptime(text.strip(), "%Y-%m-%d %H:%M").replace(tzinfo=SHEET_TZ)
+        return datetime.strptime(text.strip(), SHEET_TIME)
     except ValueError:
         return None
 
@@ -241,10 +281,9 @@ def save_state(path: Path, state: dict) -> None:
     os.replace(tmp, path)
 
 
-def mirror(data: bytes, xlsx: Path, work: Path, target: Path, state: dict, now: datetime) -> None:
-    """Step 2: convert and replace when the Sheet changed or the file is gone. A failure is told to the owner and
-    retried next cycle (the hash is stored only after a good replace)."""
-    digest = hashlib.sha256(data).hexdigest()
+def mirror(digest: str, xlsx: Path, work: Path, target: Path, state: dict, now: datetime) -> None:
+    """Step 2: convert and replace when the Sheet changed (`digest`, see book_digest) or the file is gone. A failure is
+    told to the owner and retried next cycle (the hash is stored only after a good replace)."""
     try:
         if digest == state.get("hash") and os.path.lexists(target):
             return
@@ -256,7 +295,7 @@ def mirror(data: bytes, xlsx: Path, work: Path, target: Path, state: dict, now: 
         alert(state, "Не удалось обновить файл Numbers: %s" % str(error)[:80], HOLD, now)
         return
     state["hash"] = digest
-    log.info("Numbers-файл обновлён (таблица %d КБ)", len(data) // 1024)
+    log.info("Numbers-файл обновлён (таблица %d КБ)", xlsx.stat().st_size // 1024)
 
 
 def run_cycle(app_dir: Path, target: Path, now: datetime) -> None:
@@ -266,17 +305,22 @@ def run_cycle(app_dir: Path, target: Path, now: datetime) -> None:
     work = app_dir / "work"
     shutil.rmtree(work, ignore_errors=True)  # a killed cycle leaves it behind
     try:
-        data = download()
-        if data is None:
+        data, book = download(), None
+        work.mkdir()
+        xlsx = work / "sheet.xlsx"
+        if data is not None:
+            xlsx.write_bytes(data)
+            try:
+                book = read_book(xlsx)
+            except (zipfile.BadZipFile, KeyError, ET.ParseError) as error:  # a zip, but not a workbook
+                log.warning("Таблица не скачалась: файл не читается как xlsx (%s)", error)
+        if book is None:
             state["fails"] = state.get("fails", 0) + 1
             if state["fails"] >= FAIL_LIMIT:
                 alert(state, "Google-таблица не скачивается", HOLD, now)
             return
         state["fails"] = 0
-        work.mkdir()
-        xlsx = work / "sheet.xlsx"
-        xlsx.write_bytes(data)
-        mirror(data, xlsx, work, target, state, now)
+        mirror(book_digest(book), xlsx, work, target, state, now)
         status = read_status(xlsx)
         found = alarm_for(status, now)
         if found:

@@ -27,20 +27,21 @@ try:
 except (ImportError, TypeError):  # TypeError: python 3.9 cannot evaluate finder.py's `str | None`
     finder = None
 
-HO_CHI_MINH = timezone(timedelta(hours=7))  # the cloud's TZ; the status tab is written in its local time
-STATUS_ROWS = [["Что", "Значение"], ["Состояние", "OK"], ["Проверено", "2026-10-14 09:40"],
-               ["Каналов в базе", 270], ["Следующая отметка не позже", "2026-10-14 10:00"]]
+STATUS_ROWS = [["Что", "Значение"], ["Состояние", "OK"], ["Проверено", "2026-10-14 09:40 +0700"],
+               ["Каналов в базе", 270], ["Следующая отметка не позже", "2026-10-14 10:00 +0700"]]  # a time carries its own offset
 MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 
 
-def google_xlsx(tabs):
+def google_xlsx(tabs, noise=""):
     """Bytes of a workbook shaped like Google's export: shared strings, absolute relationship targets.
 
     finder.write_xlsx writes inline strings and relative targets; the real export does neither, so the parse is
-    tested against this shape too (and it needs no finder, so it also runs on python 3.9).
+    tested against this shape too (and it needs no finder, so it also runs on python 3.9). `noise` changes the bytes
+    and nothing else, as every real download does: an unused string at the head of the shared strings (so every index
+    moves) and another styles part.
     """
-    strings = []
+    strings = [noise] if noise else []
 
     def cell(ref, value):
         if isinstance(value, (int, float)):
@@ -68,6 +69,7 @@ def google_xlsx(tabs):
                    '</Relationships>' % rels)
         z.writestr("xl/sharedStrings.xml", '<sst xmlns="%s">%s</sst>'
                    % (MAIN_NS, "".join("<si><t>%s</t></si>" % s for s in strings)))
+        z.writestr("xl/styles.xml", '<styleSheet xmlns="%s"><!-- %s --></styleSheet>' % (MAIN_NS, noise))
     return out.getvalue()
 
 
@@ -81,9 +83,9 @@ class StatusParseTest(TempCase):
     def test_reads_the_status_tab_of_a_google_style_export(self):
         path = self.tmp / "g.xlsx"
         path.write_bytes(google_xlsx([("Аномалии 1", [["Ссылка на канал"]]), (M.STATUS_TAB, STATUS_ROWS)]))
-        self.assertEqual(M.read_status(path), {"Состояние": "OK", "Проверено": "2026-10-14 09:40",
+        self.assertEqual(M.read_status(path), {"Состояние": "OK", "Проверено": "2026-10-14 09:40 +0700",
                                                "Каналов в базе": "270",
-                                               "Следующая отметка не позже": "2026-10-14 10:00"})
+                                               "Следующая отметка не позже": "2026-10-14 10:00 +0700"})
 
     @unittest.skipIf(finder is None, "finder.py cannot be imported on this python")
     def test_reads_the_status_tab_of_a_workbook_made_by_write_xlsx(self):
@@ -99,6 +101,20 @@ class StatusParseTest(TempCase):
         path.write_bytes(google_xlsx([("Аномалии 1", [["Ссылка на канал"]])]))
         self.assertIsNone(M.read_status(path))
 
+    def test_a_renamed_status_tab_is_found_as_the_last_tab_by_its_header_row(self):
+        path = self.tmp / "g.xlsx"
+        path.write_bytes(google_xlsx([("Аномалии 1", [["Ссылка на канал"]]), ("Справка", [["Вкладка", "Колонка"]]),
+                                      ("Статус облака", STATUS_ROWS)]))
+        self.assertEqual(M.read_status(path)["Состояние"], "OK")
+        self.assertEqual(M.alarm_for(M.read_status(path), datetime(2026, 10, 14, 2, 59, tzinfo=timezone.utc)), None)
+
+    def test_a_last_tab_that_is_not_the_status_tab_is_not_taken_for_it(self):
+        path = self.tmp / "g.xlsx"
+        path.write_bytes(google_xlsx([("Аномалии 1", [["Ссылка на канал"]]), ("Справка", [["Вкладка", "Колонка"]])]))
+        self.assertIsNone(M.read_status(path))
+        path.write_bytes(google_xlsx([(M.STATUS_TAB, STATUS_ROWS), ("Справка", [["Вкладка", "Колонка"]])]))
+        self.assertEqual(M.read_status(path)["Состояние"], "OK")  # the name wins over the position
+
 
 class AlarmTest(unittest.TestCase):
     NOW = datetime(2026, 10, 14, 2, 59, tzinfo=timezone.utc)  # 09:59 in Ho Chi Minh: a minute before the deadline
@@ -113,12 +129,38 @@ class AlarmTest(unittest.TestCase):
         message, hold = M.alarm_for(self.status(**{"Состояние": "ТРЕВОГА: таблица не читается"}), self.NOW)
         self.assertEqual((message, hold), ("ТРЕВОГА: таблица не читается", M.HOLD))
 
-    def test_past_the_deadline_is_stale_and_the_deadline_is_in_the_cloud_time_zone(self):
-        late = self.NOW + timedelta(minutes=2)  # 03:01 UTC = 10:01 there; read as local Mac time it would not be late
+    def test_past_the_deadline_is_stale_and_the_deadline_carries_its_own_offset(self):
+        late = self.NOW + timedelta(minutes=2)  # 03:01 UTC = 10:01 at +0700
         message, hold = M.alarm_for(self.status(), late)
-        self.assertIn("2026-10-14 10:00", message)
+        self.assertIn("2026-10-14 10:00 +0700", message)
         self.assertEqual(hold, M.HOLD)
         self.assertIsNone(M.alarm_for(self.status(), self.NOW + timedelta(minutes=1)))  # exactly on time is not late
+
+    def test_a_deadline_written_in_another_zone_is_judged_by_its_own_offset(self):
+        for deadline, zone in (("2026-10-14 03:00 +0000", "UTC"), ("2026-10-13 19:00 -0800", "Los Angeles"),
+                               ("2026-10-14 12:00 +0900", "Tokyo")):
+            with self.subTest(zone=zone):  # all three are 03:00 UTC
+                status = self.status(**{"Следующая отметка не позже": deadline})
+                self.assertIsNone(M.alarm_for(status, self.NOW + timedelta(minutes=1)))
+                self.assertIsNotNone(M.alarm_for(status, self.NOW + timedelta(minutes=2)))
+
+    @unittest.skipIf(finder is None, "finder.py cannot be imported on this python")
+    def test_what_the_sync_writes_is_read_right_whatever_zone_it_runs_in(self):
+        import os
+        import time
+        old = os.environ.get("TZ")
+        self.addCleanup(lambda: (os.environ.pop("TZ", None) if old is None else os.environ.update(TZ=old), time.tzset()))
+        now = datetime(2026, 10, 14, 3, 0, tzinfo=timezone.utc)
+        for zone in ("UTC", "Europe/Moscow", "America/Los_Angeles", "Asia/Ho_Chi_Minh"):
+            os.environ["TZ"] = zone
+            time.tzset()
+            with self.subTest(zone=zone):
+                state = {"state": "OK", "message": "", "checked_at": now.isoformat(), "finder_running": True,
+                         "next_expected_by": (now + timedelta(minutes=45)).isoformat()}
+                rows = finder.sync_status_sheet(state)[2]
+                status = {row[0]: row[1] for row in rows[1:]}
+                self.assertIsNone(M.alarm_for(status, now + timedelta(minutes=10)))  # a healthy sync is never a false alarm
+                self.assertIsNotNone(M.alarm_for(status, now + timedelta(minutes=46)))  # and a silent one is caught on time
 
     def test_unreadable_deadline_is_not_an_alarm(self):
         self.assertIsNone(M.alarm_for(self.status(**{"Следующая отметка не позже": "скоро"}), self.NOW))
@@ -255,6 +297,48 @@ class CycleTest(TempCase):
         self.cycle(minutes=20)  # the owner trashed the file: the same sheet comes back
         self.assertEqual(len(self.converts), 3)
         self.assertTrue(self.target.exists())
+
+    def test_the_same_cells_in_other_bytes_are_not_converted_again(self):
+        tabs = [("Аномалии 1", [["Ссылка на канал"], ["https://www.youtube.com/@a"]]), (M.STATUS_TAB, STATUS_ROWS)]
+        self.cycle(google_xlsx(tabs))
+        # every real download is another zip: the shared strings come in another order, the styles part is rewritten
+        self.assertNotEqual(google_xlsx(tabs, noise="x"), google_xlsx(tabs, noise="y"))
+        self.cycle(google_xlsx(tabs, noise="x"), minutes=10)
+        self.cycle(google_xlsx(tabs, noise="y"), minutes=20)
+        self.assertEqual(len(self.converts), 1)
+
+    def test_a_changed_cell_is_converted_again(self):
+        tabs = lambda link: [("Аномалии 1", [["Ссылка на канал"], [link]]), (M.STATUS_TAB, STATUS_ROWS)]
+        self.cycle(google_xlsx(tabs("https://www.youtube.com/@a")))
+        self.cycle(google_xlsx(tabs("https://www.youtube.com/@b"), noise="x"), minutes=10)
+        self.assertEqual(len(self.converts), 2)
+
+    def test_a_new_row_on_another_tab_or_a_renamed_tab_is_converted_again(self):
+        tabs = lambda name, rows: [(name, rows), (M.STATUS_TAB, STATUS_ROWS)]
+        self.cycle(google_xlsx(tabs("Фразы", [["Фраза"], ["lofi"]])))
+        self.cycle(google_xlsx(tabs("Фразы", [["Фраза"], ["lofi"], ["jazz"]])), minutes=10)
+        self.cycle(google_xlsx(tabs("Phrases", [["Фраза"], ["lofi"], ["jazz"]])), minutes=20)
+        self.assertEqual(len(self.converts), 3)
+
+    def test_the_heartbeat_of_the_status_tab_alone_is_not_converted(self):
+        data = [("Аномалии 1", [["Ссылка на канал"], ["https://www.youtube.com/@a"]])]
+        beat = lambda checked: [*data, (M.STATUS_TAB, [STATUS_ROWS[0], STATUS_ROWS[1], ["Проверено", checked], STATUS_ROWS[4]])]
+        self.cycle(google_xlsx(beat("2026-10-14 09:30 +0700")))
+        self.cycle(google_xlsx(beat("2026-10-14 09:40 +0700")), minutes=10)
+        self.cycle(google_xlsx(beat("2026-10-14 09:50 +0700")), minutes=20)
+        self.assertEqual(len(self.converts), 1)
+        renamed = [(name if name != M.STATUS_TAB else "Статус", rows) for name, rows in beat("2026-10-14 09:55 +0700")]
+        self.cycle(google_xlsx(renamed), minutes=25)  # renamed, it is still the status tab, so still left out
+        self.assertEqual(len(self.converts), 1)
+
+    def test_a_download_that_is_a_zip_but_not_a_workbook_counts_as_a_failed_download(self):
+        junk = io.BytesIO()
+        with zipfile.ZipFile(junk, "w") as z:
+            z.writestr("hello.txt", "no workbook here")
+        for minutes in (0, 10, 20):
+            self.cycle(junk.getvalue(), minutes=minutes)
+        self.assertEqual(self.notices, ["Google-таблица не скачивается"])
+        self.assertEqual(self.converts, [])
 
     def test_osascript_is_asked_for_numbers_to_save_and_close_without_saving(self):
         self.cycle()
