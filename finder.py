@@ -161,7 +161,6 @@ their long videos, in four tabs by age and by how many long videos they have.
 - It calls no LLM, only the YouTube Data API.
 """
 import argparse
-import csv
 import hashlib
 import heapq
 import http.client
@@ -191,6 +190,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 
 BASE = Path(os.environ.get("FINDER_HOME") or Path(__file__).resolve().parent)  # the data folder: .env, finder.db, the lists cache; FINDER_HOME lets another checkout of the code work on the run folder's data
@@ -303,7 +303,7 @@ SYNC_EVERY = 120  # seconds between two cycles of --sync
 SYNC_HEARTBEAT = 30 * 60  # seconds: --sync pushes even when nothing changed once its last push is this old (it also proves the sync is alive)
 SYNC_NEXT_RUN_UTC = "07:01"  # when the cloud's daily run starts: the sync promises a sign of life 3 hours after it
 SYNC_RUNNING_MINUTES = 45  # while a run is on, the sync promises its next sign of life within this
-SYNC_READ_TIMEOUT = 60  # seconds for one read of a tab of the Sheet
+SYNC_READ_TIMEOUT = 60  # seconds for one read of the Sheet
 SYNC_VERIFY_TRIES = 3  # reads of the Sheet after a push, until every pushed channel is there ...
 SYNC_VERIFY_PAUSE = 15  # ... this many seconds apart
 SYNC_DIR = "sync"  # in the data folder: the sync's copy of the database (finder.db) and its state (state.json)
@@ -3440,27 +3440,71 @@ def channel_links(entry: str) -> set[str]:
     return links
 
 
+def xlsx_tabs(z: zipfile.ZipFile) -> list[tuple[str, str]]:
+    """(name, path of its xml) of every tab of the workbook `z`, in tab order. Found through the workbook and its
+    relationships, because the sheet files are not named after the tabs; Google writes absolute targets, write_xlsx
+    relative ones."""
+    targets = {rel.get("Id"): rel.get("Target") for rel in ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
+    tabs = []
+    for tab in ET.fromstring(z.read("xl/workbook.xml")).iterfind("m:sheets/m:sheet", {"m": MAIN_NS}):
+        target = targets[tab.get("{%s}id" % REL_NS)]
+        tabs.append((tab.get("name"), target.lstrip("/") if target.startswith("/") else "xl/" + target))
+    return tabs
+
+
+def xlsx_rows(z: zipfile.ZipFile, path: str, strings: list[str]) -> list[dict[str, str]]:
+    """The rows of the sheet xml `path` as {column letters: text} of their non-empty cells; a row with none is left out
+    (Google pads every tab with empty styled cells). `strings` are the shared strings; an inline string (write_xlsx's)
+    and the text of a formula cell (a =HYPERLINK's link, in <v>) are read too."""
+    ns = {"m": MAIN_NS}
+    rows = []
+    for row in ET.fromstring(z.read(path)).iterfind("m:sheetData/m:row", ns):
+        cells = {}
+        for cell in row.iterfind("m:c", ns):
+            kind, value = cell.get("t"), cell.findtext("m:v", "", ns)
+            text = ("".join(t.text or "" for t in cell.iterfind("m:is//m:t", ns)) if kind == "inlineStr"
+                    else strings[int(value)] if kind == "s" else value)
+            if text.strip():
+                cells[re.match("[A-Z]+", cell.get("r")).group()] = text
+        if cells:
+            rows.append(cells)
+    return rows
+
+
 def read_sheet_links(sheet_id: str) -> dict[str, set[str]]:
     """{tab name: the normalised links of its «Ссылка на канал» column} for each of the four anomaly tabs of the Sheet.
 
-    The Sheet is shared "anyone with the link: viewer", so no login is needed: one gviz CSV request a tab. A network or
-    HTTP error, an answer that is not text, or a tab without that column raises SyncAlarm («таблица не читается»).
+    The Sheet is shared "anyone with the link: viewer", so no login is needed: ONE download of the whole file as xlsx.
+    (A gviz CSV a tab is lighter, but gviz answers the FIRST tab for a name it does not know, so a tab that people
+    renamed, as the Apps Script allows, would be read as «Аномалии 1»: the check would be blind to its channels.) A tab is
+    found by its name, else by its place among the tabs (the Apps Script keeps the four first); one that is not there holds
+    nothing, and so does one with no cell at all (the script clears a tab before it writes it, and may die in between:
+    an empty tab has nothing a push could wipe, and the push is what repairs it). A network or HTTP error, a file that is
+    not a workbook, or a tab with cells but no such column raises SyncAlarm («таблица не читается»).
     """
-    # ponytail: gviz answers the FIRST tab for a name it does not know, so a tab that was renamed is read as «Аномалии 1»;
-    # the gid of a tab would fix it, but only the Apps Script knows the gids
+    request = urllib.request.Request("https://docs.google.com/spreadsheets/d/%s/export?format=xlsx" % urllib.parse.quote(sheet_id),
+                                     headers={"User-Agent": "niche-finder-sync/1"})
     found = {}
-    for _, name, _, _ in ANOMALY_TABS:
-        address = "https://docs.google.com/spreadsheets/d/%s/gviz/tq?tqx=out:csv&headers=1&sheet=%s" % (
-            urllib.parse.quote(sheet_id), urllib.parse.quote(name))
-        try:
-            with urllib.request.urlopen(address, timeout=SYNC_READ_TIMEOUT) as response:
-                rows = list(csv.reader(io.StringIO(response.read().decode("utf-8-sig"))))
-        except (*NETWORK_ERRORS, ValueError, csv.Error) as err:  # ValueError: not UTF-8
-            raise SyncAlarm("таблица не читается: %s (%s)" % (name, error_reason(err))) from err
-        if not rows or LINK_HEADER not in rows[0]:
-            raise SyncAlarm("таблица не читается: на вкладке «%s» нет колонки «%s»" % (name, LINK_HEADER))
-        column = rows[0].index(LINK_HEADER)
-        found[name] = {norm_link(row[column]) for row in rows[1:] if len(row) > column and row[column].strip()}
+    try:
+        with urllib.request.urlopen(request, timeout=SYNC_READ_TIMEOUT) as response:
+            data = response.read()
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            ns = {"m": MAIN_NS}
+            tabs = xlsx_tabs(z)
+            strings = []
+            if "xl/sharedStrings.xml" in z.namelist():  # phonetic hints (<rPh>) are left out
+                strings = ["".join(t.text or "" for t in si.findall("m:t", ns) + si.findall("m:r/m:t", ns))
+                           for si in ET.fromstring(z.read("xl/sharedStrings.xml")).iterfind("m:si", ns)]
+            by_name = dict(tabs)
+            for place, (_, name, _, _) in enumerate(ANOMALY_TABS):
+                path = by_name.get(name) or (tabs[place][1] if place < len(tabs) else None)
+                rows = xlsx_rows(z, path, strings) if path else []
+                column = next((letter for letter, text in rows[0].items() if text.strip() == LINK_HEADER), None) if rows else None
+                if rows and column is None:
+                    raise SyncAlarm("таблица не читается: на вкладке «%s» нет колонки «%s»" % (name, LINK_HEADER))
+                found[name] = {norm_link(row[column]) for row in rows[1:] if column in row}
+    except (*NETWORK_ERRORS, zipfile.BadZipFile, ET.ParseError, *BAD_ITEM, IndexError) as err:
+        raise SyncAlarm("таблица не читается: %s" % error_reason(err)) from err
     return found
 
 

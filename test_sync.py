@@ -15,6 +15,7 @@ import tempfile
 import time
 import unittest
 import urllib.error
+import zipfile
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -291,19 +292,60 @@ class NormLinkTest(unittest.TestCase):
             self.assertEqual(finder.norm_link(cell), "https://www.youtube.com/@lofi.girl", cell)
 
 
-class ReadSheetLinksTest(unittest.TestCase):
-    HEAD = '"Score","Ссылка на канал","Подписчики"\n'
+def google_book(tabs, pad=3):
+    """Bytes of a workbook shaped like the Google Sheet's export: shared strings, absolute relationship targets, a link
+    as a =HYPERLINK formula cell (t="str" with the text in <v>), and the grid padded with empty styled cells.
+    `tabs` is [(name, rows)]; a row is a list of cells, None for an empty one."""
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    strings = []
 
-    def read(self, answers, sheet_id="SID"):
-        """read_sheet_links with the network mocked: `answers` is one CSV text (or exception) per tab, in order."""
+    def cell(ref, value):
+        if value is None:
+            return '<c r="%s" s="2"/>' % ref
+        if isinstance(value, str) and value.startswith("https://"):
+            return '<c r="%s" s="13" t="str"><f>HYPERLINK(&quot;%s&quot;)</f><v>%s</v></c>' % (ref, value, value)
+        if isinstance(value, str):
+            strings.append(value)
+            return '<c r="%s" s="4" t="s"><v>%d</v></c>' % (ref, len(strings) - 1)
+        return '<c r="%s" s="3"><v>%s</v></c>' % (ref, value)
+
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        sheets, rels = "", ""
+        for i, (name, rows) in enumerate(tabs, 1):
+            width = max([len(row) for row in rows] + [1]) + pad
+            data = "".join('<row r="%d">%s</row>' % (r, "".join(
+                cell("%s%d" % (finder.xlsx_column(c + 1), r), row[c] if c < len(row) else None) for c in range(width)))
+                for r, row in enumerate([*rows, *([[]] * pad)], 1))
+            z.writestr("xl/worksheets/sheet%d.xml" % i, '<worksheet xmlns="%s"><sheetData>%s</sheetData></worksheet>' % (main, data))
+            sheets += '<sheet state="visible" name="%s" sheetId="%d" r:id="rId%d"/>' % (name, i, i + 4)
+            rels += '<Relationship Id="rId%d" Type="%s/worksheet" Target="/xl/worksheets/sheet%d.xml"/>' % (i + 4, rel, i)
+        z.writestr("xl/workbook.xml", '<workbook xmlns="%s" xmlns:r="%s"><sheets>%s</sheets></workbook>' % (main, rel, sheets))
+        z.writestr("xl/_rels/workbook.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   '<Relationship Id="rId3" Type="%s/sharedStrings" Target="sharedStrings.xml"/>%s</Relationships>' % (rel, rels))
+        z.writestr("xl/sharedStrings.xml", '<sst xmlns="%s">%s</sst>' % (main, "".join(
+            "<si><t>%s</t></si>" % s.replace("&", "&amp;") for s in strings)))
+    return out.getvalue()
+
+
+HEAD = ["Score", "Ссылка на канал", "Подписчики"]
+EMPTY_BOOK = [(name, [HEAD]) for _, name, _, _ in finder.ANOMALY_TABS]
+
+
+class ReadSheetLinksTest(unittest.TestCase):
+    """read_sheet_links takes the whole Sheet as ONE xlsx download and reads the four anomaly tabs from it: gviz answers
+    the FIRST tab for a name it does not know, so a tab that was renamed would be read as «Аномалии 1»."""
+
+    def read(self, answer, sheet_id="SID"):
+        """read_sheet_links with the network mocked: `answer` is the bytes (or the exception) of the one download."""
         seen = []
 
-        def urlopen(address, timeout):
-            seen.append((address, timeout))
-            answer = answers[len(seen) - 1]
+        def urlopen(request, timeout):
+            seen.append((request, timeout))
             if isinstance(answer, Exception):
                 raise answer
-            return io.BytesIO(answer if isinstance(answer, bytes) else answer.encode("utf-8"))
+            return io.BytesIO(answer)
 
         with mock.patch.object(finder.urllib.request, "urlopen", urlopen):
             try:
@@ -311,31 +353,95 @@ class ReadSheetLinksTest(unittest.TestCase):
             except finder.SyncAlarm as err:
                 return err, seen
 
-    def test_it_reads_each_anomaly_tab_as_csv_from_gviz_and_collects_the_normalised_links(self):
-        csv_text = (self.HEAD + '"1,5","https://www.youtube.com/@A/","10"\n"2","https://www.youtube.com/@b","11"\n'
-                    '"3","",""\n"4"\n')
-        found, seen = self.read([csv_text] * 4)
-        self.assertEqual(found, {name: {"https://www.youtube.com/@a", "https://www.youtube.com/@b"}
-                                 for _, name, _, _ in finder.ANOMALY_TABS})
-        self.assertEqual([timeout for _, timeout in seen], [60] * 4)
-        self.assertTrue(all(a.startswith("https://docs.google.com/spreadsheets/d/SID/gviz/tq?tqx=out:csv") for a, _ in seen))
-        self.assertIn("sheet=%D0%90%D0%BD%D0%BE%D0%BC%D0%B0%D0%BB%D0%B8%D0%B8%201", seen[0][0])  # «Аномалии 1», percent-encoded
+    def book(self, **tabs):
+        """A Google-shaped workbook of the four anomaly tabs, `a1=[...rows]`..., with the other tabs of the real Sheet after them."""
+        rows = {name: tabs.get("a%d" % n, [HEAD]) for n, (_, name, _, _) in enumerate(finder.ANOMALY_TABS, 1)}
+        return google_book([*rows.items(), ("Списки", [["Фразы"], ["lofi"]]), ("Справка", [["Вкладка", "Колонка"]])])
 
-    def test_a_cell_with_a_line_break_inside_quotes_does_not_shift_the_rows(self):
-        found, _ = self.read(['"Score","Название","Ссылка на канал"\n"1","two\nlines","https://www.youtube.com/@a"\n'] * 4)
-        self.assertEqual(found["Аномалии 1"], {"https://www.youtube.com/@a"})
+    def test_it_reads_the_four_tabs_from_one_xlsx_download_and_collects_the_normalised_links(self):
+        answer = self.book(a1=[HEAD, [1.5, "https://www.youtube.com/@A/", 10], [2, "https://www.youtube.com/@b", 11],
+                               [3, None, None], [4]],
+                           a3=[HEAD, [9, "https://www.youtube.com/@Old", 5]])
+        found, seen = self.read(answer)
+        self.assertEqual(found, {"Аномалии 1": {"https://www.youtube.com/@a", "https://www.youtube.com/@b"}, "Аномалии 2": set(),
+                                 "Аномалии 3": {"https://www.youtube.com/@old"}, "Аномалии 4": set()})
+        self.assertEqual(len(seen), 1)
+        request, timeout = seen[0]
+        self.assertEqual((request.full_url, timeout), ("https://docs.google.com/spreadsheets/d/SID/export?format=xlsx", 60))
 
-    def test_a_network_error_a_bad_answer_or_a_missing_column_is_a_read_failure(self):
-        for answers in ([urllib.error.URLError("down")], [OSError("reset")],
-                        [urllib.error.HTTPError("u", 404, "nf", {}, io.BytesIO(b"x"))], [b"\xff\xfe"],
-                        ['"Score","Подписчики"\n"1","2"\n'], [""]):
-            with self.subTest(answers=answers):
-                err, _ = self.read(answers)
+    def test_a_workbook_made_by_write_xlsx_reads_the_same(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "t.xlsx"
+            finder.write_xlsx(path, [(name, [10, 10, 10], [HEAD, [1, "https://www.youtube.com/@Z/", 5]] if n == 1 else [HEAD])
+                                     for n, (_, name, _, _) in enumerate(finder.ANOMALY_TABS, 1)])
+            found, _ = self.read(path.read_bytes())
+        self.assertEqual(found["Аномалии 1"], {"https://www.youtube.com/@z"})
+        self.assertEqual(found["Аномалии 4"], set())
+
+    def test_a_tab_the_owner_renamed_is_read_by_its_place_not_as_the_first_tab(self):
+        """The old name-only read gave a renamed «Аномалии 4» the links of «Аномалии 1», so a channel that was only on
+        tab 4 was never compared and the check said it was missing for ever."""
+        answer = google_book([("Аномалии 1", [HEAD, [1, "https://www.youtube.com/@young", 1]]), ("Аномалии 2", [HEAD]),
+                              ("Аномалии 3", [HEAD]), ("Старые каналы", [HEAD, [2, "https://www.youtube.com/@old", 2]]),
+                              ("Списки", [["Фразы"]])])
+        found, _ = self.read(answer)
+        self.assertEqual(found["Аномалии 1"], {"https://www.youtube.com/@young"})
+        self.assertEqual(found["Аномалии 4"], {"https://www.youtube.com/@old"})
+
+    def test_a_tab_found_by_its_name_stays_right_when_another_tab_is_put_before_it(self):
+        answer = google_book([("Копия Аномалии 1", [HEAD, [1, "https://www.youtube.com/@copy", 1]]),
+                              *[(name, [HEAD, [1, "https://www.youtube.com/@t%d" % n, 1]])
+                                for n, (_, name, _, _) in enumerate(finder.ANOMALY_TABS, 1)]])
+        found, _ = self.read(answer)
+        self.assertEqual({name: sorted(links) for name, links in found.items()},
+                         {name: ["https://www.youtube.com/@t%d" % n] for n, (_, name, _, _) in enumerate(finder.ANOMALY_TABS, 1)})
+
+    def test_a_sheet_with_fewer_tabs_holds_nothing_on_the_missing_ones(self):
+        found, _ = self.read(google_book([("Аномалии 1", [HEAD, [1, "https://www.youtube.com/@a", 1]])]))
+        self.assertEqual(found, {"Аномалии 1": {"https://www.youtube.com/@a"}, "Аномалии 2": set(), "Аномалии 3": set(),
+                                 "Аномалии 4": set()})
+        found, _ = self.read(google_book([("Sheet1", [])]))  # a Sheet made a minute ago: one empty tab
+        self.assertEqual(found, {name: set() for _, name, _, _ in finder.ANOMALY_TABS})
+
+    def test_an_emptied_tab_holds_no_links_so_the_next_push_can_repair_it(self):
+        """The script clears a tab before it writes it: if it dies in between, or somebody clears the tab, the tab has no
+        header at all. That is a Sheet with nothing left to wipe, not one that cannot be read."""
+        for emptied in ([], [[]], [[None, None]], [[""]]):
+            with self.subTest(rows=emptied):
+                found, _ = self.read(google_book([("Аномалии 1", [HEAD, [1, "https://www.youtube.com/@a", 1]]),
+                                                  ("Аномалии 2", emptied), ("Аномалии 3", [HEAD]), ("Аномалии 4", [HEAD])]))
+                self.assertEqual(found["Аномалии 1"], {"https://www.youtube.com/@a"})
+                self.assertEqual((found["Аномалии 2"], found["Аномалии 3"]), (set(), set()))
+
+    def test_a_tab_with_data_but_no_link_column_is_a_read_failure(self):
+        for rows in ([["Score", "Подписчики"], [1, 2]], [[1, 2], [3, 4]], [[None, "Ссылка", None], [1, 2]]):
+            with self.subTest(rows=rows):
+                err, _ = self.read(google_book([("Аномалии 1", [HEAD]), ("Аномалии 2", rows), ("Аномалии 3", [HEAD]),
+                                                ("Аномалии 4", [HEAD])]))
+                self.assertIsInstance(err, finder.SyncAlarm)
+                self.assertTrue(str(err).startswith("таблица не читается: "), str(err))
+                self.assertIn("Аномалии 2", str(err))
+                self.assertIn(finder.LINK_HEADER, str(err))
+
+    def test_a_network_error_or_a_bad_answer_is_a_read_failure(self):
+        html = b"<html><body>Sign in to Google</body></html>"  # the sharing was switched off: a login page with status 200
+        notebook = io.BytesIO()
+        with zipfile.ZipFile(notebook, "w") as z:
+            z.writestr("hello.txt", "a zip, but no workbook")
+        for answer in (urllib.error.URLError("down"), OSError("reset"), urllib.error.HTTPError("u", 404, "nf", {}, io.BytesIO(b"x")),
+                       html, b"", b"PK\x03\x04 cut off", notebook.getvalue()):
+            with self.subTest(answer=answer):
+                err, _ = self.read(answer)
                 self.assertIsInstance(err, finder.SyncAlarm)
                 self.assertTrue(str(err).startswith("таблица не читается: "), str(err))
 
+    def test_a_title_with_a_line_break_or_an_ampersand_in_another_column_does_not_matter(self):
+        found, _ = self.read(self.book(a1=[["Название", "Ссылка на канал"], ["two\nlines & more", "https://www.youtube.com/@a"]]))
+        self.assertEqual(found["Аномалии 1"], {"https://www.youtube.com/@a"})
+
 
 UNSET = object()
+REAL_READ = finder.read_sheet_links  # SyncCase swaps it for the fake Sheet's; a few tests put it back
 
 
 class FakeSheet:
@@ -351,6 +457,13 @@ class FakeSheet:
         self.read_error = None
         self.reads = 0
         self.pending = None
+        self.renamed = {}  # {tab name: the name the owner gave it}: only the xlsx export shows it
+
+    def export(self):
+        """The Sheet as Google's xlsx export: the four anomaly tabs in their places (a renamed one under its new name),
+        then «Списки». Nothing here is a fallback to the first tab: that is what gviz does, an export does not."""
+        return google_book([(self.renamed.get(name, name), [HEAD, *([1, link] for link in sorted(links))])
+                            for name, links in self.tabs.items()] + [("Списки", [["Фразы"], ["lofi"]])])
 
     def call(self, body, failed):
         self.calls.append(body)
@@ -710,6 +823,34 @@ class SyncAlarmTest(SyncCase):
         self.assertTrue(self.cycle(minutes=31))  # the heartbeat push rewrites it
         self.assertEqual(len(self.data_pushes()), 2)
         self.assertIsNone(self.alarm_file())
+
+    def real_read(self):
+        """Put the real read_sheet_links back, over the fake Sheet's xlsx export."""
+        for patcher in (mock.patch.object(finder, "read_sheet_links", REAL_READ),
+                        mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout: io.BytesIO(self.sheet.export()))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_a_tab_the_owner_renamed_is_no_permanent_false_alarm(self):
+        self.real_read()
+        self.sheet.renamed = {"Аномалии 4": "Старые каналы"}  # the Apps Script finds its tabs by key and allows it
+        self.assertTrue(self.cycle())
+        self.assertEqual(self.sheet.tabs["Аномалии 4"], {url("B").casefold()})  # the push landed on the renamed tab
+        for minutes in (2, 4, 31):
+            with self.subTest(minutes=minutes):
+                self.assertTrue(self.cycle(minutes=minutes))
+        self.assertIsNone(self.alarm_file())
+        self.assertEqual(self.sleep.call_args_list, [])  # and the verify never had to wait for a channel it could not see
+
+    def test_a_channel_only_a_renamed_tab_holds_is_not_wiped_by_a_database_that_lacks_it(self):
+        self.real_read()
+        self.sheet.renamed = {"Аномалии 4": "Старые каналы"}
+        self.sheet.tabs["Аномалии 4"] = {url("Z").casefold()}  # old, 100 long videos: on tab 4 and nowhere else
+        with self.assertLogs("finder", level="ERROR"):
+            self.assertFalse(self.cycle())
+        self.assertEqual(self.data_pushes(), [])
+        self.assertTrue(self.alarm_file().startswith("в базе нет 1 каналов, которые уже есть в таблице ("), self.alarm_file())
+        self.assertEqual(self.sheet.tabs["Аномалии 4"], {url("Z").casefold()})
 
     def test_a_status_the_sheet_did_not_take_is_sent_again_next_cycle(self):
         for refusal in (None, "forbidden"):
