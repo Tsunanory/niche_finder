@@ -60,7 +60,8 @@ class HelpTest(unittest.TestCase):
         self.assertEqual({group: list(columns) for group, columns in finder.COLUMN_HELP.items()},
                          {"anomalies": finder.ANOMALY_HEAD, "runs": ["Вкладки"],
                           "lists": [*lists_head, "Дата добавления", "Как пользоваться"],
-                          "phrases": finder.PHRASE_HEAD, "suggest": finder.SUGGEST_HEAD, "help": finder.HELP_HEAD})
+                          "phrases": finder.PHRASE_HEAD, "suggest": finder.SUGGEST_HEAD, "help": finder.HELP_HEAD,
+                          "sync": finder.SYNC_HEAD})
         self.assertEqual(finder.RUN_HEAD, [*finder.ANOMALY_HEAD, *finder.COLUMN_HELP["runs"]])
 
     def test_each_entry_has_the_three_plain_russian_texts(self):

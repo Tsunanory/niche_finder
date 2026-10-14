@@ -2,15 +2,19 @@
 writing, the insert-only merge of another database, and the sidecar that mirrors the database to the Google Sheet and
 raises an alarm when a found channel is not there. No test touches the network or the real folder.
 """
+import hashlib
+import io
 import json
 import logging
 import os
+import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -278,6 +282,570 @@ class MergeDbTest(unittest.TestCase):
 
     def test_the_module_doc_warns_about_the_synthetic_union_databases(self):
         self.assertIn("finder_union", finder.__doc__)
+
+
+class NormLinkTest(unittest.TestCase):
+    def test_a_link_is_compared_without_case_spaces_a_trailing_slash_or_the_formula_around_it(self):
+        for cell in ("https://www.youtube.com/@Lofi.Girl", "  https://www.youtube.com/@lofi.girl/ ",
+                     '=HYPERLINK("https://www.youtube.com/@LOFI.GIRL")'):
+            self.assertEqual(finder.norm_link(cell), "https://www.youtube.com/@lofi.girl", cell)
+
+
+class ReadSheetLinksTest(unittest.TestCase):
+    HEAD = '"Score","Ссылка на канал","Подписчики"\n'
+
+    def read(self, answers, sheet_id="SID"):
+        """read_sheet_links with the network mocked: `answers` is one CSV text (or exception) per tab, in order."""
+        seen = []
+
+        def urlopen(address, timeout):
+            seen.append((address, timeout))
+            answer = answers[len(seen) - 1]
+            if isinstance(answer, Exception):
+                raise answer
+            return io.BytesIO(answer if isinstance(answer, bytes) else answer.encode("utf-8"))
+
+        with mock.patch.object(finder.urllib.request, "urlopen", urlopen):
+            try:
+                return finder.read_sheet_links(sheet_id), seen
+            except finder.SyncAlarm as err:
+                return err, seen
+
+    def test_it_reads_each_anomaly_tab_as_csv_from_gviz_and_collects_the_normalised_links(self):
+        csv_text = (self.HEAD + '"1,5","https://www.youtube.com/@A/","10"\n"2","https://www.youtube.com/@b","11"\n'
+                    '"3","",""\n"4"\n')
+        found, seen = self.read([csv_text] * 4)
+        self.assertEqual(found, {name: {"https://www.youtube.com/@a", "https://www.youtube.com/@b"}
+                                 for _, name, _, _ in finder.ANOMALY_TABS})
+        self.assertEqual([timeout for _, timeout in seen], [60] * 4)
+        self.assertTrue(all(a.startswith("https://docs.google.com/spreadsheets/d/SID/gviz/tq?tqx=out:csv") for a, _ in seen))
+        self.assertIn("sheet=%D0%90%D0%BD%D0%BE%D0%BC%D0%B0%D0%BB%D0%B8%D0%B8%201", seen[0][0])  # «Аномалии 1», percent-encoded
+
+    def test_a_cell_with_a_line_break_inside_quotes_does_not_shift_the_rows(self):
+        found, _ = self.read(['"Score","Название","Ссылка на канал"\n"1","two\nlines","https://www.youtube.com/@a"\n'] * 4)
+        self.assertEqual(found["Аномалии 1"], {"https://www.youtube.com/@a"})
+
+    def test_a_network_error_a_bad_answer_or_a_missing_column_is_a_read_failure(self):
+        for answers in ([urllib.error.URLError("down")], [OSError("reset")],
+                        [urllib.error.HTTPError("u", 404, "nf", {}, io.BytesIO(b"x"))], [b"\xff\xfe"],
+                        ['"Score","Подписчики"\n"1","2"\n'], [""]):
+            with self.subTest(answers=answers):
+                err, _ = self.read(answers)
+                self.assertIsInstance(err, finder.SyncAlarm)
+                self.assertTrue(str(err).startswith("таблица не читается: "), str(err))
+
+
+UNSET = object()
+
+
+class FakeSheet:
+    """The Google Sheet as the sync sees it: what the pushes leave in the four tabs, and what a read of them says."""
+
+    def __init__(self):
+        self.tabs = {name: set() for _, name, _, _ in finder.ANOMALY_TABS}
+        self.calls = []  # every body that went through sheets_call
+        self.answer = "ok 5"  # what the script answers; None = no network
+        self.status_answer = UNSET  # when set (None: no network), the answer to a status-only call
+        self.lands = True  # False: the script says "ok", the tabs do not change
+        self.lag = 0  # the first reads after a push that still show the old tabs
+        self.read_error = None
+        self.reads = 0
+        self.pending = None
+
+    def call(self, body, failed):
+        self.calls.append(body)
+        only_status = all(t["mode"] == "keep" or t["key"] == "sync" for t in body["sheets"])
+        answer = self.status_answer if only_status and self.status_answer is not UNSET else self.answer
+        if answer is not None and answer.startswith("ok") and self.lands and not only_status:
+            self.pending = {t["name"]: {finder.norm_link(r[t["rows"][0].index(finder.LINK_HEADER)]) for r in t["rows"][1:]}
+                            for t in body["sheets"] if t["mode"] == "replace" and t["key"].startswith("anomalies_")}
+            self.lag_left = self.lag
+            if not self.lag:
+                self.tabs, self.pending = self.pending, None
+        return answer
+
+    def read(self, sheet_id):
+        self.reads += 1
+        if self.read_error:
+            raise self.read_error
+        if self.pending is not None and self.lag_left <= 0:
+            self.tabs, self.pending = self.pending, None
+        elif self.pending is not None:
+            self.lag_left -= 1
+        return {name: set(links) for name, links in self.tabs.items()}
+
+
+def body_of(call, key):
+    return next(t for t in call["sheets"] if t["key"] == key)
+
+
+def status_of(call):
+    return {row[0]: row[1] for row in body_of(call, "sync")["rows"][1:]}
+
+
+class SyncCase(unittest.TestCase):
+    """A sync cycle against a database in a temp folder, a fake Sheet, and mocked lists, process list and sleep."""
+
+    def setUp(self):
+        finder.WARNED_COLUMNS.clear()
+        self.addCleanup(finder.WARNED_COLUMNS.clear)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.folder = Path(self.tmp.name)
+        self.before = NOW - timedelta(hours=1)
+        make_db(self.folder / "finder.db", (self.before, "A", {}), (self.before, "B", {"old": True}))
+        self.sheet, self.running, self.sleep = FakeSheet(), False, mock.Mock()
+        self.lists = {"keywords": ["lofi"], "blacklist": [], "ta": [], "white": [], "channels": []}
+        for name, patch in (("SHEETS_URL", "https://x.invalid/exec"), ("SHEETS_TOKEN", "T"), ("SHEET_ID", "SID"),
+                            ("sheets_call", mock.Mock(side_effect=self.sheet.call)),
+                            ("read_sheet_links", mock.Mock(side_effect=self.sheet.read)),
+                            ("load_lists", mock.Mock(side_effect=lambda folder: self.lists)),
+                            ("finder_running", mock.Mock(side_effect=lambda: self.running))):
+            patcher = mock.patch.object(finder, name, patch)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(finder.time, "sleep", self.sleep)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def cycle(self, minutes=0):
+        return finder.sync_cycle(self.folder, NOW + timedelta(minutes=minutes))
+
+    def state(self):
+        return json.loads((self.folder / "sync" / "state.json").read_text(encoding="utf-8"))
+
+    def alarm_file(self):
+        path = self.folder / "SYNC_ALARM"
+        return path.read_text(encoding="utf-8").removesuffix("\n") if path.exists() else None
+
+    def data_pushes(self):
+        return [c for c in self.sheet.calls if any(t["mode"] == "replace" and t["key"] != "sync" for t in c["sheets"])]
+
+    def status_calls(self):
+        return [c for c in self.sheet.calls if all(t["mode"] == "keep" or t["key"] == "sync" for t in c["sheets"])]
+
+    def add_channels(self, *letters, **kwargs):
+        make_db(self.folder / "finder.db", *((NOW - timedelta(minutes=30), letter, kwargs) for letter in letters))
+
+
+class SyncOkTest(SyncCase):
+    def test_the_first_cycle_pushes_the_full_table_then_the_status_and_is_ok(self):
+        with self.assertLogs("finder", level="INFO") as logs:
+            self.assertTrue(self.cycle())
+        said = [r.getMessage() for r in logs.records if r.levelno == logging.INFO]
+        self.assertEqual(len(said), 1, said)  # one INFO line for a cycle that pushed
+        self.assertTrue(said[0].startswith("Синхронизация: "), said)
+        self.assertEqual(len(self.data_pushes()), 1)
+        self.assertEqual(len(self.status_calls()), 1)
+        self.assertEqual(self.sheet.calls[0]["sheets"][0]["key"], "anomalies_1")
+        self.assertEqual(self.sheet.tabs["Аномалии 1"], {url("A").casefold()})
+        self.assertEqual(self.sheet.tabs["Аномалии 3"], {url("B").casefold()})
+        state = self.state()
+        self.assertEqual((state["state"], state["message"]), ("OK", ""))
+        self.assertEqual((state["channels_in_db"], state["channels_in_tabs"], state["hidden_by_rules"]), (2, 2, 0))
+        self.assertEqual(len(state["payload_hash"]), 64)
+        self.assertEqual(state["last_ok_push_at"], NOW.isoformat(timespec="seconds"))
+        self.assertIsNone(self.alarm_file())
+
+    def test_the_data_push_carries_the_status_tab_last_and_a_status_only_call_follows(self):
+        self.cycle()
+        push, status = self.sheet.calls
+        self.assertEqual([t["key"] for t in push["sheets"]], [key for key, _ in finder.SHEET_TABS] + ["sync"])
+        sync = body_of(push, "sync")
+        self.assertEqual((sync["name"], sync["mode"], sync["rows"][0], sync["formats"], sync["widths"]),
+                         ("Синхронизация", "replace", ["Что", "Значение"], ["@", "@"], finder.SYNC_WIDTHS))
+        self.assertEqual([r[0] for r in sync["rows"][1:]],
+                         ["Состояние", "Проверено", "Последняя удачная выгрузка", "Каналов в базе", "Каналов на вкладках",
+                          "Не показаны правилами вкладок", "Прогон", "Следующая отметка не позже"])
+        self.assertEqual(len(sync["notes"]), 2)
+        self.assertTrue(all(len(r) == 2 for r in sync["rows"]))
+        # the push says what the last cycle said (nothing yet: not claimed OK before the check); the second call says OK
+        self.assertTrue(status_of(push)["Состояние"].startswith("ТРЕВОГА: "))
+        self.assertEqual([(t["key"], t["name"], t["mode"]) for t in status["sheets"][:-1]],
+                         [(key, name, "keep") for key, name in finder.SHEET_TABS])
+        self.assertTrue(all(set(t) == {"key", "name", "mode"} for t in status["sheets"][:-1]))  # nothing else is rewritten
+        self.assertEqual(status["sheets"][-1]["key"], "sync")
+        self.assertEqual(status_of(status)["Состояние"], "OK")
+        self.assertEqual(status_of(status)["Каналов в базе"], "2")
+
+    def test_the_tab_names_the_sync_knows_are_those_the_data_push_makes(self):
+        make_db(self.folder / "other.db", (NOW, "A", {}))
+        bodies = finder.sheet_bodies(finder.build_sheets(self.folder / "other.db", now=NOW))
+        self.assertEqual([(b["key"], b["name"]) for b in bodies], list(finder.SHEET_TABS))
+
+    def test_the_status_times_are_local_and_the_run_and_the_deadline_are_told(self):
+        old = os.environ.get("TZ")
+        self.addCleanup(lambda: (os.environ.pop("TZ", None) if old is None else os.environ.update(TZ=old), time.tzset()))
+        os.environ["TZ"] = "Asia/Ho_Chi_Minh"
+        time.tzset()
+        self.running = True
+        self.cycle()
+        status = status_of(self.sheet.calls[-1])
+        self.assertEqual(status["Проверено"], "2026-10-14 10:00")  # 03:00 UTC
+        self.assertEqual(status["Последняя удачная выгрузка"], "2026-10-14 10:00")
+        self.assertEqual(status["Прогон"], "идёт")
+        self.assertEqual(status["Следующая отметка не позже"], "2026-10-14 10:45")  # running: 45 minutes on
+        self.running = False
+        self.cycle(minutes=31)  # the heartbeat push again
+        status = status_of(self.sheet.calls[-1])
+        self.assertEqual(status["Прогон"], "не идёт")
+        self.assertEqual(status["Следующая отметка не позже"], "2026-10-14 17:01")  # 07:01 UTC + 3 h = 10:01 UTC = 17:01 local
+
+    def test_nothing_is_pushed_while_nothing_changes_and_a_heartbeat_pushes_every_30_minutes(self):
+        self.cycle()
+        done = len(self.sheet.calls)
+        with self.assertNoLogs("finder", level="INFO"):
+            self.assertTrue(self.cycle(minutes=2))
+            self.assertTrue(self.cycle(minutes=29))
+        self.assertEqual(len(self.sheet.calls), done)  # not even a status call: the state did not change
+        self.assertTrue(self.cycle(minutes=30))
+        self.assertEqual(len(self.data_pushes()), 2)
+        self.assertEqual(len(self.status_calls()), 2)
+
+    def test_a_new_channel_in_the_database_is_pushed_at_once(self):
+        self.cycle()
+        self.add_channels("C")
+        self.assertTrue(self.cycle(minutes=2))
+        self.assertEqual(len(self.data_pushes()), 2)
+        self.assertIn(url("C").casefold(), self.sheet.tabs["Аномалии 1"])
+        self.assertEqual(self.state()["channels_in_db"], 3)
+
+    def test_the_run_folder_database_is_only_read_and_no_workbook_is_written(self):
+        db = self.folder / "finder.db"
+        digest = hashlib.sha256(db.read_bytes()).hexdigest()
+        self.cycle()
+        self.assertEqual(hashlib.sha256(db.read_bytes()).hexdigest(), digest)
+        self.assertFalse((self.folder / finder.TABLE).exists())
+        self.assertTrue((self.folder / "sync" / "finder.db").exists())  # the copy the build used
+
+    def test_an_old_layout_database_is_given_its_columns_on_the_copy_only(self):
+        db = self.folder / "old.db"
+        with closing(sqlite3.connect(db)) as con, con:
+            con.executescript("CREATE TABLE runs (run_at TEXT PRIMARY KEY, complete INTEGER NOT NULL);"
+                              "CREATE TABLE snapshots (run_at TEXT NOT NULL, channel_id TEXT NOT NULL, url TEXT NOT NULL,"
+                              " subs INTEGER NOT NULL, first_video_at TEXT NOT NULL, top_views INTEGER, top_title TEXT,"
+                              " top_published_at TEXT, source TEXT, white TEXT, PRIMARY KEY (run_at, channel_id));")
+            con.execute("INSERT INTO runs VALUES (?, 1)", (finder.stamp(self.before),))
+            con.execute("INSERT INTO snapshots VALUES (?, ?, ?, 1500, ?, 5, 't', ?, 'поиск', NULL)",
+                        (finder.stamp(self.before), cid("A"), url("A"), finder.stamp(self.before), finder.stamp(self.before)))
+        (self.folder / "finder.db").unlink()
+        db.rename(self.folder / "finder.db")
+        digest = hashlib.sha256((self.folder / "finder.db").read_bytes()).hexdigest()
+        self.assertTrue(self.cycle())  # a row of before v4 fits no tab: counted as hidden, not an error
+        self.assertEqual(hashlib.sha256((self.folder / "finder.db").read_bytes()).hexdigest(), digest)
+        self.assertEqual((self.state()["channels_in_db"], self.state()["hidden_by_rules"]), (1, 1))
+
+    def test_channels_that_fit_no_tab_are_counted_apart_and_so_are_the_banned(self):
+        self.add_channels("H", videos=None)  # a row of before v4: no tab
+        self.add_channels("X")
+        self.lists["channels"] = [cid("X")]
+        self.assertTrue(self.cycle())
+        state = self.state()
+        self.assertEqual((state["channels_in_db"], state["channels_in_tabs"], state["hidden_by_rules"]), (4, 2, 1))
+        self.assertNotIn(url("X").casefold(), set().union(*self.sheet.tabs.values()))
+
+    def test_the_lists_the_black_list_of_ta_and_the_auto_keys_reach_the_build(self):
+        with closing(sqlite3.connect(self.folder / "finder.db")) as con, con:
+            con.execute("INSERT INTO auto_keys VALUES ('banjo', ?, 3, 4.0, 20000)", (finder.stamp(NOW),))
+        self.lists.update(keywords=["lofi"], blacklist=["spam"], ta=["Индия"], white=[("США", finder.parse_ta([]))])
+        with mock.patch.object(finder, "build_sheets", wraps=finder.build_sheets) as build:
+            self.assertTrue(self.cycle())
+        args, kwargs = build.call_args
+        self.assertEqual(args[0], self.folder / "sync" / "finder.db")
+        self.assertEqual(args[1], ["США"])
+        self.assertEqual(kwargs["phrases"], ["lofi", "banjo"])
+        self.assertEqual(kwargs["banned"], [])
+        self.assertTrue(kwargs["blocked"]("a spam term") and not kwargs["blocked"]("a fine term"))
+
+
+class SyncAlarmTest(SyncCase):
+    def test_a_sheet_that_cannot_be_read_stops_the_push_and_raises_the_alarm(self):
+        self.sheet.read_error = finder.SyncAlarm("таблица не читается: Аномалии 1 (URLError)")
+        with self.assertLogs("finder", level="ERROR") as logs:
+            self.assertFalse(self.cycle())
+        self.assertEqual(self.data_pushes(), [])  # fail closed
+        self.assertEqual([r.getMessage() for r in logs.records],
+                         ["СИНХРОНИЗАЦИЯ НАРУШЕНА: таблица не читается: Аномалии 1 (URLError)"])
+        self.assertEqual(self.alarm_file(), "таблица не читается: Аномалии 1 (URLError)")
+        self.assertEqual(self.state()["state"], "ALARM")
+        self.assertEqual(status_of(self.status_calls()[-1])["Состояние"], "ТРЕВОГА: таблица не читается: Аномалии 1 (URLError)")
+        self.assertEqual(self.state()["channels_in_db"], 2)  # what the cycle learned before it failed is kept
+
+    def test_the_alarm_file_goes_away_when_the_sync_is_ok_again_and_the_alarm_is_logged_every_cycle(self):
+        self.sheet.read_error = finder.SyncAlarm("таблица не читается: x")
+        with self.assertLogs("finder", level="ERROR") as logs:
+            self.cycle()
+            self.cycle(minutes=2)
+        self.assertEqual(len(logs.records), 2)
+        self.assertEqual(len(self.status_calls()), 1)  # the same message is written to the Sheet once
+        self.sheet.read_error = None
+        self.assertTrue(self.cycle(minutes=4))
+        self.assertIsNone(self.alarm_file())
+        self.assertEqual(self.state()["state"], "OK")
+        self.assertEqual(status_of(self.status_calls()[-1])["Состояние"], "OK")
+
+    def test_a_database_that_lost_history_never_wipes_the_sheet(self):
+        self.sheet.tabs["Аномалии 1"] = {url("A").casefold(), url("Z").casefold(), url("Y").casefold()}
+        with self.assertLogs("finder", level="ERROR"):
+            self.assertFalse(self.cycle())
+        self.assertEqual(self.data_pushes(), [])
+        message = self.alarm_file()
+        self.assertTrue(message.startswith("в базе нет 2 каналов, которые уже есть в таблице ("), message)
+        self.assertTrue(message.endswith("): база потеряла историю, нужна починка"), message)
+        self.assertIn(url("Z").casefold(), message)
+
+    def test_a_banned_link_that_the_database_does_not_know_is_no_lost_history(self):
+        self.sheet.tabs["Аномалии 1"] = {url("Z").casefold(), "https://www.youtube.com/@gone"}
+        self.lists["channels"] = [cid("Z"), "https://www.youtube.com/@Gone/videos"]
+        self.assertTrue(self.cycle())
+        self.assertEqual(len(self.data_pushes()), 1)
+
+    def test_an_empty_database_is_an_alarm_not_an_empty_push(self):
+        with closing(sqlite3.connect(self.folder / "finder.db")) as con, con:
+            con.execute("DELETE FROM snapshots")
+            con.execute("DELETE FROM runs")
+        with self.assertLogs("finder", level="ERROR"):
+            self.assertFalse(self.cycle())
+        self.assertEqual(self.data_pushes(), [])
+        self.assertEqual(self.alarm_file(), "в базе нет ни одного канала: выгружать нечего (база пуста или потеряла историю)")
+
+    def test_a_missing_database_is_an_alarm(self):
+        (self.folder / "finder.db").unlink()
+        with self.assertLogs("finder", level="ERROR"):
+            self.assertFalse(self.cycle())
+        self.assertTrue(self.alarm_file().startswith("нет базы "))
+
+    def test_a_push_the_script_does_not_accept_is_an_alarm_and_is_tried_again(self):
+        for answer, message in (("forbidden", "выгрузка отклонена: forbidden"),
+                                ("columns anomalies_1,help", "выгрузка отклонена: columns anomalies_1,help"),
+                                ("", "выгрузка отклонена: "), ("x" * 200, "выгрузка отклонена: " + "x" * 80),
+                                (None, "выгрузка не дошла: нет связи с Google-таблицей")):
+            with self.subTest(answer=answer):
+                self.sheet.answer = answer
+                with self.assertLogs("finder", level="ERROR"):
+                    self.assertFalse(self.cycle())
+                self.assertEqual(self.alarm_file(), message)
+                self.assertIsNone(self.state().get("payload_hash"))  # not recorded: the next cycle pushes again
+        self.sheet.answer = "ok 5"
+        self.assertTrue(self.cycle(minutes=2))
+        self.assertEqual(self.state()["state"], "OK")
+
+    def test_a_channel_that_does_not_reach_the_sheet_is_an_alarm_after_the_tries(self):
+        self.sheet.lands = False
+        self.add_channels(*"CDEFGHIJKLMN")
+        with self.assertLogs("finder", level="ERROR"):
+            self.assertFalse(self.cycle())
+        self.assertEqual(self.sheet.reads, 1 + finder.SYNC_VERIFY_TRIES)  # the check before the push, then the tries
+        self.assertEqual(self.sleep.call_args_list, [mock.call(15)] * (finder.SYNC_VERIFY_TRIES - 1))
+        message = self.alarm_file()
+        self.assertTrue(message.startswith("найдено, но нет в таблице: 14 каналов: "), message)
+        listed = message.split(": ", 2)[2].split(", ")
+        self.assertEqual(listed, sorted(listed))
+        self.assertEqual(len(listed), 10)  # the first ten only
+        self.assertEqual(len(self.status_calls()), 1)  # the verdict reaches the Sheet in the status call
+        self.assertTrue(status_of(self.status_calls()[-1])["Состояние"].startswith("ТРЕВОГА: найдено, но нет в таблице"))
+
+    def test_a_sheet_that_shows_the_push_late_is_not_an_alarm(self):
+        self.sheet.lag = 1
+        self.assertTrue(self.cycle())
+        self.assertEqual(self.sleep.call_args_list, [mock.call(15)])
+
+    def test_rows_that_vanish_from_the_sheet_later_are_an_alarm_that_the_next_push_repairs(self):
+        self.cycle()
+        self.sheet.tabs["Аномалии 1"] = set()  # somebody cleared a tab
+        with self.assertLogs("finder", level="ERROR"):
+            self.assertFalse(self.cycle(minutes=2))
+        self.assertEqual(len(self.data_pushes()), 1)  # no push for this alone: a quota is no toy
+        self.assertTrue(self.alarm_file().startswith("найдено, но нет в таблице: 1 каналов: "))
+        self.assertTrue(self.cycle(minutes=31))  # the heartbeat push rewrites it
+        self.assertEqual(len(self.data_pushes()), 2)
+        self.assertIsNone(self.alarm_file())
+
+    def test_a_status_the_sheet_did_not_take_is_sent_again_next_cycle(self):
+        for refusal in (None, "forbidden"):
+            with self.subTest(refusal=refusal):
+                self.sheet.status_answer = refusal
+                self.assertTrue(self.cycle())  # the data is in the Sheet: no alarm for a status that did not land
+                self.assertIsNone(self.state().get("status_sent"))
+        self.sheet.status_answer = "ok 1"
+        self.assertTrue(self.cycle(minutes=2))
+        self.assertEqual(len(self.status_calls()), 3)
+        self.assertEqual(self.state()["status_sent"], ["OK", ""])
+        self.assertTrue(self.cycle(minutes=3))
+        self.assertEqual(len(self.status_calls()), 3)  # taken: not sent again
+
+    def test_an_exception_in_a_cycle_is_an_alarm_with_the_traceback_not_a_crash(self):
+        with mock.patch.object(finder, "build_sheets", side_effect=RuntimeError("boom")), \
+                self.assertLogs("finder", level="ERROR") as logs:
+            self.assertFalse(self.cycle())
+        self.assertEqual(self.data_pushes(), [])
+        self.assertEqual(self.alarm_file(), "сбой синхронизации: RuntimeError, подробности в sync.log")
+        self.assertTrue(any(r.exc_info and "boom" in str(r.exc_info[1]) for r in logs.records))
+        self.assertEqual(self.state()["state"], "ALARM")
+        self.assertTrue(self.cycle(minutes=2))  # and the next cycle is a fresh start
+        self.assertIsNone(self.alarm_file())
+
+    def test_a_state_file_that_is_not_json_is_a_fresh_start(self):
+        (self.folder / "sync").mkdir()
+        (self.folder / "sync" / "state.json").write_text("{not json", encoding="utf-8")
+        self.assertTrue(self.cycle())
+
+
+class NextExpectedTest(unittest.TestCase):
+    def test_a_running_finder_promises_a_sign_in_45_minutes_else_the_next_daily_run_plus_3_hours(self):
+        at = lambda *parts: datetime(*parts, tzinfo=timezone.utc)
+        self.assertEqual(finder.next_expected(at(2026, 10, 14, 3, 0), True), at(2026, 10, 14, 3, 45))
+        self.assertEqual(finder.next_expected(at(2026, 10, 14, 3, 0), False), at(2026, 10, 14, 10, 1))
+        self.assertEqual(finder.next_expected(at(2026, 10, 14, 7, 1), False), at(2026, 10, 15, 10, 1))  # the run's own minute is past
+        self.assertEqual(finder.next_expected(at(2026, 10, 14, 8, 0), False), at(2026, 10, 15, 10, 1))
+        self.assertEqual(finder.next_expected(at(2026, 10, 14, 23, 59), False), at(2026, 10, 15, 10, 1))
+
+    def test_the_time_comes_back_aware_in_the_local_zone(self):
+        self.assertIsNotNone(finder.next_expected(NOW, False).tzinfo)
+
+
+class FinderRunningTest(unittest.TestCase):
+    def running(self, listing):
+        done = subprocess.CompletedProcess([], 0, stdout=listing)
+        with mock.patch.object(finder.subprocess, "run", return_value=done) as run:
+            result = finder.finder_running()
+        self.assertEqual(run.call_args.args[0], ["ps", "-eo", "args"])
+        return result
+
+    def test_a_process_with_finder_or_run_all_in_its_command_line_counts_but_not_the_sync_itself(self):
+        self.assertTrue(self.running("ARGS\n/bin/zsh\npython3 /home/x/finder.py\n"))
+        self.assertTrue(self.running("python3 run_all.py\n"))
+        self.assertFalse(self.running("ARGS\npython3 /home/x/finder.py --sync\npython3 finder.py --sync-once\ntail -f finder.log\n"))
+        self.assertFalse(self.running(""))
+
+    def test_a_ps_that_fails_means_not_running(self):
+        for err in (OSError("no ps"), subprocess.TimeoutExpired("ps", 10)):
+            with mock.patch.object(finder.subprocess, "run", side_effect=err):
+                self.assertFalse(finder.finder_running())
+
+
+class SyncLockTest(unittest.TestCase):
+    def test_only_one_instance_holds_the_lock_and_it_is_free_again_when_that_one_ends(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first = finder.sync_lock(Path(tmp))
+            self.assertIsNotNone(first)
+            self.assertIsNone(finder.sync_lock(Path(tmp)))
+            first.close()
+            again = finder.sync_lock(Path(tmp))
+            self.assertIsNotNone(again)
+            again.close()
+
+
+class SyncCommandTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.folder = Path(self.tmp.name)
+        (self.folder / ".env").write_text("YT_API_KEY=KEY\nSHEETS_WEBHOOK_URL='https://x.invalid/exec'\n"
+                                          "SHEETS_WEBHOOK_TOKEN=T\n", encoding="utf-8")
+        for name, value in (("BASE", self.folder), ("SHEETS_URL", None), ("SHEETS_TOKEN", None), ("SHEET_ID", "DEFAULT")):
+            patcher = mock.patch.object(finder, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(finder.logging, "basicConfig")
+        self.basic_config = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def main(self, flag, cycle):
+        with mock.patch.object(finder, "sync_cycle", cycle):
+            with self.assertRaises(SystemExit) as stop:
+                finder.main([flag])
+        return stop.exception.code
+
+    def test_sync_once_exits_0_when_ok_and_2_on_an_alarm_and_logs_to_sync_log_not_finder_log(self):
+        self.assertEqual(self.main("--sync-once", mock.Mock(return_value=True)), 0)
+        self.assertEqual(self.main("--sync-once", mock.Mock(return_value=False)), 2)
+        handlers = self.basic_config.call_args.kwargs["handlers"]
+        self.assertEqual([h.baseFilename for h in handlers if isinstance(h, logging.FileHandler)], [str(self.folder / "sync.log")])
+        for h in handlers:
+            h.close()
+
+    def test_the_sheet_id_comes_from_the_env_line_when_there_is_one(self):
+        (self.folder / ".env").write_text("SHEETS_WEBHOOK_URL=u\nSHEETS_WEBHOOK_TOKEN=t\nSHEETS_ID=OTHER\n", encoding="utf-8")
+        self.main("--sync-once", mock.Mock(return_value=True))
+        self.assertEqual(finder.SHEET_ID, "OTHER")
+        (self.folder / ".env").write_text("SHEETS_WEBHOOK_URL=u\nSHEETS_WEBHOOK_TOKEN=t\n", encoding="utf-8")
+        finder.SHEET_ID = "DEFAULT"
+        self.main("--sync-once", mock.Mock(return_value=True))
+        self.assertEqual(finder.SHEET_ID, "DEFAULT")
+
+    def test_no_youtube_key_is_needed_but_the_sheet_address_and_token_are(self):
+        (self.folder / ".env").write_text("SHEETS_WEBHOOK_URL=u\n", encoding="utf-8")
+        cycle = mock.Mock(return_value=True)
+        with self.assertLogs("finder", level="ERROR"):
+            self.assertEqual(self.main("--sync-once", cycle), 1)
+        cycle.assert_not_called()
+        (self.folder / ".env").write_text("SHEETS_WEBHOOK_URL=u\nSHEETS_WEBHOOK_TOKEN=t\n", encoding="utf-8")
+        self.assertEqual(self.main("--sync-once", cycle), 0)
+        self.assertIsNone(finder.API_KEY)  # never read, never needed
+
+    def test_a_second_instance_logs_one_line_and_exits_0_without_a_cycle(self):
+        lock = finder.sync_lock(self.folder)
+        self.addCleanup(lock.close)
+        cycle = mock.Mock(return_value=False)
+        with self.assertLogs("finder", level="INFO") as logs:
+            self.assertEqual(self.main("--sync", cycle), 0)
+            self.assertEqual(self.main("--sync-once", cycle), 0)
+        cycle.assert_not_called()
+        self.assertEqual(len(logs.records), 2)  # one line each
+
+    def test_sync_runs_cycles_until_sigterm_ends_it_cleanly_and_an_exception_does_not_end_it(self):
+        calls = []
+
+        def cycle(folder):
+            calls.append(folder)
+            if len(calls) == 1:
+                raise RuntimeError("full disk")
+            if len(calls) == 3:
+                os.kill(os.getpid(), signal.SIGTERM)
+            return True
+
+        before = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, before)
+        with mock.patch.object(finder, "sync_cycle", cycle), mock.patch.object(finder, "SYNC_EVERY", 0.01), \
+                self.assertLogs("finder", level="INFO") as logs:
+            finder.main(["--sync"])  # returns: exit code 0
+        self.assertEqual(calls, [self.folder] * 3)
+        self.assertEqual(logs.records[-1].getMessage(), "Синхронизация остановлена")
+        again = finder.sync_lock(self.folder)  # the lock is free again
+        self.assertIsNotNone(again)
+        again.close()
+
+    def test_the_two_flags_and_merge_db_exclude_each_other(self):
+        with self.assertRaises(SystemExit) as stop, mock.patch("sys.stderr", new=io.StringIO()):
+            finder.main(["--sync", "--sync-once"])
+        self.assertEqual(stop.exception.code, 2)
+
+
+class HelpAndConfigTest(unittest.TestCase):
+    def test_the_status_tab_is_registered_like_the_others(self):
+        config = json.loads((REPO / "sheet_columns.json").read_text(encoding="utf-8"))["tabs"]
+        self.assertEqual(config["sync"], {"approved": ["Что", "Значение"], "pending": []})
+        self.assertEqual((finder.TAB_GROUPS["sync"], finder.HELP_TITLES["sync"]), ("sync", "Синхронизация"))
+        self.assertEqual(list(finder.COLUMN_HELP["sync"]), ["Что", "Значение"])
+        self.assertEqual(finder.COLUMN_FORMATS["sync"], {"Что": "@", "Значение": "@"})
+
+    def test_the_status_tab_is_only_in_the_sheet_not_in_the_workbook(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            make_db(Path(tmp) / "finder.db", (NOW, "A", {}))
+            names = [name for name, _, _ in finder.build_sheets(Path(tmp) / "finder.db", now=NOW)]
+        self.assertNotIn("Синхронизация", names)
+
+    def make(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        make_db(Path(tmp.name) / "finder.db", (NOW, "A", {}))
+        return Path(tmp.name) / "finder.db"
+
+    def test_the_help_tab_of_the_sheet_explains_the_status_columns(self):
+        with self.assertLogs("finder", level="WARNING"):
+            help_rows = next(b for b in finder.sheet_bodies(finder.build_sheets(self.make(), now=NOW)) if b["key"] == "help")["rows"]
+        self.assertEqual([r[:2] for r in help_rows if r[0] == "Синхронизация"], [["Синхронизация", "Что"], ["Синхронизация", "Значение"]])
 
 
 if __name__ == "__main__":

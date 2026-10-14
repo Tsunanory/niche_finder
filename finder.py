@@ -148,11 +148,24 @@ their long videos, in four tabs by age and by how many long videos they have.
   row the target already has is never changed, a row is never deleted; only the columns both tables have are copied).
   It refuses the target itself and a missing file. Never merge `analysis_inputs/finder_union-*.db`: its 2026-10-10
   rows are synthetic, rebuilt from the old Sheet.
+- Sync: `python3 finder.py --sync` (forever) and `--sync-once` (one cycle; exit 0 = OK, 2 = alarm) mirror the database
+  to the Google Sheet and check it, as a sidecar of the run: it never calls the YouTube API (no quota), never writes
+  `finder.db` or the workbook, and needs only SHEETS_WEBHOOK_URL and SHEETS_WEBHOOK_TOKEN in `.env` (and, to read another
+  Sheet than Sheet v2, a line SHEETS_ID=). Every SYNC_EVERY (120) seconds it copies the database (read only), builds the
+  tabs from the copy, reads the four anomaly tabs of the Sheet back as CSV and pushes when the payload changed or
+  SYNC_HEARTBEAT (30 minutes) passed; then it checks that every channel of the payload is in the Sheet. It does not push
+  when the Sheet cannot be read, nor when the Sheet holds a channel that the database does not know (a fresh or wrong
+  database must not wipe it). Any fault is an alarm: the file `SYNC_ALARM` in the data folder (with the message) exists
+  exactly while it lasts, `sync.log` gets an ERROR every cycle, and the last tab of the Sheet, «Синхронизация», tells the
+  state, the times and whether a run is on. One instance per data folder (`sync.lock`); SIGTERM ends it cleanly.
 - It calls no LLM, only the YouTube Data API.
 """
 import argparse
+import csv
+import hashlib
 import heapq
 import http.client
+import io
 import itertools
 import json
 import logging
@@ -163,8 +176,10 @@ import re
 import signal
 import sqlite3
 import statistics
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -282,6 +297,20 @@ RUN_EVERY_HOURS = 20  # at most one complete run per this many hours: the daily 
 TABLE = "аномалии.xlsx"
 MERGE_TABLES = ("runs", "snapshots", "funnel", "video_views", "finds", "suggest_hits", "crawled", "auto_keys")  # what --merge-db copies
 MERGE_BUSY_SECONDS = 120  # --merge-db waits this long for the lock of a live finder that is writing
+# Sheet v2, shared "anyone with the link: viewer", so --sync reads it without a login; a line SHEETS_ID= in .env overrides it
+SHEET_ID = "1O1IVeyUJAqI-dtRTaJ9ODCZwHGhD6I4nyRiwYettgdg"
+SYNC_EVERY = 120  # seconds between two cycles of --sync
+SYNC_HEARTBEAT = 30 * 60  # seconds: --sync pushes even when nothing changed once its last push is this old (it also proves the sync is alive)
+SYNC_NEXT_RUN_UTC = "07:01"  # when the cloud's daily run starts: the sync promises a sign of life 3 hours after it
+SYNC_RUNNING_MINUTES = 45  # while a run is on, the sync promises its next sign of life within this
+SYNC_READ_TIMEOUT = 60  # seconds for one read of a tab of the Sheet
+SYNC_VERIFY_TRIES = 3  # reads of the Sheet after a push, until every pushed channel is there ...
+SYNC_VERIFY_PAUSE = 15  # ... this many seconds apart
+SYNC_DIR = "sync"  # in the data folder: the sync's copy of the database (finder.db) and its state (state.json)
+SYNC_LOG = "sync.log"  # the sync's own log (never finder.log)
+SYNC_LOCK = "sync.lock"  # one sync instance per data folder
+SYNC_ALARM = "SYNC_ALARM"  # a file in the data folder, with the message, exactly while the sync is in alarm
+LINK_HEADER = "Ссылка на канал"  # the column of an anomaly tab that holds the channel's link
 API_KEY: str | None = None  # set by main()
 SHEETS_URL: str | None = None  # the shared Google Sheet's Apps Script web app and its token: both optional, set by main()
 SHEETS_TOKEN: str | None = None
@@ -549,10 +578,15 @@ SHEET_COLUMNS = Path(__file__).resolve().parent / "sheet_columns.json"  # the co
 HELP_TAB = "Справка"
 HELP_HEAD = ["Вкладка", "Колонка", "Что это", "Как считается", "Когда пусто"]
 HELP_WIDTHS = [18, 26, 60, 90, 50]
+SYNC_TAB = "Синхронизация"  # the status tab, the last of the Sheet; written by --sync only, never in the workbook
+SYNC_HEAD = ["Что", "Значение"]
+SYNC_WIDTHS = [34, 90]
 HELP_TITLES = {"anomalies": "Аномалии 1–4", "runs": "Листы запусков (только в файле)", "lists": LISTS_TAB,
-               "phrases": "Фразы", "suggest": "Подсказки", "help": HELP_TAB}  # the column «Вкладка» of «Справка»
+               "phrases": "Фразы", "suggest": "Подсказки", "help": HELP_TAB, "sync": SYNC_TAB}  # the column «Вкладка» of «Справка»
 TAB_GROUPS = {**{key: "anomalies" for key, *_ in ANOMALY_TABS}, "lists": "lists", "phrases": "phrases",
-              "suggest": "suggest", "help": "help"}  # the key of a pushed tab -> its group in COLUMN_HELP and COLUMN_FORMATS
+              "suggest": "suggest", "help": "help", "sync": "sync"}  # the key of a pushed tab -> its group in COLUMN_HELP and COLUMN_FORMATS
+SHEET_TABS = (*((key, name) for key, name, *_ in ANOMALY_TABS), ("lists", LISTS_TAB), ("phrases", "Фразы"),
+              ("suggest", "Подсказки"), ("help", HELP_TAB))  # the tabs of a data push, in the Sheet's order (the status tab comes after them)
 WARNED_COLUMNS: set = set()  # (tab name, header, ...) already said in this process: a column that waits for the owner is said once
 
 # Every column of every tab, by group: (what it is, how it is counted, when it is empty), in plain Russian. The keys are the
@@ -1068,6 +1102,24 @@ COLUMN_HELP = {
             "Всегда заполнено.",
         ),
     },
+    "sync": {
+        "Что": (
+            "Название строки: что именно сообщает синхронизация.",
+            "Восемь строк по порядку: Состояние, Проверено, Последняя удачная выгрузка, Каналов в базе, Каналов на вкладках, "
+            "Не показаны правилами вкладок, Прогон, Следующая отметка не позже.",
+            "Всегда заполнено.",
+        ),
+        "Значение": (
+            "Ответ на вопрос из первой колонки. Вкладку пишет только программа синхронизации (finder.py --sync).",
+            "Состояние: OK, если каждый найденный канал стоит в таблице, иначе «ТРЕВОГА: причина». "
+            "Каналов в базе: все каналы, у которых есть замер. Каналов на вкладках: сколько из них на «Аномалии 1–4». "
+            "Не показаны правилами вкладок: канал есть в базе, но не подошёл ни одной из четырёх вкладок и не в чёрном списке "
+            "каналов. Прогон: идёт ли сейчас поиск (finder.py или run_all.py). Следующая отметка не позже: к этому времени "
+            "синхронизация должна обновить вкладку снова; если время прошло, она остановилась. Времена: ГГГГ-ММ-ДД чч:мм по часам "
+            "компьютера, где она работает.",
+            "Пусто у «Последней удачной выгрузки», пока не было ни одной.",
+        ),
+    },
 }
 
 # The number format of every column, by group and header text, never by position: a column that is added, removed or
@@ -1096,6 +1148,7 @@ COLUMN_FORMATS = {
         "Доля аномальных": "0%", "Пример канала": "General", "Чаще обычного ×": "0.0",
         "В поиске с": "@"},  # the share goes out as "57%", which Sheets reads as 0.57
     "help": {header: "@" for header in HELP_HEAD},
+    "sync": {header: "@" for header in SYNC_HEAD},
 }
 
 
@@ -1161,6 +1214,31 @@ def approved_rows(name: str, rows: list, approved: list) -> list:
              for header in approved] for n, row in enumerate(rows)]  # the title stays on the empty column
 
 
+def tab_body(approved: dict, key: str, sheet: tuple, mode: str = "replace") -> dict | None:
+    """One tab of the Google Sheet as the Apps Script takes it, from `sheet` = (name, widths, rows), with only the columns
+    that `approved` (sheet_columns.json) lists for `key`; None (and a warning, once) when it lists none."""
+    name, widths, rows = sheet
+    columns = approved.get(key, {}).get("approved", [])
+    if not columns:
+        if say_once(name, "no columns"):
+            log.warning("Для вкладки «%s» нет одобренных колонок: в Google-таблицу она не попадает", name)
+        return None
+    width = dict(zip(rows[0], widths))
+    formats = column_formats(TAB_GROUPS[key], columns)
+    body = {"key": key, "name": name, "mode": mode, "widths": [width.get(header, 12) for header in columns],
+            "rows": [[sheets_cell(v, pattern) for v, pattern in zip(row, formats)] for row in approved_rows(name, rows, columns)],
+            "formats": formats,
+            "notes": [column_note(TAB_GROUPS[key], header) for header in columns]}
+    return {**body, "wrap": True} if key == "help" else body
+
+
+def status_body(state: dict) -> dict | None:
+    """The status tab «Синхронизация» as the Apps Script takes it, from a state record of the sync (see sync_cycle); None
+    when sheet_columns.json cannot be read or lists no columns for it."""
+    approved = approved_tabs()
+    return None if approved is None else tab_body(approved, "sync", sync_status_sheet(state))
+
+
 def sheet_bodies(sheets: list[tuple[str, list[float], list[list]]]) -> list[dict]:
     """The tabs of the Google Sheet as the Apps Script takes them, in their final order, built without any network.
 
@@ -1174,22 +1252,7 @@ def sheet_bodies(sheets: list[tuple[str, list[float], list[list]]]) -> list[dict
     shown: dict = {}
     for key, tab in approved.items():
         shown.setdefault(TAB_GROUPS.get(key), set()).update(tab["approved"])
-
-    def tab(key, sheet, mode="replace"):
-        name, widths, rows = sheet
-        columns = approved.get(key, {}).get("approved", [])
-        if not columns:
-            if say_once(name, "no columns"):
-                log.warning("Для вкладки «%s» нет одобренных колонок: в Google-таблицу она не попадает", name)
-            return None
-        width = dict(zip(rows[0], widths))
-        formats = column_formats(TAB_GROUPS[key], columns)
-        body = {"key": key, "name": name, "mode": mode, "widths": [width.get(header, 12) for header in columns],
-                "rows": [[sheets_cell(v, pattern) for v, pattern in zip(row, formats)] for row in approved_rows(name, rows, columns)],
-                "formats": formats,
-                "notes": [column_note(TAB_GROUPS[key], header) for header in columns]}
-        return {**body, "wrap": True} if key == "help" else body
-
+    tab = lambda key, sheet: tab_body(approved, key, sheet)
     phrases, suggestion, *rest = sheets
     lists = {"key": "lists", "name": LISTS_TAB, "mode": "keep",
              "notes": [column_note("lists", header) for header in approved.get("lists", {}).get("approved", [])]}
@@ -2858,6 +2921,15 @@ def finds_cell(found: list, until: str) -> str:
     return ", ".join(text(keyword, *seen) for keyword, seen in order[:FINDS_SHOWN])
 
 
+def suggestion_blocker(terms: list[str], words):
+    """The test the suggestions get: True for a term that the black list of phrases (`terms`, casefolded) or the black
+    list of TA (`words`, its compiled words or None) catches."""
+    def blocked(term):
+        term = term.casefold()
+        return any(word in term for word in terms) or (words is not None and words.search(term) is not None)
+    return blocked
+
+
 def banned_test(entries):
     """A test (channel id, url) -> True for a channel of the black list of channels, worked out offline from its raw
     entries: an id compares with the id, an @handle (case aside) with the handle in the url; no API call."""
@@ -2984,10 +3056,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
     terms = [term.casefold() for term in blacklist]
     ta = NO_TA if ta is None else ta
     words = ta["words"]
-    def suggestion_blocked(term):
-        term = term.casefold()
-        return any(word in term for word in terms) or (words is not None and words.search(term) is not None)
-
+    suggestion_blocked = suggestion_blocker(terms, words)
     searched = [k for k in keywords if not any(term in k.casefold() for term in terms)
                 and not (words is not None and words.search(k))]
     skipped_keywords = len(keywords) - len(searched)
@@ -3349,6 +3418,297 @@ def merge_db(other: Path) -> dict[str, int] | None:
     return added
 
 
+class SyncAlarm(Exception):
+    """A broken sync. The text is the alarm message, in plain Russian: it goes to the SYNC_ALARM file, to sync.log and to
+    the status tab."""
+
+
+def norm_link(cell) -> str:
+    """A channel link as the sync compares it: stripped, case aside, without a trailing "/" and without the
+    =HYPERLINK("...") a push writes around it (the Sheet's CSV may come back either way)."""
+    text = str(cell).strip()
+    wrapped = re.fullmatch(r'=HYPERLINK\("([^"]*)"\)', text)
+    return (wrapped.group(1) if wrapped else text).strip().casefold().removesuffix("/")
+
+
+def channel_links(entry: str) -> set[str]:
+    """The links an entry of the black list of channels can stand for in the Sheet: itself, and the url of its id or @handle."""
+    links = {norm_link(entry)}
+    key = channel_key(entry)
+    if key:
+        links.add(norm_link("https://www.youtube.com/" + (key if key.startswith("@") else "channel/" + key)))
+    return links
+
+
+def read_sheet_links(sheet_id: str) -> dict[str, set[str]]:
+    """{tab name: the normalised links of its «Ссылка на канал» column} for each of the four anomaly tabs of the Sheet.
+
+    The Sheet is shared "anyone with the link: viewer", so no login is needed: one gviz CSV request a tab. A network or
+    HTTP error, an answer that is not text, or a tab without that column raises SyncAlarm («таблица не читается»).
+    """
+    # ponytail: gviz answers the FIRST tab for a name it does not know, so a tab that was renamed is read as «Аномалии 1»;
+    # the gid of a tab would fix it, but only the Apps Script knows the gids
+    found = {}
+    for _, name, _, _ in ANOMALY_TABS:
+        address = "https://docs.google.com/spreadsheets/d/%s/gviz/tq?tqx=out:csv&headers=1&sheet=%s" % (
+            urllib.parse.quote(sheet_id), urllib.parse.quote(name))
+        try:
+            with urllib.request.urlopen(address, timeout=SYNC_READ_TIMEOUT) as response:
+                rows = list(csv.reader(io.StringIO(response.read().decode("utf-8-sig"))))
+        except (*NETWORK_ERRORS, ValueError, csv.Error) as err:  # ValueError: not UTF-8
+            raise SyncAlarm("таблица не читается: %s (%s)" % (name, error_reason(err))) from err
+        if not rows or LINK_HEADER not in rows[0]:
+            raise SyncAlarm("таблица не читается: на вкладке «%s» нет колонки «%s»" % (name, LINK_HEADER))
+        column = rows[0].index(LINK_HEADER)
+        found[name] = {norm_link(row[column]) for row in rows[1:] if len(row) > column and row[column].strip()}
+    return found
+
+
+def body_links(body: dict) -> set[str]:
+    """The normalised channel links of an anomaly tab of a push."""
+    head = body["rows"][0]
+    if LINK_HEADER not in head:
+        raise SyncAlarm("в выгрузке нет колонки «%s» (вкладка «%s»)" % (LINK_HEADER, body["name"]))
+    column = head.index(LINK_HEADER)
+    return {norm_link(row[column]) for row in body["rows"][1:] if row[column]}
+
+
+def sync_status_sheet(state: dict) -> tuple:
+    """The status tab as tab_body takes a sheet, from a state record of sync_cycle. Times are local, "YYYY-MM-DD HH:MM"."""
+    def when(iso):
+        moment = parse_moment(iso)
+        return moment.astimezone().strftime("%Y-%m-%d %H:%M") if moment else ""
+
+    def number(key):
+        return "" if state.get(key) is None else str(state[key])
+
+    rows = [SYNC_HEAD,
+            ["Состояние", "OK" if state.get("state") == "OK" else "ТРЕВОГА: %s" % state.get("message", "")],
+            ["Проверено", when(state.get("checked_at"))],
+            ["Последняя удачная выгрузка", when(state.get("last_ok_push_at"))],
+            ["Каналов в базе", number("channels_in_db")],
+            ["Каналов на вкладках", number("channels_in_tabs")],
+            ["Не показаны правилами вкладок", number("hidden_by_rules")],
+            ["Прогон", "идёт" if state.get("finder_running") else "не идёт"],
+            ["Следующая отметка не позже", when(state.get("next_expected_by"))]]
+    return SYNC_TAB, SYNC_WIDTHS, rows
+
+
+def parse_moment(text) -> datetime | None:
+    """A time of the state file, or None when it is missing or damaged (a damaged state is a fresh start)."""
+    try:
+        return datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def read_sync_state(folder: Path) -> dict:
+    try:
+        state = json.loads((folder / SYNC_DIR / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def write_sync_state(folder: Path, state: dict) -> None:
+    path = folder / SYNC_DIR / "state.json"
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def finder_running() -> bool:
+    """True while a finder run is on this machine: a process whose command line holds finder.py or run_all.py but not
+    --sync (`ps -eo args`; any process that merely has such a name in its arguments counts, an editor too). A machine
+    without ps (or a ps that fails) says False."""
+    try:
+        listing = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return any(("finder.py" in line or "run_all.py" in line) and "--sync" not in line for line in listing.splitlines())
+
+
+def next_expected(now: datetime, running: bool) -> datetime:
+    """By when the sync promises its next sign of life: a run is on, so SYNC_RUNNING_MINUTES on; else 3 hours after the
+    next daily start of the cloud's run (SYNC_NEXT_RUN_UTC). The Mac mirror alarms when this time has passed."""
+    if running:
+        return now + timedelta(minutes=SYNC_RUNNING_MINUTES)
+    hour, minute = map(int, SYNC_NEXT_RUN_UTC.split(":"))
+    start = now.astimezone(timezone.utc).replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if start <= now:
+        start += timedelta(days=1)
+    return (start + timedelta(hours=3)).astimezone()
+
+
+def sync_lock(folder: Path):
+    """Take the lock of the one sync instance of this data folder: the open lock file (keep it open as long as the sync
+    runs; the system frees the lock when the process ends), or None when another instance holds it."""
+    import fcntl  # Unix only, imported here so that finder.py still starts where there is no fcntl
+    handle = open(folder / SYNC_LOCK, "a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
+    """Steps 1 to 7 of a sync cycle; raises SyncAlarm(message) for any fault. `old` is the state record of the cycle
+    before, `new` the record of this one: it gets what the cycle learns on the way.
+
+    1 a copy of finder.db (read only, the backup API), prepared; 2 the lists; 3 the payload: the workbook's sheets
+    built from the copy, as the Sheet's bodies; 4 the Sheet read; 5 the guard: no push when the Sheet cannot be read
+    (fail closed) or holds a channel the database does not know (a fresh or wrong database must never wipe it); 6 the
+    push, when the payload changed or SYNC_HEARTBEAT passed since the last one; 7 the check that every channel of the
+    payload is in the Sheet, up to SYNC_VERIFY_TRIES reads SYNC_VERIFY_PAUSE seconds apart after a push. Without a push
+    the first read is the check: rows that vanished are an alarm, but they are not pushed again before the heartbeat
+    (the Apps Script has a daily quota of run time).
+    """
+    source, work = folder / "finder.db", folder / SYNC_DIR
+    if not source.exists():
+        raise SyncAlarm("нет базы %s" % source)
+    copy = work / "finder.db"
+    copy.unlink(missing_ok=True)
+    copy_db(source, copy)
+    with closing(sqlite3.connect(copy)) as con, con:
+        prepare(con)  # on the copy only: the run's database is never written
+        stored = con.execute("SELECT DISTINCT channel_id, url FROM snapshots").fetchall()
+    channels = {channel_id for channel_id, _ in stored}
+    if not channels:  # nothing to show, and the build below needs the tabs: never push an empty table over the Sheet
+        raise SyncAlarm("в базе нет ни одного канала: выгружать нечего (база пуста или потеряла историю)")
+    # ponytail: the lists are read from the Sheet on every cycle, one Apps Script call each; cache them for a few cycles
+    # if the script's daily run time ever runs short
+    lists = load_lists(folder)
+    keywords = lists["keywords"] + auto_keys_of(work, lists["keywords"])
+    blocked = suggestion_blocker([term.casefold() for term in lists["blacklist"]], parse_ta(lists["ta"])["words"])
+    sheets = build_sheets(copy, [title for title, _ in lists["white"]], now=now, phrases=keywords, blocked=blocked,
+                          banned=lists["channels"])
+    bodies = sheet_bodies(sheets)
+    if not bodies:
+        raise SyncAlarm("нечего выгружать: в %s нет одобренных колонок" % SHEET_COLUMNS.name)
+    anomaly_keys = {key for key, _ in SHEET_TABS[:len(ANOMALY_TABS)]}
+    payload = {body["name"]: body_links(body) for body in bodies if body["key"] in anomaly_keys}
+    shown = set().union(*payload.values())
+    banned = banned_test(lists["channels"])
+    new.update(channels_in_db=len(channels), channels_in_tabs=len(shown),
+               hidden_by_rules=max(0, len(channels) - len({c for c, u in stored if banned(c, u)}) - len(shown)))
+    sheet = read_sheet_links(SHEET_ID)
+    lost = set().union(*sheet.values()) - {norm_link(link) for _, link in stored}.union(*map(channel_links, lists["channels"]))
+    if lost:
+        raise SyncAlarm("в базе нет %d каналов, которые уже есть в таблице (%s): база потеряла историю, нужна починка"
+                        % (len(lost), ", ".join(sorted(lost)[:5])))
+    digest = hashlib.sha256(json.dumps(bodies, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()  # the status tab is not in it
+    last_push = parse_moment(old.get("last_ok_push_at"))
+    pushed = digest != old.get("payload_hash") or last_push is None or (now - last_push).total_seconds() >= SYNC_HEARTBEAT
+    if pushed:
+        # the tab rides along with what the last cycle said: this cycle's verdict is not known before the check
+        status = status_body(old if old.get("state") else {"state": "ALARM", "message": "первая выгрузка ещё не проверена"})
+        answer = sheets_call({"sheets": [*bodies, *([status] if status else [])]},
+                             "Google-таблица не обновилась (%s): данные сохранены, следующий цикл повторит")
+        if answer is None:
+            raise SyncAlarm("выгрузка не дошла: нет связи с Google-таблицей")
+        if not answer.startswith("ok"):
+            raise SyncAlarm("выгрузка отклонена: %s" % answer[:80])
+        new.update(last_ok_push_at=now.isoformat(timespec="seconds"), payload_hash=digest)
+    missing = {link for name, links in payload.items() for link in links - sheet.get(name, set())}
+    for attempt in range(SYNC_VERIFY_TRIES if pushed else 0):
+        if attempt:
+            time.sleep(SYNC_VERIFY_PAUSE)
+        sheet = read_sheet_links(SHEET_ID)
+        missing = {link for name, links in payload.items() for link in links - sheet.get(name, set())}
+        if not missing:
+            break
+    if missing:
+        raise SyncAlarm("найдено, но нет в таблице: %d каналов: %s" % (len(missing), ", ".join(sorted(missing)[:10])))
+    if pushed:
+        log.info("Синхронизация: в таблицу выгружено каналов %d (в базе %d), все на месте", len(shown), len(channels))
+
+
+def sync_cycle(folder: Path, now: datetime | None = None) -> bool:
+    """One cycle of the sync (see sync_check); True when OK, False on an alarm. It never raises for a fault of the cycle:
+    an exception becomes an alarm, with its traceback in sync.log.
+
+    BASE/sync/state.json keeps the record: state (OK or ALARM), message, checked_at, last_ok_push_at, payload_hash,
+    channels_in_db, channels_in_tabs, hidden_by_rules, finder_running, next_expected_by, and status_sent, the verdict the
+    Sheet's status tab last got. The file SYNC_ALARM (with the message) exists exactly while the state is ALARM; every
+    cycle in alarm logs an ERROR. After the check the status tab is written alone ("keep" for every other tab: nothing
+    else is rewritten, the order stays) when a data push happened or the verdict differs from the one the Sheet has.
+    """
+    now = now or datetime.now().astimezone()
+    (folder / SYNC_DIR).mkdir(exist_ok=True)
+    old = read_sync_state(folder)
+    running = finder_running()
+    new = {**old, "checked_at": now.isoformat(timespec="seconds"), "finder_running": running,
+           "next_expected_by": next_expected(now, running).isoformat(timespec="seconds")}
+    try:
+        sync_check(folder, now, old, new)
+        message = ""
+    except SyncAlarm as err:
+        message = str(err)
+    except Exception as err:
+        log.exception("Сбой цикла синхронизации (%s)", error_reason(err))
+        message = "сбой синхронизации: %s, подробности в %s" % (error_reason(err), SYNC_LOG)
+    new.update(state="ALARM" if message else "OK", message=message)
+    alarm = folder / SYNC_ALARM
+    if message:
+        alarm.write_text(message + "\n", encoding="utf-8")
+        log.error("СИНХРОНИЗАЦИЯ НАРУШЕНА: %s", message)
+    else:
+        alarm.unlink(missing_ok=True)
+    verdict = [new["state"], new["message"]]
+    if new.get("last_ok_push_at") != old.get("last_ok_push_at") or verdict != old.get("status_sent"):
+        status = status_body(new)
+        if status is not None:
+            keep = [{"key": key, "name": name, "mode": "keep"} for key, name in SHEET_TABS]
+            answer = sheets_call({"sheets": [*keep, status]}, "Состояние синхронизации не записано в таблицу (%s)")
+            if answer is not None and answer.startswith("ok"):
+                new["status_sent"] = verdict
+            elif answer is not None:
+                log.warning("Состояние синхронизации не записано в таблицу (ответ: %s)", answer[:40] or "пусто")
+    write_sync_state(folder, new)
+    return not message
+
+
+def sync_main(once: bool) -> None:
+    """--sync-once (one cycle; exit 0 = OK, 2 = alarm) and --sync (a cycle every SYNC_EVERY seconds until SIGTERM).
+    Needs SHEETS_WEBHOOK_URL and SHEETS_WEBHOOK_TOKEN in .env, not YT_API_KEY; logs to sync.log. One instance per data
+    folder: a second one logs a line and exits 0."""
+    global SHEETS_URL, SHEETS_TOKEN, SHEET_ID
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
+                        handlers=[logging.FileHandler(BASE / SYNC_LOG, encoding="utf-8"), logging.StreamHandler()])
+    lock = sync_lock(BASE)
+    if lock is None:
+        log.info("Синхронизация уже запущена (замок %s занят): второй экземпляр не нужен", BASE / SYNC_LOCK)
+        sys.exit(0)
+    try:
+        env = read_env(BASE)
+        SHEETS_URL = env.get("SHEETS_WEBHOOK_URL", SHEETS_URL)
+        SHEETS_TOKEN = env.get("SHEETS_WEBHOOK_TOKEN", SHEETS_TOKEN)
+        SHEET_ID = env.get("SHEETS_ID") or SHEET_ID
+        if not (SHEETS_URL and SHEETS_TOKEN):
+            log.error("Впишите в %s строки SHEETS_WEBHOOK_URL=... и SHEETS_WEBHOOK_TOKEN=...: синхронизации нужна таблица",
+                      BASE / ".env")
+            sys.exit(1)
+        if once:
+            sys.exit(0 if sync_cycle(BASE) else 2)
+        stop = threading.Event()
+        signal.signal(signal.SIGTERM, lambda signum, frame: stop.set())
+        log.info("Синхронизация запущена: проверка раз в %d с, журнал %s", SYNC_EVERY, BASE / SYNC_LOG)
+        while not stop.is_set():
+            try:
+                sync_cycle(BASE)
+            except Exception as err:  # a fault outside the cycle's own guard (the state file, a full disk): the loop goes on
+                log.exception("Сбой синхронизации вне цикла (%s)", error_reason(err))
+            stop.wait(SYNC_EVERY)
+        log.info("Синхронизация остановлена")
+    except Exception as err:
+        log.exception("Посмотрите причину ниже: синхронизация не запустилась (%s)", error_reason(err))
+        sys.exit(1)
+    finally:
+        lock.close()
+
+
 def log_spend() -> None:
     log.info("Расход этого запуска: поисковых запросов %d (лимит 100 в сутки на весь проект), "
              "остальных запросов %d (лимит 10000 единиц в сутки)", CALLS["search"],
@@ -3381,7 +3741,13 @@ def main(argv=()) -> None:
     parser = argparse.ArgumentParser(description="Поиск молодых музыкальных каналов-аномалий на YouTube. Без аргументов: один запуск.")
     what = parser.add_mutually_exclusive_group()
     what.add_argument("--merge-db", metavar="PATH", help="добавить в finder.db строки другой базы finder (только вставка)")
+    what.add_argument("--sync", action="store_true",
+                      help="сторож: раз в %d с выгружать базу в Google-таблицу и проверять её; ничего не тратит у YouTube" % SYNC_EVERY)
+    what.add_argument("--sync-once", action="store_true", help="один цикл сторожа; код выхода 0 = всё в порядке, 2 = тревога")
     args = parser.parse_args(argv)
+    if args.sync or args.sync_once:
+        sync_main(once=args.sync_once)
+        return
     signal.signal(signal.SIGINT, signal.default_int_handler)  # started in the background (nohup ... &) it ignores Ctrl-C and kill -INT
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         handlers=[logging.FileHandler(BASE / "finder.log", encoding="utf-8"), logging.StreamHandler()])
