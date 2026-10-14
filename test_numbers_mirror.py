@@ -262,8 +262,11 @@ class CycleTest(TempCase):
             self.cycle(google_xlsx([(M.STATUS_TAB, STATUS_ROWS), ("Х", [["а"]])]), minutes=10)
         argv = run.call_args_list[0][0][0]
         script = " ".join(argv)
-        for part in ("is running", "as Numbers", "close doc saving no", "quit saving no"):
+        for part in ("is running", "save doc in dst", "close doc saving no", "quit saving no"):
             self.assertIn(part, script)
+        # inside `tell application "Numbers"` the bare word Numbers is read as the plural of the class `number`, so
+        # `save ... as Numbers` fails with "Can't get every number" (-2700) on every run: a plain save writes the native format
+        self.assertNotIn(" as Numbers", script)
 
     def test_a_failed_conversion_keeps_the_old_file_says_so_and_is_retried(self):
         self.cycle()

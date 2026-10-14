@@ -48,7 +48,9 @@ REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 NS = {"m": MAIN_NS}
 
 # Numbers is asked, not driven: open the xlsx, save it as a Numbers document, close it unsaved, and quit Numbers only
-# when this script started it (the owner may have other documents open). The two paths arrive as arguments.
+# when this script started it (the owner may have other documents open). The two paths arrive as arguments. A plain
+# `save doc in dst` writes the native format: with `as Numbers` the bare word is read as the plural of the class
+# `number` inside the tell block and the save fails with "Can't get every number" (-2700) on every run.
 CONVERT_SCRIPT = """on run argv
 set src to POSIX file (item 1 of argv)
 set dst to POSIX file (item 2 of argv)
@@ -58,7 +60,7 @@ set problem to ""
 tell application "Numbers"
 try
 set doc to open src
-save doc in dst as Numbers
+save doc in dst
 on error msg
 set problem to msg
 end try
