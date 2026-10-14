@@ -1614,7 +1614,7 @@ class RunCase(unittest.TestCase):
                              videos, oldest and finder.stamp(NOW - timedelta(days=oldest))))
 
     def tab(self, number):
-        """The rows of the workbook's anomaly tab `number` (1 to 4), the newest run's."""
+        """The rows of the workbook's anomaly tab `number` (1 to 4): every channel's latest snapshot."""
         return [core(padded(r, 12 + len(HEAT_HEADER))) for r in dict(self.book())[TAB_NAMES[number - 1]]]
 
     def phrases(self):
@@ -4097,7 +4097,7 @@ class WhiteSheetTest(RunCase):
 
 
 class TabSheetTest(RunCase):
-    """Which rows of the newest run land on which anomaly tab, from snapshots written straight to the database."""
+    """Which snapshots land on which anomaly tab, from snapshots written straight to the database."""
 
     def urls(self, number):
         return [r[2] for r in self.tab(number)[1:]]
@@ -4151,14 +4151,15 @@ class TabSheetTest(RunCase):
         self.assertEqual(self.urls(2), order)
         self.assertEqual([r[2] for r in self.sheet(NOW)[1:]], order)
 
-    def test_the_tabs_show_the_newest_run_only(self):
+    def test_the_tabs_show_every_channels_latest_snapshot_not_only_the_newest_runs(self):
         self.store(("C_old_run", 1000, 10, None, None, 1))
         with closing(sqlite3.connect(self.db)) as con, con:
             con.execute("UPDATE snapshots SET run_at = ?", (finder.stamp(NOW - timedelta(days=1)),))
             con.execute("UPDATE runs SET run_at = ?", (finder.stamp(NOW - timedelta(days=1)),))
         self.store(("C_new_run", 2000, 10, None, None, 1))
         finder.write_table(self.folder)
-        self.assertEqual([self.urls(n) for n in (1, 2, 3, 4)], [[url("C_new_run")], [url("C_new_run")], [], []])
+        both = [url("C_new_run"), url("C_old_run")]  # the older run's channel stays: the newest run did not check it
+        self.assertEqual([self.urls(n) for n in (1, 2, 3, 4)], [both, both, [], []])
         book = dict(self.book())
         self.assertEqual([r[URL] for r in book[finder.label(finder.stamp(NOW - timedelta(days=1)))][1:]], [url("C_old_run")])
 
@@ -5143,7 +5144,7 @@ class SheetsPushTest(RunCase):
                          "a (0.27 видео в сутки, архианомалия)", 1857.4, 50.0], [0.25, "", 0.36, "", 1.0])
         self.assertEqual([t["rows"][1:] for t in tabs], [[young, new], [young, new], [], []])  # both are young
 
-    def test_older_runs_stay_in_the_workbook_only_and_the_tabs_show_the_newest(self):
+    def test_older_runs_stay_in_the_workbook_only_and_the_tabs_show_every_channels_latest(self):
         with self.assertLogs("finder", level="INFO") as logs:
             self.run_finder(["a"], NOW)
             self.fake.search[("e", None)] = search_page(["v_new"])
@@ -5157,8 +5158,8 @@ class SheetsPushTest(RunCase):
                          [*[(key, name, "replace") for key, name in zip(TAB_KEYS, TAB_NAMES)],
                           ("lists", "Списки", "keep"), ("phrases", "Фразы", "replace"), ("suggest", "Подсказки", "replace"),
                           ("help", "Справка", "replace")])
-        self.assertEqual([[r[URL] for r in t["rows"][1:]] for t in newest[:4]],
-                         [['=HYPERLINK("https://www.youtube.com/@newlofi")']] * 2 + [[], []])
+        self.assertEqual([[r[URL] for r in t["rows"][1:]] for t in newest[:4]],  # C_young is no longer big, but its last snapshot stays
+                         [['=HYPERLINK("%s")' % url("C_young"), '=HYPERLINK("https://www.youtube.com/@newlofi")']] * 2 + [[], []])
 
     def test_without_an_address_and_token_nothing_is_sent(self):
         for name in ("SHEETS_URL", "SHEETS_TOKEN"):

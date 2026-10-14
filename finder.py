@@ -2,7 +2,9 @@
 under 90 days ago) and old ones whose first long video is under 90 days old, ranked by subscribers per day per root of
 their long videos, in four tabs by age and by how many long videos they have.
 
-- Inputs: the API key in `.env` next to this script, as a line `YT_API_KEY=...`; search phrases in `keywords.txt`
+- Inputs: the API key in `.env` next to this script (or in the folder named by the environment variable FINDER_HOME,
+  the data folder: `.env`, `finder.db`, the lists, the logs; `sheet_columns.json` stays next to the script), as a line
+  `YT_API_KEY=...`; search phrases in `keywords.txt`
   (one per line, `#` starts a comment); optional `blacklist.txt` (same format): a phrase containing one of its terms
   is not searched, a video whose title or channel name contains one is dropped and only counted.
 - Pace: PAUSE (3 seconds) before every API call, searches included (the owner's pace). The one place every call goes
@@ -50,8 +52,9 @@ their long videos, in four tabs by age and by how many long videos they have.
   that channels.list and videos.list already return (no extra unit), stored in `snapshots`; older rows leave them empty.
 - Tabs: "Аномалии 1" young channels with at most 30 long videos, "Аномалии 2" young ones with under 270, "Аномалии 3"
   old ones with at most 30, "Аномалии 4" old ones with under 270; so a young channel with 30 videos is on 1 and 2.
-  Each tab shows the newest run's channels that fit it. A channel is old when it was created 90 or more days before
-  the run.
+  Each tab holds every channel's latest snapshot of all runs that fits it, as it was last seen (a channel that the newest
+  run did not check stays), minus the channels of the black list of channels. A channel is old when it was created 90 or
+  more days before the run of its snapshot.
 - Crawl: after the search, the "featured channels" graph (channelSections.list, one unit per channel, no search quota)
   is walked outward from the channels the search found, CRAWL_DEPTH steps far, until the day's units are gone. Channels
   it meets that fit as above are saved as anomalies too, with the channel
@@ -94,8 +97,8 @@ their long videos, in four tabs by age and by how many long videos they have.
   channel id once per run (one unit, right after the search stage); then the videos of such a channel count in the
   column "Чёрный список ключевиков", it is not checked again, and the crawl takes it for seen.
 - Lists in a shared Google Sheet: with the lines `SHEETS_WEBHOOK_URL=...` and `SHEETS_WEBHOOK_TOKEN=...` in `.env`
-  (see `sheets_webhook.gs`) every run mirrors its workbook there (the four tabs "Аномалии 1" to "Аномалии 4" = the
-  newest run, then "Списки", "Фразы", "Подсказки" and "Справка"; the older runs stay in the workbook only; the table is pushed once after the
+  (see `sheets_webhook.gs`) every run mirrors its workbook there (the four tabs "Аномалии 1" to "Аномалии 4" = every
+  channel's latest snapshot, the full table, then "Списки", "Фразы", "Подсказки" and "Справка"; the per-run sheets stay in the workbook only; the table is pushed once after the
   search and again after the crawl) and reads the phrases, their black list, the tags of the black and the white
   list of TA and the black list of channels from the tab "Списки" (the files are then only the fallback). The script
   finds each tab by a permanent key sent with it, so the tabs may be renamed. Every column has a number format, bound
@@ -108,7 +111,7 @@ their long videos, in four tabs by age and by how many long videos they have.
   videos, average and normalized views, key_score, its window and per-run search/new-anomaly/crawl figures, growth,
   and its yield: new anomalies per 100 searches and per 1000 videos, "Урожай ×" (that per search over the whole
   list's, smoothed with 5 pseudo-searches; 1.0 = an average phrase) and the channels per 100 videos of the visit;
-  the four tabs of the newest run, then one sheet per run, newest first, with every channel's subscribers, age, long
+  the four tabs of every channel's latest snapshot, then one sheet per run, newest first, with every channel's subscribers, age, long
   videos, score, most viewed 20+ minute music video as of that run, white-list tag, source, first-added date, and
   tabs), `finder.db` (snapshots, phrase visits, view metrics, and 30 days of suggestion hits), `finder.log` (with the
   API calls each run spent), `last_ok.txt` (the last successful run, for the 30-hour alarm).
@@ -141,8 +144,13 @@ their long videos, in four tabs by age and by how many long videos they have.
   incomplete one does not count, so the next run carries on. The crawl comes after the run is saved and does not change that.
 - The last lines of a run are its summary (with the channels per tab), the API calls it spent and the long-video
   playlists it read, and, if there were any, the refusals again.
+- Merge: `python3 finder.py --merge-db PATH` adds what another finder database holds to `finder.db` (insert only: a
+  row the target already has is never changed, a row is never deleted; only the columns both tables have are copied).
+  It refuses the target itself and a missing file. Never merge `analysis_inputs/finder_union-*.db`: its 2026-10-10
+  rows are synthetic, rebuilt from the old Sheet.
 - It calls no LLM, only the YouTube Data API.
 """
+import argparse
 import heapq
 import http.client
 import itertools
@@ -156,6 +164,7 @@ import signal
 import sqlite3
 import statistics
 import sys
+import tempfile
 import time
 import unicodedata
 import urllib.error
@@ -169,7 +178,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-BASE = Path(__file__).resolve().parent
+BASE = Path(os.environ.get("FINDER_HOME") or Path(__file__).resolve().parent)  # the data folder: .env, finder.db, the lists cache; FINDER_HOME lets another checkout of the code work on the run folder's data
 MIN_SUBS = 1000
 MAX_VIDEOS = 270  # long videos (those of the "Videos" tab): a channel with this many or more does not fit
 FEW_VIDEOS = 30  # the tabs 1 and 3 hold the channels with at most this many
@@ -271,6 +280,8 @@ FINDS_SHOWN = 3  # phrases named in the column "Найден фразами" of 
 STALE_HOURS = 30  # no successful run for longer than this is an error
 RUN_EVERY_HOURS = 20  # at most one complete run per this many hours: the daily scheduler retries must not all search
 TABLE = "аномалии.xlsx"
+MERGE_TABLES = ("runs", "snapshots", "funnel", "video_views", "finds", "suggest_hits", "crawled", "auto_keys")  # what --merge-db copies
+MERGE_BUSY_SECONDS = 120  # --merge-db waits this long for the lock of a live finder that is writing
 API_KEY: str | None = None  # set by main()
 SHEETS_URL: str | None = None  # the shared Google Sheet's Apps Script web app and its token: both optional, set by main()
 SHEETS_TOKEN: str | None = None
@@ -623,13 +634,14 @@ COLUMN_HELP = {
         ),
         "Подписчики": (
             "Сколько у канала подписчиков.",
-            "Число от YouTube на момент запуска. YouTube округляет его до 3 цифр (например 1410, а не 1412). "
+            "Число от YouTube на момент последней проверки канала (его последней строки в базе). "
+            "YouTube округляет его до 3 цифр (например 1410, а не 1412). "
             "Каналы меньше чем с 1000 подписчиков и каналы со скрытым числом в таблицу не берутся (MIN_SUBS=1000).",
             "Всегда заполнено.",
         ),
         "Возраст (дни)": (
             "Сколько дней каналу. Идёт в Score.",
-            "Целые дни до дня запуска, не меньше 1. Молодой канал (создан меньше 90 дней назад, MAX_AGE_DAYS=90): "
+            "Целые дни до дня последней проверки канала, не меньше 1. Молодой канал (создан меньше 90 дней назад, MAX_AGE_DAYS=90): "
             "дни с создания канала. Старый (90 и больше дней): дни с его первого видео на вкладке «Видео»; "
             "если даты нет, то с создания.",
             "Всегда заполнено.",
@@ -670,7 +682,7 @@ COLUMN_HELP = {
         ),
         "Найден через": (
             "Как скрипт нашёл канал.",
-            "«поиск»: канал нашла одна из фраз в этом запуске. Иначе это ссылка на другой канал, который показывает "
+            "«поиск»: канал нашла одна из фраз при последней проверке. Иначе это ссылка на другой канал, который показывает "
             "этот канал у себя (избранные каналы или плейлисты): так его нашёл обход. Если канал нашёл обход, "
             "ссылка остаётся, пока поиск его не найдёт снова.",
             "Всегда заполнено (пустое считается как «поиск»).",
@@ -1189,7 +1201,7 @@ def sheet_bodies(sheets: list[tuple[str, list[float], list[list]]]) -> list[dict
 def push_sheets(sheets: list[tuple[str, list[float], list[list]]]) -> None:
     """Mirror the workbook into the shared Google Sheet through its Apps Script web app; never fatal.
 
-    `sheets` is the workbook's: "Фразы", "Подсказки", then the four anomaly tabs of the newest run, then the older runs,
+    `sheets` is the workbook's: "Фразы", "Подсказки", then the four anomaly tabs (every channel's latest snapshot), then the runs,
     which stay in the workbook only (and «Справка» at the end). The tabs go: the four anomaly tabs (a visitor opens the
     first and wants the channels), "Списки" (people edit it, so the script only sets its place), "Фразы", "Подсказки",
     "Справка". Every tab carries a stable key besides its name, and the script finds a tab by it, so people may rename a
@@ -2846,21 +2858,31 @@ def finds_cell(found: list, until: str) -> str:
     return ", ".join(text(keyword, *seen) for keyword, seen in order[:FINDS_SHOWN])
 
 
-def write_table(folder: Path, push: bool = False, white_order=(), *, now: datetime | None = None,
-                phrases=(), blocked=None) -> bool:
-    """Rebuild the workbook from the database, and with `push` mirror it to the Google Sheet; False when Excel has the
-    workbook open (the data is safe, the next run retries).
+def banned_test(entries):
+    """A test (channel id, url) -> True for a channel of the black list of channels, worked out offline from its raw
+    entries: an id compares with the id, an @handle (case aside) with the handle in the url; no API call."""
+    keys = {key for key in map(channel_key, entries) if key}
+    return lambda channel_id, link: channel_id in keys or channel_key(link) in keys
 
-    The workbook is "Фразы", "Подсказки", the four ANOMALY_TABS (each shows the newest run's channels that fit its rule),
-    then one sheet per run, newest first, with all that run's rows and, in the column "Вкладки", the numbers of the tabs
-    each row fits (none for a row of before v4), and last "Справка", the help of every column. A sheet lists the channels of the white list first, in the order of
-    `white_order` (the tag titles, the most important first; a channel whose tag is not there, or that has none, comes
-    after them all), then by score. The age is the tab's: an old channel's counts from its first long video.
+
+def build_sheets(db: Path, white_order=(), *, now: datetime | None = None, phrases=(), blocked=None, banned=()) -> list:
+    """The workbook as a list of sheets (the form write_xlsx and push_sheets take), read from the database `db`; it
+    writes no file, so the sync can build from a copy of the database.
+
+    The sheets are "Фразы", "Подсказки", the four ANOMALY_TABS, then one sheet per run, newest first, with all that
+    run's rows and, in the column "Вкладки", the numbers of the tabs each row fits (none for a row of before v4), and
+    last "Справка", the help of every column. The four tabs hold EVERY channel's latest snapshot of all runs (a channel
+    that the newest run did not check stays, as it was last seen; MAX_RUN_SHEETS does not limit them), each worked out
+    against its own run's time, and leave out the channels of the black list of channels (`banned`, its raw entries).
+    A sheet lists the channels of the white list first, in the order of `white_order` (the tag titles, the most
+    important first; a channel whose tag is not there, or that has none, comes after them all), then by score. The age
+    is the tab's: an old channel's counts from its first long video. A database with no run and no snapshot has no tabs.
     """
     now = now or datetime.now().astimezone()
     if blocked is None:
         blocked = lambda term: False
-    with closing(sqlite3.connect(folder / "finder.db")) as con:
+    is_banned = banned_test(banned)
+    with closing(sqlite3.connect(db)) as con:
         con.row_factory = sqlite3.Row
         prepare(con)
         priority = {title: index for index, title in enumerate(white_order)}
@@ -2873,7 +2895,24 @@ def write_table(folder: Path, push: bool = False, white_order=(), *, now: dateti
         for run_at, cid, subs, views, published in con.execute(
                 "SELECT run_at, channel_id, subs, top_views, top_published_at FROM snapshots ORDER BY run_at"):
             trail[cid].append((datetime.fromisoformat(run_at), subs, views, published))
-        tabs, runs = [], []
+
+        def fill(snapshots):
+            """Add to each snapshot (a dict) the cells the rows need, as of the time of its own run; return them sorted."""
+            for s in snapshots:
+                run_time = datetime.fromisoformat(s["run_at"])
+                s["added"] = added[s["channel_id"]]
+                created = datetime.fromisoformat(s["first_video_at"])
+                since = (s["oldest_at"] if is_old(created, run_time) else None) or s["first_video_at"]
+                s["age"] = age_days(datetime.fromisoformat(since), run_time)
+                s["score"] = score(s["subs"], s["age"], s["videos"])
+                s["tabs"] = tabs_of(created, s["videos"], run_time)
+                s["heat"] = heat_cells(s, run_time, trail[s["channel_id"]])
+                s["phrases"] = finds_cell(traced.get(s["channel_id"], []), s["run_at"])
+                s["reach"] = [None if s["channel_views"] is None else round(score(s["channel_views"], s["age"], s["videos"]), 1),
+                              round(1000 * s["top_likes"] / s["top_views"], 1) if s["top_likes"] is not None and s["top_views"] else None]
+            return sorted(snapshots, key=lambda s: (priority.get(s["white"], len(priority)), -s["score"], -s["subs"]))
+
+        runs = []
         names = set()
         for (run_at,) in con.execute("SELECT run_at FROM runs ORDER BY run_at DESC").fetchall():
             name = label(run_at)
@@ -2882,31 +2921,27 @@ def write_table(folder: Path, push: bool = False, white_order=(), *, now: dateti
             if len(names) == MAX_RUN_SHEETS:
                 break
             names.add(name)
-            run_time = datetime.fromisoformat(run_at)
-            snapshots = [dict(r) for r in con.execute("SELECT * FROM snapshots WHERE run_at = ?", (run_at,))]
-            for s in snapshots:
-                s["added"] = added[s["channel_id"]]
-                created = datetime.fromisoformat(s["first_video_at"])
-                since = (s["oldest_at"] if is_old(created, run_time) else None) or s["first_video_at"]
-                s["age"] = age_days(datetime.fromisoformat(since), run_time)
-                s["score"] = score(s["subs"], s["age"], s["videos"])
-                s["tabs"] = tabs_of(created, s["videos"], run_time)
-                s["heat"] = heat_cells(s, run_time, trail[s["channel_id"]])
-                s["phrases"] = finds_cell(traced.get(s["channel_id"], []), run_at)
-                s["reach"] = [None if s["channel_views"] is None else round(score(s["channel_views"], s["age"], s["videos"]), 1),
-                              round(1000 * s["top_likes"] / s["top_views"], 1) if s["top_likes"] is not None and s["top_views"] else None]
-            snapshots.sort(key=lambda s: (priority.get(s["white"], len(priority)), -s["score"], -s["subs"]))
-            if not runs:  # the newest run: its four tabs
-                tabs = [(tab_name, ANOMALY_WIDTHS,
-                         [ANOMALY_HEAD, *(anomaly_row(s) for s in snapshots if n in s["tabs"])])
-                        for n, (_, tab_name, _, _) in enumerate(ANOMALY_TABS)]
+            snapshots = fill([dict(r) for r in con.execute("SELECT * FROM snapshots WHERE run_at = ?", (run_at,))])
             runs.append((name, [*ANOMALY_WIDTHS, 10],
                          [RUN_HEAD,
                           *([*anomaly_row(s), ", ".join(str(n + 1) for n in s["tabs"])] for s in snapshots)]))
-    sheets = [phrase_sheet, suggestion_sheet, *tabs, *runs, help_sheet()]  # «Справка» is last in the workbook
+        latest = fill([dict(r) for r in con.execute(  # each channel's newest snapshot, whichever run it is from
+            "SELECT s.* FROM snapshots s JOIN (SELECT channel_id, MAX(run_at) AS run_at FROM snapshots GROUP BY channel_id)"
+            " USING (channel_id, run_at)")])
+        tabs = [(tab_name, ANOMALY_WIDTHS,
+                 [ANOMALY_HEAD, *(anomaly_row(s) for s in latest if n in s["tabs"] and not is_banned(s["channel_id"], s["url"]))])
+                for n, (_, tab_name, _, _) in enumerate(ANOMALY_TABS)] if names or latest else []
+    return [phrase_sheet, suggestion_sheet, *tabs, *runs, help_sheet()]  # «Справка» is last in the workbook
+
+
+def write_table(folder: Path, push: bool = False, white_order=(), *, now: datetime | None = None,
+                phrases=(), blocked=None, banned=()) -> bool:
+    """Rebuild the workbook from the database (see build_sheets), and with `push` mirror it to the Google Sheet; False
+    when Excel has the workbook open (the data is safe, the next run retries)."""
+    sheets = build_sheets(folder / "finder.db", white_order, now=now, phrases=phrases, blocked=blocked, banned=banned)
     saved = True
     try:
-        write_xlsx(folder / TABLE, sheets, 2 if names else 0)
+        write_xlsx(folder / TABLE, sheets, 2 if sheets[2][0] == ANOMALY_TABS[0][1] else 0)  # it opens on «Аномалии 1», if there is one
     except PermissionError:
         log.warning("Закройте %s в Excel: таблица открыта и не обновилась; "
                     "данные сохранены, следующий запуск её перепишет", TABLE)
@@ -2983,7 +3018,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
             log.info("Ничего делать не нужно: полный поиск уже был %.1f ч назад, "
                      "следующий не раньше чем через %d ч после него",
                      (now - datetime.fromisoformat(last)).total_seconds() / 3600, RUN_EVERY_HOURS)
-            return {**empty, "recent": True, "table": write_table(folder, white_order=white_order, now=now, phrases=keywords, blocked=suggestion_blocked)}
+            return {**empty, "recent": True, "table": write_table(folder, white_order=white_order, now=now, phrases=keywords, blocked=suggestion_blocked, banned=banned)}
 
     plan = [visit for visit in plan_visits(searched, memory, weights, now) if visit[0] not in resumed]
     idle = not plan and not resumed
@@ -3099,7 +3134,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
         if not (CRAWL_DEPTH > 0 and known_channel_stored(folder, cutoff)):
             log.info("Ничего делать не нужно: квота поиска на сегодня уже израсходована (%s), новых данных нет", reason)
             return {**empty, "quota_hit": True, "stale": hours_since_ok(folder, now) > STALE_HOURS,
-                    "table": write_table(folder, white_order=white_order, now=now, phrases=keywords, blocked=suggestion_blocked) if (folder / "finder.db").exists() else False}
+                    "table": write_table(folder, white_order=white_order, now=now, phrases=keywords, blocked=suggestion_blocked, banned=banned) if (folder / "finder.db").exists() else False}
         log.warning("Поиск ничего не дал: квота поиска израсходована (%s); "
                     "проверяю известные каналы и обхожу рекомендованные", reason)
         stale = hours_since_ok(folder, now) > STALE_HOURS
@@ -3247,7 +3282,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
                   tuple(roots.get(ch["channel_id"], ())))
                  for ch in big if ch["channel_id"] not in ta_channels]
         if CRAWL_DEPTH > 0 and seeds:
-            write_table(folder, push=True, white_order=white_order, now=now, phrases=keywords, blocked=suggestion_blocked)
+            write_table(folder, push=True, white_order=white_order, now=now, phrases=keywords, blocked=suggestion_blocked, banned=banned)
             seen = {v["channel_id"] for v in videos.values()} | set(known) | ta_channels | banned_ids
             crawled = crawl(con, seeds, seen, blacklist, ta, white, cutoff, stamp(now), crawl_credit, folder)
             if crawl_credit:
@@ -3259,8 +3294,60 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
     return {"keywords": len(found_by), "skipped_keywords": skipped_keywords, "videos": len(video_ids),
             "qualified": len(qualified), "channels": len(big_ids), "anomalies": len(snapshots),
             "new": sum(s[1] not in prior_ids for s in snapshots), "crawled": crawled, "quota_hit": quota_hit,
-            "stale": stale, "table": write_table(folder, push=True, white_order=white_order, now=now, phrases=keywords, blocked=suggestion_blocked), "recent": False,
+            "stale": stale, "table": write_table(folder, push=True, white_order=white_order, now=now, phrases=keywords, blocked=suggestion_blocked, banned=banned), "recent": False,
             "idle": idle, "tabs": tabs, "banned": len(banned_ids)}
+
+def copy_db(source: Path, copy: Path) -> None:
+    """Copy the database `source` to the new file `copy` with the sqlite3 backup API, from a read-only connection: a
+    database that is being written is copied whole, and `source` is never changed."""
+    with closing(sqlite3.connect("%s?mode=ro" % source.resolve().as_uri(), uri=True)) as reader, \
+            closing(sqlite3.connect(copy)) as writer:
+        reader.backup(writer)
+
+
+def merge_db(other: Path) -> dict[str, int] | None:
+    """Add the rows of the finder database `other` to BASE/finder.db and return the rows added per table; None (and an
+    error line) when it refuses: `other` is the target itself, or is missing.
+
+    Insert only: a copy of `other` is made and given the current layout (prepare), then ONE transaction on the target
+    (it waits up to MERGE_BUSY_SECONDS: the live finder may be writing) runs INSERT OR IGNORE for each of MERGE_TABLES,
+    with the columns both tables have, in the target's order. The target wins every key it already has; no row of it is
+    ever updated or deleted. The tables of `other` that the target lacks are created empty by prepare.
+    """
+    target = BASE / "finder.db"
+    if not other.is_file():
+        log.error("Слияние: файла %s нет", other)
+        return None
+    if target.exists() and other.samefile(target):
+        log.error("Слияние: %s это сама база %s, сливать её саму в себя нечего", other, target)
+        return None
+    channels = "SELECT COUNT(DISTINCT channel_id) FROM main.snapshots"
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = Path(tmp) / "other.db"
+        copy_db(other, copy)
+        with closing(sqlite3.connect(copy)) as con, con:
+            prepare(con)
+        with closing(sqlite3.connect(target, timeout=MERGE_BUSY_SECONDS, isolation_level=None)) as con:
+            prepare(con)
+            con.execute("ATTACH DATABASE ? AS other", (str(copy),))
+            before = con.execute(channels).fetchone()[0]
+            added: dict[str, int] = {}
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                for table in MERGE_TABLES:
+                    there = {row[1] for row in con.execute("PRAGMA other.table_info(%s)" % table)}
+                    columns = ", ".join(row[1] for row in con.execute("PRAGMA main.table_info(%s)" % table) if row[1] in there)
+                    added[table] = con.execute("INSERT OR IGNORE INTO main.%s (%s) SELECT %s FROM other.%s"
+                                               % (table, columns, columns, table)).rowcount
+                con.execute("COMMIT")
+            except BaseException:
+                con.execute("ROLLBACK")
+                raise
+            after = con.execute(channels).fetchone()[0]
+    log.info("Слияние %s в %s, добавлено строк: %s", other, target, ", ".join("%s %d" % item for item in added.items()))
+    log.info("Каналов с замерами в базе: было %d, стало %d", before, after)
+    return added
+
 
 def log_spend() -> None:
     log.info("Расход этого запуска: поисковых запросов %d (лимит 100 в сутки на весь проект), "
@@ -3280,21 +3367,31 @@ def log_spend() -> None:
         log.error("Были отказы API за этот запуск (%d): %s", len(REFUSALS), "; ".join(REFUSALS))
 
 
-def main() -> None:
+def read_env(folder: Path) -> dict[str, str]:
+    """The `NAME=value` lines of `folder/.env` (quotes and spaces around the value dropped); a missing file raises."""
+    env = {}
+    for line in read_lines(folder / ".env"):
+        name, _, value = line.partition("=")
+        env[name.strip()] = value.strip(" '\"")
+    return env
+
+
+def main(argv=()) -> None:
     global API_KEY, SHEETS_URL, SHEETS_TOKEN
+    parser = argparse.ArgumentParser(description="Поиск молодых музыкальных каналов-аномалий на YouTube. Без аргументов: один запуск.")
+    what = parser.add_mutually_exclusive_group()
+    what.add_argument("--merge-db", metavar="PATH", help="добавить в finder.db строки другой базы finder (только вставка)")
+    args = parser.parse_args(argv)
     signal.signal(signal.SIGINT, signal.default_int_handler)  # started in the background (nohup ... &) it ignores Ctrl-C and kill -INT
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         handlers=[logging.FileHandler(BASE / "finder.log", encoding="utf-8"), logging.StreamHandler()])
     try:
-        for line in read_lines(BASE / ".env"):
-            name, _, value = line.partition("=")
-            value = value.strip(" '\"")
-            if name.strip() == "YT_API_KEY":
-                API_KEY = value
-            elif name.strip() == "SHEETS_WEBHOOK_URL":
-                SHEETS_URL = value
-            elif name.strip() == "SHEETS_WEBHOOK_TOKEN":
-                SHEETS_TOKEN = value
+        if args.merge_db:
+            sys.exit(0 if merge_db(Path(args.merge_db)) is not None else 1)
+        env = read_env(BASE)
+        API_KEY = env.get("YT_API_KEY", API_KEY)
+        SHEETS_URL = env.get("SHEETS_WEBHOOK_URL", SHEETS_URL)
+        SHEETS_TOKEN = env.get("SHEETS_WEBHOOK_TOKEN", SHEETS_TOKEN)
         if not API_KEY:
             log.error("Впишите ключ в %s строкой YT_API_KEY=...: ключа нет", BASE / ".env")
             sys.exit(1)
@@ -3332,4 +3429,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])
