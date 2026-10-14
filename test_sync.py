@@ -442,7 +442,8 @@ class ReadSheetLinksTest(unittest.TestCase):
 
 UNSET = object()
 DATA_TABS = [key for key, _ in finder.SHEET_TABS if key != "lists"]  # the tabs a push writes, one call each: "Списки" is only kept
-REAL_READ = finder.read_sheet_links  # SyncCase swaps it for the fake Sheet's; a few tests put it back
+REAL_READ = finder.read_sheet_links  # SyncCase swaps both reads for the fake Sheet's; a few tests put them back
+REAL_SHEET = finder.read_sheet
 
 
 class FakeSheet:
@@ -461,12 +462,14 @@ class FakeSheet:
         self.reads = 0
         self.pending = None
         self.renamed = {}  # {tab name: the name the owner gave it}: only the xlsx export shows it
+        self.rows = {}  # {tab name: how many rows with text it holds} of «Фразы», «Подсказки», «Справка»; a deleted tab is missing
 
     def export(self):
         """The Sheet as Google's xlsx export: the four anomaly tabs in their places (a renamed one under its new name),
         then «Списки». Nothing here is a fallback to the first tab: that is what gviz does, an export does not."""
         return google_book([(self.renamed.get(name, name), [HEAD, *([1, link] for link in sorted(links))])
-                            for name, links in self.tabs.items()] + [("Списки", [["Фразы"], ["lofi"]])])
+                            for name, links in self.tabs.items()] + [("Списки", [["Фразы"], ["lofi"]])]
+                           + [(self.renamed.get(name, name), [["x"]] * count) for name, count in self.rows.items()])
 
     def call(self, body, failed):
         self.calls.append(body)
@@ -478,6 +481,7 @@ class FakeSheet:
         if self.lands and ((answer is not None and answer.startswith("ok")) or tab["key"] in self.lands_anyway):
             self.pending = {**(self.pending or {}), **{t["name"]: {finder.norm_link(r[t["rows"][0].index(finder.LINK_HEADER)]) for r in t["rows"][1:]}
                                                        for t in data if t["key"].startswith("anomalies_")}}
+            self.rows.update({t["name"]: filled(t) for t in data if not t["key"].startswith("anomalies_")})
             self.lag_left = self.lag
             if not self.lag:
                 self.tabs.update(self.pending)
@@ -494,6 +498,15 @@ class FakeSheet:
         elif self.pending is not None:
             self.lag_left -= 1
         return {name: set(links) for name, links in self.tabs.items()}
+
+    def read_sheet(self, sheet_id):
+        links = self.read(sheet_id)
+        return links, dict(self.rows)
+
+
+def filled(body):
+    """How many rows of a tab's body hold some text: what the Sheet's export shows of them."""
+    return sum(1 for row in body["rows"] if any(str(cell).strip() for cell in row))
 
 
 def body_of(call, key):
@@ -520,6 +533,7 @@ class SyncCase(unittest.TestCase):
         for name, patch in (("SHEETS_URL", "https://x.invalid/exec"), ("SHEETS_TOKEN", "T"), ("SHEET_ID", "SID"),
                             ("sheets_call", mock.Mock(side_effect=self.sheet.call)),
                             ("read_sheet_links", mock.Mock(side_effect=self.sheet.read)),
+                            ("read_sheet", mock.Mock(side_effect=self.sheet.read_sheet)),
                             ("load_lists", mock.Mock(side_effect=lambda folder: self.lists)),
                             ("finder_running", mock.Mock(side_effect=lambda: self.running))):
             patcher = mock.patch.object(finder, name, patch)
@@ -559,6 +573,20 @@ class SyncCase(unittest.TestCase):
 
     def add_channels(self, *letters, **kwargs):
         make_db(self.folder / "finder.db", *((NOW - timedelta(minutes=30), letter, kwargs) for letter in letters))
+
+    def add_phrase(self, keyword, found=5):
+        """A phrase visit in the database: «Фразы» changes."""
+        with closing(sqlite3.connect(self.folder / "finder.db")) as con, con:
+            con.execute("INSERT OR REPLACE INTO funnel (run_at, keyword, found, blacklisted, ta, live_or_bad, too_short, qualified,"
+                        " channels, anomalies, cut) VALUES (?, ?, ?, 0, 0, 0, 0, ?, 3, 1, 0)",
+                        (finder.stamp(self.before), keyword, found, found))
+
+    def real_read(self):
+        """Put the real reads of the Sheet back, over the fake Sheet's xlsx export."""
+        for patcher in (mock.patch.object(finder, "read_sheet_links", REAL_READ), mock.patch.object(finder, "read_sheet", REAL_SHEET),
+                        mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout: io.BytesIO(self.sheet.export()))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
 
 class SyncOkTest(SyncCase):
@@ -814,13 +842,6 @@ class SyncAlarmTest(SyncCase):
         self.assertTrue(self.cycle())
         self.assertEqual(self.sleep.call_args_list, [mock.call(15)])
 
-    def real_read(self):
-        """Put the real read_sheet_links back, over the fake Sheet's xlsx export."""
-        for patcher in (mock.patch.object(finder, "read_sheet_links", REAL_READ),
-                        mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout: io.BytesIO(self.sheet.export()))):
-            patcher.start()
-            self.addCleanup(patcher.stop)
-
     def test_a_tab_the_owner_renamed_is_no_permanent_false_alarm(self):
         self.real_read()
         self.sheet.renamed = {"Аномалии 4": "Старые каналы"}  # the Apps Script finds its tabs by key and allows it
@@ -878,13 +899,6 @@ class SyncLightPushTest(SyncCase):
 
     TABS = [key for key, _ in finder.SHEET_TABS]
     DATA = DATA_TABS
-
-    def add_phrase(self, keyword, found=5):
-        """A phrase visit in the database: «Фразы» changes."""
-        with closing(sqlite3.connect(self.folder / "finder.db")) as con, con:
-            con.execute("INSERT OR REPLACE INTO funnel (run_at, keyword, found, blacklisted, ta, live_or_bad, too_short, qualified,"
-                        " channels, anomalies, cut) VALUES (?, ?, ?, 0, 0, 0, 0, ?, 3, 1, 0)",
-                        (finder.stamp(self.before), keyword, found, found))
 
     def test_each_call_carries_one_data_tab_and_every_other_tab_as_keep_in_the_tab_order(self):
         self.cycle()
@@ -950,16 +964,24 @@ class SyncLightPushTest(SyncCase):
         self.assertEqual(len(self.sheet.calls), since + 2)
         self.assertEqual(self.written(since), [])
 
-    def test_a_timeout_on_an_anomaly_tab_that_the_sheet_shows_anyway_is_no_alarm_and_counts_as_written(self):
-        self.sheet.answers["anomalies_1"] = None  # the client gave up, the script finished
+    def test_a_timeout_on_an_anomaly_tab_that_the_sheet_shows_anyway_is_no_alarm_but_the_tab_is_written_again(self):
+        """Only the script's own "ok" proves a write. The links being in the Sheet proves less: a call that died before it
+        cleared the tab, or after setValues but before its notes, leaves old or half a tab with the same links."""
+        self.sheet.answers["anomalies_1"] = None  # the client gave up, the script may have finished
         self.sheet.lands_anyway = {"anomalies_1"}
         with self.assertNoLogs("finder", level="ERROR"):
             self.assertTrue(self.cycle())
         self.assertIsNone(self.alarm_file())
+        self.assertNotIn("anomalies_1", self.state()["tab_hashes"])  # not counted as written
+        self.assertEqual(self.state()["dirty"], {"anomalies_1": 1})
+        self.sheet.answers.clear()
+        since = len(self.sheet.calls)
+        self.assertTrue(self.cycle(minutes=2))
+        self.assertEqual(self.written(since), ["anomalies_1"])  # that tab alone, once more
         self.assertIn("anomalies_1", self.state()["tab_hashes"])
         self.assertEqual(self.state()["dirty"], {})
         since = len(self.sheet.calls)
-        self.assertTrue(self.cycle(minutes=2))
+        self.assertTrue(self.cycle(minutes=4))
         self.assertEqual(self.written(since), [])
 
     def test_a_timeout_on_another_tab_is_retried_next_cycle_and_the_second_failure_in_a_row_is_the_alarm(self):
@@ -1052,6 +1074,255 @@ class SyncLightPushTest(SyncCase):
 
     def test_the_client_waits_longer_than_the_six_minutes_the_script_may_run(self):
         self.assertEqual(finder.SHEETS_TIMEOUT, 400)
+
+
+class SyncProofTest(SyncCase):
+    """A write counts only when the script answered "ok". The channels' links being in the Sheet is no proof: a call that
+    never ran (HTTP 500, a quota page, an openById error) leaves the old tab, so a banned channel or a changed cell stays."""
+
+    PAGE = "<html>Exceeded maximum execution time</html>"
+    TABS_OF_A, TABS_OF_B = ["anomalies_1", "anomalies_2"], ["anomalies_3", "anomalies_4"]  # A is young, B is old
+
+    def refused(self, keys, change):
+        """Cycle 1 puts A and B in the Sheet, `change()` makes the tabs `keys` differ (their links stay a subset of the
+        Sheet's, or the tab holds none), and then the script answers those tabs with an error page. Returns the record of
+        cycle 1 and the Sheet as the failed cycle 2 left it."""
+        self.assertTrue(self.cycle())
+        first = self.state()
+        change()
+        self.sheet.answers = {key: self.PAGE for key in keys}  # nothing lands
+        before = {name: set(links) for name, links in self.sheet.tabs.items()}
+        since = len(self.sheet.calls)
+        with self.assertLogs("finder", level="INFO") as logs:
+            self.assertTrue(self.cycle(minutes=2))  # the first failure of a tab is no alarm
+        said = [r.getMessage() for r in logs.records]
+        self.assertFalse([m for m in said if m.startswith("Синхронизация: ")], said)  # no "written, all in place"
+        self.assertTrue(any("Exceeded" in m for m in said), said)  # the error page is told, not only a lost network
+        self.assertEqual(self.written(since), keys)
+        state = self.state()
+        for key in keys:
+            self.assertEqual(state["tab_hashes"][key], first["tab_hashes"][key], key)  # the old hash stays
+        self.assertEqual(state["dirty"], {key: 1 for key in keys})
+        self.assertEqual(state["last_ok_push_at"], first["last_ok_push_at"])  # nothing was written
+        self.assertIsNone(self.alarm_file())
+        self.assertEqual(self.sheet.tabs, before)
+        return first
+
+    def repaired(self, keys, first):
+        """The script answers again: the tabs, and only they, are written once more and counted."""
+        self.sheet.answers.clear()
+        since = len(self.sheet.calls)
+        self.assertTrue(self.cycle(minutes=4))
+        self.assertEqual(self.written(since), keys)
+        self.assertEqual(self.state()["dirty"], {})
+        for key in keys:
+            self.assertNotEqual(self.state()["tab_hashes"][key], first["tab_hashes"][key], key)
+
+    def test_an_error_page_for_a_tab_that_lost_a_banned_channel_does_not_count_as_written(self):
+        first = self.refused(self.TABS_OF_A, lambda: self.lists.update(channels=[cid("A")]))
+        self.assertIn(url("A").casefold(), self.sheet.tabs["Аномалии 1"])  # the banned channel is still in the Sheet
+        self.repaired(self.TABS_OF_A, first)
+        self.assertEqual((self.sheet.tabs["Аномалии 1"], self.sheet.tabs["Аномалии 2"]), (set(), set()))
+
+    def test_an_error_page_for_a_tab_whose_cells_changed_does_not_count_as_written(self):
+        self.repaired(self.TABS_OF_A, self.refused(self.TABS_OF_A, lambda: self.add_channels("A", subs=9000)))  # same link, more subs
+
+    def test_an_error_page_for_a_tab_that_is_left_with_no_channel_does_not_count_as_written(self):
+        """An empty payload is a subset of any Sheet: it used to pass for a tab emptied of its header, or one that kept its channels."""
+        first = self.refused(self.TABS_OF_B, lambda: self.lists.update(channels=[cid("B")]))
+        self.repaired(self.TABS_OF_B, first)
+        self.assertEqual((self.sheet.tabs["Аномалии 3"], self.sheet.tabs["Аномалии 4"]), (set(), set()))
+
+    def test_the_same_tab_unanswered_twice_in_a_row_is_the_alarm_and_stays_while_it_lasts(self):
+        first = self.refused(self.TABS_OF_A, lambda: self.lists.update(channels=[cid("A")]))
+        with self.assertLogs("finder", level="ERROR"):
+            self.assertFalse(self.cycle(minutes=4))
+        self.assertEqual(self.alarm_file(), "; ".join("вкладка «%s» не записывается: ответ: %s" % (name, self.PAGE)
+                                                      for name in ("Аномалии 1", "Аномалии 2")))
+        self.assertEqual(self.state()["dirty"], {key: 2 for key in self.TABS_OF_A})
+        since = len(self.sheet.calls)
+        with self.assertLogs("finder", level="ERROR"):
+            self.assertFalse(self.cycle(minutes=6))
+        self.assertEqual(self.written(since), self.TABS_OF_A)  # tried again every cycle: the hash was never stored
+        self.sheet.answers.clear()
+        self.assertTrue(self.cycle(minutes=8))
+        self.assertEqual((self.alarm_file(), self.state()["dirty"]), (None, {}))
+        self.assertNotEqual(self.state()["tab_hashes"]["anomalies_1"], first["tab_hashes"]["anomalies_1"])
+
+
+class SyncTargetTest(SyncCase):
+    """The hashes say what was written to the Sheet the sync wrote to: another Sheet or another script has none of it."""
+
+    def test_a_new_sheet_gets_every_tab_again_and_so_does_a_new_script(self):
+        self.assertTrue(self.cycle())
+        for minutes, (name, value) in zip((2, 6), (("SHEET_ID", "NEW"), ("SHEETS_URL", "https://y.invalid/exec"))):
+            with self.subTest(changed=name), mock.patch.object(finder, name, value):
+                self.sheet.tabs = {tab: set() for tab in self.sheet.tabs}  # the new Sheet is empty
+                self.sheet.rows = {}
+                since, statuses = len(self.sheet.calls), len(self.status_calls())
+                self.assertTrue(self.cycle(minutes=minutes))
+                self.assertEqual(self.written(since), DATA_TABS)  # every tab, not only the anomaly tabs
+                self.assertEqual(len(self.status_calls()), statuses + 1)
+                since = len(self.sheet.calls)
+                self.assertTrue(self.cycle(minutes=minutes + 2))
+                self.assertEqual(self.written(since), [])  # and then it is quiet again
+
+    def test_the_marks_of_the_old_sheet_go_too(self):
+        self.sheet.lands = False  # the Sheet never takes the rows: the tab is marked again and again
+        with self.assertLogs("finder", level="ERROR"):
+            for n in range(4):
+                self.cycle(minutes=2 * n)
+        self.assertGreater(self.state()["dirty"]["anomalies_1"], finder.SYNC_REWRITES)
+        with mock.patch.object(finder, "SHEET_ID", "NEW"), self.assertLogs("finder", level="ERROR"):
+            self.cycle(minutes=10)
+        self.assertEqual(self.state()["dirty"]["anomalies_1"], 1)  # counted afresh: the new Sheet gets its own tries
+
+    def test_the_record_names_the_target_but_not_the_address_of_the_script(self):
+        self.assertTrue(self.cycle())
+        self.assertNotIn("x.invalid", json.dumps(self.state()))  # the address of the script is half a key: not written to disk
+        self.assertTrue(self.state()["target"])
+        since = len(self.sheet.calls)
+        self.assertTrue(self.cycle(minutes=2))
+        self.assertEqual(len(self.sheet.calls), since)  # the same Sheet keeps its hashes
+
+    def test_a_record_from_before_the_target_was_kept_is_written_once_more_in_full(self):
+        self.assertTrue(self.cycle())
+        state = self.state()
+        del state["target"]
+        (self.folder / "sync" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        since = len(self.sheet.calls)
+        self.assertTrue(self.cycle(minutes=2))
+        self.assertEqual(self.written(since), DATA_TABS)
+
+
+class SyncSheetCheckTest(SyncCase):
+    """A tab other than the anomaly tabs is checked against the xlsx export that is read every cycle: it must be there and
+    hold the rows of its body. One that is missing, emptied or cut (by hand, or by a script that died in it) is written again."""
+
+    TABS = {"phrases": "Фразы", "suggest": "Подсказки", "help": "Справка"}
+
+    def setUp(self):
+        super().setUp()
+        for n in range(3):
+            self.add_phrase("phrase %d" % n)  # «Фразы» has rows below its header
+
+    def test_a_tab_the_sheet_lost_or_cut_is_written_again_alone_and_without_an_alarm(self):
+        self.assertTrue(self.cycle())
+        minutes = 0
+        for key, name in self.TABS.items():
+            for damage in ("deleted", "emptied", "one row short"):
+                with self.subTest(tab=name, damage=damage):
+                    if damage == "deleted":
+                        self.sheet.rows.pop(name)
+                    else:
+                        self.sheet.rows[name] = 0 if damage == "emptied" else self.sheet.rows[name] - 1
+                    since = len(self.sheet.calls)
+                    minutes += 2
+                    self.assertTrue(self.cycle(minutes=minutes))
+                    self.assertEqual(self.written(since), [key])  # that tab alone, at once
+                    self.assertIsNone(self.alarm_file())
+                    self.assertEqual(self.state()["dirty"], {key: 1})
+                    since = len(self.sheet.calls)
+                    minutes += 2
+                    self.assertTrue(self.cycle(minutes=minutes))
+                    self.assertEqual(self.written(since), [])
+                    self.assertEqual(self.state()["dirty"], {})  # it is whole again
+
+    def test_a_tab_written_this_cycle_is_not_judged_by_the_read_before_its_write(self):
+        self.assertTrue(self.cycle())
+        self.add_phrase("new")
+        since = len(self.sheet.calls)
+        self.assertTrue(self.cycle(minutes=2))
+        self.assertEqual(self.written(since), ["phrases"])  # it grew, so the Sheet's older count is no fault
+        self.assertEqual(self.state()["dirty"], {})
+        self.assertIsNone(self.alarm_file())
+
+    def test_a_tab_that_stays_short_is_written_again_twice_then_left_to_the_alarm(self):
+        self.assertTrue(self.cycle())
+        want = self.sheet.rows["Фразы"]
+        self.sheet.lands = False  # the script says "ok", the tab does not come
+        self.sheet.rows.pop("Фразы")
+        since = len(self.sheet.calls)
+        self.assertTrue(self.cycle(minutes=2))  # the first time is no alarm: the rewrite is under way
+        with self.assertLogs("finder", level="ERROR"):
+            for n in range(2, 6):
+                self.cycle(minutes=2 * n)
+        self.assertEqual(self.written(since).count("phrases"), finder.SYNC_REWRITES)  # and then it is left alone
+        self.assertEqual(self.alarm_file(), "вкладка «Фразы» в таблице неполная: строк 0 из %d" % want)
+        self.sheet.rows["Фразы"] = want  # somebody puts it back
+        self.assertTrue(self.cycle(minutes=20))
+        self.assertEqual((self.alarm_file(), self.state()["dirty"]), (None, {}))
+
+    def test_a_renamed_tab_is_found_by_its_place_and_is_no_permanent_false_alarm(self):
+        self.real_read()
+        self.sheet.renamed = {"Фразы": "Мои фразы", "Подсказки": "Идеи", "Справка": "Help"}
+        self.assertTrue(self.cycle())
+        for minutes in (2, 4, 31):
+            with self.subTest(minutes=minutes):
+                since = len(self.sheet.calls)
+                self.assertTrue(self.cycle(minutes=minutes))
+                self.assertEqual(self.written(since), [])
+        self.assertEqual((self.alarm_file(), self.state()["dirty"]), (None, {}))
+
+    def test_a_deleted_tab_is_written_again_when_the_sheet_is_read_for_real(self):
+        self.real_read()
+        self.assertTrue(self.cycle())
+        self.sheet.rows.pop("Подсказки")
+        since = len(self.sheet.calls)
+        self.assertTrue(self.cycle(minutes=2))
+        self.assertEqual(self.written(since), ["suggest"])
+
+    def test_the_rows_the_sync_counts_in_a_body_are_the_rows_the_export_shows_of_it(self):
+        """The two counts must agree on the real bodies, or a whole tab would be rewritten for ever and be an alarm."""
+        sheets = finder.build_sheets(self.folder / "finder.db", now=NOW, phrases=["lofi"])
+        bodies = [b for b in finder.sheet_bodies(sheets) if b["key"] in self.TABS]
+        self.assertEqual(sorted(b["key"] for b in bodies), sorted(self.TABS))
+        book = google_book(EMPTY_BOOK + [("Списки", [["Фразы"]])] + [(b["name"], b["rows"]) for b in bodies])
+        with mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout: io.BytesIO(book)):
+            _, rows = REAL_SHEET("SID")
+        self.assertEqual(rows, {b["name"]: finder.text_rows(b) for b in bodies})
+        self.assertGreater(rows["Фразы"], 1)
+
+    def test_a_whole_sheet_costs_no_data_write(self):
+        self.assertTrue(self.cycle())
+        since = len(self.sheet.calls)
+        for minutes in (2, 4, 6):
+            self.assertTrue(self.cycle(minutes=minutes))
+        self.assertEqual(len(self.sheet.calls), since)
+
+
+class ReadSheetRowsTest(unittest.TestCase):
+    """read_sheet also counts the rows with text of «Фразы», «Подсказки» and «Справка» in the same download."""
+
+    def read(self, answer):
+        with mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout: io.BytesIO(answer)):
+            return finder.read_sheet("SID")
+
+    def book(self, **named):
+        tabs = [(name, [HEAD]) for _, name, _, _ in finder.ANOMALY_TABS] + [("Списки", [["Фразы"]])]
+        return google_book(tabs + [(named.get(key, name), rows) for (key, name), rows in zip(
+            [("phrases", "Фразы"), ("suggest", "Подсказки"), ("help", "Справка")], self.ROWS)])
+
+    ROWS = ([["Фраза"], ["a"], [None, None], ["b"]], [["Подсказка"]], [["Вкладка"], ["x"], ["y"], ["z"]])
+
+    def test_the_rows_with_text_are_counted_a_blank_row_is_not(self):
+        links, rows = self.read(self.book())
+        self.assertEqual(rows, {"Фразы": 3, "Подсказки": 1, "Справка": 4})
+        self.assertEqual(sorted(links), sorted(name for _, name, _, _ in finder.ANOMALY_TABS))
+
+    def test_a_renamed_tab_is_found_by_its_place_and_a_missing_one_counts_zero(self):
+        _, rows = self.read(self.book(suggest="Идеи"))
+        self.assertEqual(rows["Подсказки"], 1)
+        _, rows = self.read(google_book([("Sheet1", [])]))
+        self.assertEqual(rows, {"Фразы": 0, "Подсказки": 0, "Справка": 0})
+
+    def test_text_rows_counts_the_rows_with_some_text(self):
+        self.assertEqual(finder.text_rows({"rows": [["a"], [""], [None, " "], [0], ["", "b"], []]}), 3)
+
+    def test_read_sheet_links_is_the_links_of_read_sheet(self):
+        answer = self.book()
+        with mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout: io.BytesIO(answer)):
+            self.assertEqual(finder.read_sheet_links("SID"), finder.read_sheet("SID")[0])
 
 
 class RunPushGuardTest(SyncCase):

@@ -155,12 +155,14 @@ their long videos, in four tabs by age and by how many long videos they have.
   to the Google Sheet and check it, as a sidecar of the run: it never calls the YouTube API (no quota), never writes
   `finder.db` or the workbook, and needs only SHEETS_WEBHOOK_URL and SHEETS_WEBHOOK_TOKEN in `.env` (and, to read another
   Sheet than Sheet v2, a line SHEETS_ID=). Every SYNC_EVERY (120) seconds it copies the database (read only), builds the
-  tabs from the copy, reads the four anomaly tabs of the Sheet back (one xlsx export; a tab by its name, else by its
-  place, so a renamed tab is still read) and writes the tabs that changed since their last write, each in a call of
-  its own (the others ride along as "keep"; SHEETS_TIMEOUT = 400 s covers the 6 minutes the script may run); then it
-  checks that every channel of the payload is in the Sheet. A call that got no answer is no alarm by itself: for an
-  anomaly tab the check decides, any other tab is tried again next cycle and its second failure in a row is an alarm; a
-  tab short of channels is written again by the next cycles (SYNC_REWRITES). Every SYNC_HEARTBEAT (30 minutes) it writes
+  tabs from the copy, reads the Sheet back (one xlsx export; a tab by its name, else by its place, so a renamed tab is
+  still read) and writes the tabs that changed since their last write, each in a call of its own (the others ride along
+  as "keep"; SHEETS_TIMEOUT = 400 s covers the 6 minutes the script may run); then it checks that every channel of the
+  payload is in the Sheet. Only the script's "ok" counts as a write: a call that got no answer or an error page is no
+  alarm by itself, but the tab is written again next cycle and its second failure in a row is an alarm. A tab short of
+  channels (an anomaly tab) or of rows («Фразы», «Подсказки», «Справка», counted in the same export) is written again
+  by the next cycles (SYNC_REWRITES). The record of the tabs written (state.json) belongs to one Sheet and script: with
+  another SHEETS_ID or SHEETS_WEBHOOK_URL every tab is written again. Every SYNC_HEARTBEAT (30 minutes) it writes
   its status tab alone, no data. It does not push
   when the Sheet cannot be read, nor when the Sheet holds a channel that the database does not know (a fresh or wrong
   database must not wipe it). Any fault is an alarm: the file `SYNC_ALARM` in the data folder (with the message) exists
@@ -3510,20 +3512,23 @@ def lost_history(sheet: dict[str, set[str]], stored: list, banned=()) -> str | N
             % (len(lost), ", ".join(sorted(lost)[:5]))) if lost else None
 
 
-def read_sheet_links(sheet_id: str) -> dict[str, set[str]]:
-    """{tab name: the normalised links of its «Ссылка на канал» column} for each of the four anomaly tabs of the Sheet.
+def read_sheet(sheet_id: str) -> tuple[dict[str, set[str]], dict[str, int]]:
+    """(links, rows) of the Sheet: links = {tab name: the normalised links of its «Ссылка на канал» column} for each of the
+    four anomaly tabs, rows = {tab name: how many of its rows hold some text} for each of the other tabs a data push writes
+    («Фразы», «Подсказки», «Справка»; «Списки» is the people's).
 
     The Sheet is shared "anyone with the link: viewer", so no login is needed: ONE download of the whole file as xlsx.
     (A gviz CSV a tab is lighter, but gviz answers the FIRST tab for a name it does not know, so a tab that people
     renamed, as the Apps Script allows, would be read as «Аномалии 1»: the check would be blind to its channels.) A tab is
-    found by its name, else by its place among the tabs (the Apps Script keeps the four first); one that is not there holds
-    nothing, and so does one with no cell at all (the script clears a tab before it writes it, and may die in between:
-    an empty tab has nothing a push could wipe, and the push is what repairs it). A network or HTTP error, a file that is
-    not a workbook, or a tab with cells but no such column raises SyncAlarm («таблица не читается»).
+    found by its name, else by its place among the tabs (the Apps Script keeps them in the order of SHEET_TABS); one that is
+    not there holds nothing (no link, 0 rows), and so does one with no cell at all (the script clears a tab before it writes
+    it, and may die in between: an empty tab has nothing a push could wipe, and the push is what repairs it). A network or
+    HTTP error, a file that is not a workbook, or an anomaly tab with cells but no such column raises SyncAlarm («таблица не
+    читается»).
     """
     request = urllib.request.Request("https://docs.google.com/spreadsheets/d/%s/export?format=xlsx" % urllib.parse.quote(sheet_id),
                                      headers={"User-Agent": "niche-finder-sync/1"})
-    found = {}
+    found, filled = {}, {}
     try:
         with urllib.request.urlopen(request, timeout=SYNC_READ_TIMEOUT) as response:
             data = response.read()
@@ -3535,16 +3540,26 @@ def read_sheet_links(sheet_id: str) -> dict[str, set[str]]:
                 strings = ["".join(t.text or "" for t in si.findall("m:t", ns) + si.findall("m:r/m:t", ns))
                            for si in ET.fromstring(z.read("xl/sharedStrings.xml")).iterfind("m:si", ns)]
             by_name = dict(tabs)
-            for place, (_, name, _, _) in enumerate(ANOMALY_TABS):
+            for place, (key, name) in enumerate(SHEET_TABS):
+                if key == "lists":
+                    continue
                 path = by_name.get(name) or (tabs[place][1] if place < len(tabs) else None)
                 rows = xlsx_rows(z, path, strings) if path else []
+                if place >= len(ANOMALY_TABS):
+                    filled[name] = len(rows)
+                    continue
                 column = next((letter for letter, text in rows[0].items() if text.strip() == LINK_HEADER), None) if rows else None
                 if rows and column is None:
                     raise SyncAlarm("таблица не читается: на вкладке «%s» нет колонки «%s»" % (name, LINK_HEADER))
                 found[name] = {norm_link(row[column]) for row in rows[1:] if column in row}
     except (*NETWORK_ERRORS, zipfile.BadZipFile, ET.ParseError, *BAD_ITEM, IndexError) as err:
         raise SyncAlarm("таблица не читается: %s" % error_reason(err)) from err
-    return found
+    return found, filled
+
+
+def read_sheet_links(sheet_id: str) -> dict[str, set[str]]:
+    """The links of the four anomaly tabs of the Sheet (see read_sheet), which is all the run's own guard needs."""
+    return read_sheet(sheet_id)[0]
 
 
 def push_allowed(folder: Path, banned=()) -> bool:
@@ -3672,6 +3687,17 @@ def tab_hash(body: dict) -> str:
     return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+def sheet_target() -> str:
+    """Which Sheet, through which script, the sync writes to: a short digest, so that the address of the script (half a
+    key) is not kept in state.json. What the state records about the tabs holds for that target only."""
+    return hashlib.sha256(("%s\n%s" % (SHEET_ID, SHEETS_URL)).encode("utf-8")).hexdigest()[:16]
+
+
+def text_rows(body: dict) -> int:
+    """How many rows of a tab's body hold some text: what the Sheet's export shows of them (a blank row is left out there)."""
+    return sum(1 for row in body["rows"] if any(cell is not None and str(cell).strip() for cell in row))
+
+
 def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
     """Steps 1 to 7 of a sync cycle; raises SyncAlarm(message) for any fault. `old` is the state record of the cycle
     before, `new` the record of this one: it gets what the cycle learns on the way, also when the cycle ends in an alarm.
@@ -3684,12 +3710,15 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
     SYNC_VERIFY_TRIES reads SYNC_VERIFY_PAUSE seconds apart after a write to an anomaly tab. Without a write the first
     read is the check.
 
-    A tab counts as written when the script answered "ok" or, for an anomaly tab whose call got no answer (it timed out:
-    the script may have finished), when the check finds all its channels in the Sheet; only then its hash is stored.
-    A tab the check finds short of channels is marked dirty (state `dirty`: tab key -> cycles in a row it was not whole)
-    and written again by the next cycles, at most SYNC_REWRITES times, whatever the hash; the alarm stays until the Sheet
-    holds them. Any other tab whose call got no ok stays unwritten and is tried again next cycle; the second cycle in
-    a row it fails is an alarm. "forbidden" and "columns ..." are refusals of the script: an alarm at once.
+    A tab counts as written when the script answered "ok", and only then its hash is stored. A call that got no answer, or
+    an error page (the script died, a quota, a timeout), proves nothing, not even when the Sheet shows the tab's channels:
+    the call may have died before it cleared the tab, so a banned channel or a changed cell would stay for good. Such a tab
+    stays unwritten and is tried again next cycle; the second cycle in a row it fails is an alarm. A tab the check finds
+    short of channels is marked dirty (state `dirty`: tab key -> cycles in a row it was not whole) and written again by the
+    next cycles, at most SYNC_REWRITES times, whatever the hash; the alarm stays until the Sheet holds them. The other data
+    tabs are checked by their row count in the Sheet's export (read anyway): one that is missing, emptied or cut is marked
+    dirty and written again at once, with the same cap. "forbidden" and "columns ..." are refusals of the script: an alarm
+    at once.
     """
     source, work = folder / "finder.db", folder / SYNC_DIR
     if not source.exists():
@@ -3719,7 +3748,7 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
     banned = banned_test(lists["channels"])
     new.update(channels_in_db=len(channels), channels_in_tabs=len(shown),
                hidden_by_rules=max(0, len(channels) - len({c for c, u in stored if banned(c, u)}) - len(shown)))
-    sheet = read_sheet_links(SHEET_ID)
+    sheet, rows = read_sheet(SHEET_ID)
     lost = lost_history(sheet, stored, lists["channels"])
     if lost:
         raise SyncAlarm(lost)
@@ -3727,6 +3756,18 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
     done, dirty = dict(old.get("tab_hashes") or {}), dict(old.get("dirty") or {})
     new.update(tab_hashes=done, dirty=dirty)  # filled in below: a fault further on must not lose what is already written
     new.pop("payload_hash", None)  # the one hash of the whole payload, from before one tab a call
+    # ponytail: a row count tells a tab that is missing, emptied or cut, not a cell changed by hand in a tab of the same size:
+    # that stays until the tab's body changes. A digest of the cells would see it, at the price of reading «Фразы» in full.
+    short = {}  # key -> the alarm text: a tab written before whose rows are not all in the Sheet (not one written this cycle)
+    for body in bodies:
+        key = body["key"]
+        if key in hashes and key not in anomaly_keys and hashes[key] == done.get(key):
+            have, want = rows.get(body["name"], 0), text_rows(body)
+            if have == want:
+                dirty.pop(key, None)
+            else:
+                short[key] = "вкладка «%s» в таблице неполная: строк %d из %d" % (body["name"], have, want)
+                dirty[key] = dirty.get(key, 0) + 1
     todo = [body for body in bodies if body["key"] in hashes
             and (hashes[body["key"]] != done.get(body["key"]) or 0 < dirty.get(body["key"], 0) <= SYNC_REWRITES)]
     refusals, unanswered, sent = [], [], []  # sent: the tabs the script answered "ok" to
@@ -3737,7 +3778,10 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
             done[body["key"]] = hashes[body["key"]]
         elif answer is not None and answer.startswith(("forbidden", "columns")):
             refusals.append((body, "выгрузка отклонена: %s" % answer[:80]))
-        else:  # no answer, or the error page of a script that died: the check below decides, for the anomaly tabs
+        else:  # no answer, or the error page of a script that died: nothing is known of the tab, it is written again
+            if answer is not None:  # sheets_call has told a lost network itself
+                log.warning("Google-таблица не приняла вкладку «%s» (ответ: %s): данные сохранены, следующий цикл повторит",
+                            body["name"], answer[:40] or "пусто")
             unanswered.append((body, "нет связи с Google-таблицей" if answer is None else "ответ: %s" % (answer[:80] or "пусто")))
     if sent:
         new["last_ok_push_at"] = now.isoformat(timespec="seconds")
@@ -3745,34 +3789,27 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
     for attempt in range(SYNC_VERIFY_TRIES if check else 0):
         if attempt:
             time.sleep(SYNC_VERIFY_PAUSE)
-        sheet = read_sheet_links(SHEET_ID)
+        sheet, _ = read_sheet(SHEET_ID)
         if not any(payload[name] - sheet.get(name, set()) for name in check):
             break
     refused = {body["key"] for body, _ in refusals}
     gone = {body["key"]: payload[body["name"]] - sheet.get(body["name"], set()) for body in bodies
             if body["name"] in payload and body["key"] not in refused}  # the channels of a tab the Sheet lacks
     gone = {key: links for key, links in gone.items() if links}
-    shown_whole = [body for body, _ in unanswered if body["key"] in anomaly_keys and body["key"] not in gone]
-    for body in shown_whole:  # the Sheet shows the whole tab although the call got no ok: it was written
-        done[body["key"]] = hashes[body["key"]]
-    if shown_whole:
-        sent += shown_whole
-        new["last_ok_push_at"] = now.isoformat(timespec="seconds")
-    # ponytail: an unanswered write to an anomaly tab is proved by its channels' links only; a changed cell of a channel
-    # that was there before is not seen, the next change of the tab writes it
-    stuck = {body["key"]: why for body, why in unanswered if body["key"] not in anomaly_keys}
+    stuck = {body["key"] for body, _ in unanswered}
     for key in hashes:
-        if key not in refused:
-            if key in gone or key in stuck:
-                dirty[key] = dirty.get(key, 0) + 1
-            else:
-                dirty.pop(key, None)
+        if key in refused or key in short:  # a short tab was counted above
+            continue
+        if key in gone or key in stuck:
+            dirty[key] = dirty.get(key, 0) + 1
+        else:
+            dirty.pop(key, None)
     problems = list(dict.fromkeys(why for _, why in refusals))
     if gone:
         missing = set().union(*gone.values())
         problems.append("найдено, но нет в таблице: %d каналов: %s" % (len(missing), ", ".join(sorted(missing)[:10])))
-    problems += ["вкладка «%s» не записывается: %s" % (body["name"], why) for body, why in unanswered
-                 if body["key"] in stuck and dirty[body["key"]] >= 2]
+    problems += ["вкладка «%s» не записывается: %s" % (body["name"], why) for body, why in unanswered if dirty[body["key"]] >= 2]
+    problems += [why for key, why in short.items() if dirty[key] >= 2]
     if problems:
         raise SyncAlarm("; ".join(problems))
     if sent:
@@ -3785,9 +3822,10 @@ def sync_cycle(folder: Path, now: datetime | None = None) -> bool:
     an exception becomes an alarm, with its traceback in sync.log.
 
     BASE/sync/state.json keeps the record: state (OK or ALARM), message, checked_at, last_ok_push_at (the last cycle that
-    wrote a data tab), tab_hashes (the digest of each data tab last written, see sync_check), dirty, channels_in_db,
-    channels_in_tabs, hidden_by_rules, finder_running, next_expected_by, and status_sent and status_at, the verdict and the
-    time the Sheet's status tab last got. The file SYNC_ALARM (with the message) exists exactly while the state is ALARM;
+    wrote a data tab), tab_hashes (the digest of each data tab last written, see sync_check), dirty, target (a digest of
+    the Sheet id and the script address the record is about: another target drops tab_hashes and dirty, so every tab is
+    written to the new Sheet), channels_in_db, channels_in_tabs, hidden_by_rules, finder_running, next_expected_by, and
+    status_sent and status_at, the verdict and the time the Sheet's status tab last got. The file SYNC_ALARM (with the message) exists exactly while the state is ALARM;
     every cycle in alarm logs an ERROR. After the check the status tab is written alone ("keep" for every other tab:
     nothing else is rewritten, the order stays) when a data tab was written, the verdict (state, message, whether a run is
     on) differs from the one the Sheet has, or SYNC_HEARTBEAT passed since its last write: that call is the heartbeat, it
@@ -3796,8 +3834,11 @@ def sync_cycle(folder: Path, now: datetime | None = None) -> bool:
     now = now or datetime.now(timezone.utc)  # UTC like run()'s: the data window is compared with run_at as text; local time is for people (the status tab)
     (folder / SYNC_DIR).mkdir(exist_ok=True)
     old = read_sync_state(folder)
+    target = sheet_target()
+    if old.get("target") != target:  # the record is of another Sheet or script, or of before the target was kept: nothing it says of the tabs holds here
+        old = {key: value for key, value in old.items() if key not in ("tab_hashes", "dirty")}
     running = finder_running()
-    new = {**old, "checked_at": now.isoformat(timespec="seconds"), "finder_running": running,
+    new = {**old, "target": target, "checked_at": now.isoformat(timespec="seconds"), "finder_running": running,
            "next_expected_by": next_expected(now, running).isoformat(timespec="seconds")}
     try:
         sync_check(folder, now, old, new)
