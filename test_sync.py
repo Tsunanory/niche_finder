@@ -155,6 +155,8 @@ class AllChannelsTabTest(unittest.TestCase):
     """T8: «Все каналы» holds every channel ever found, whatever its age or video count; the four tabs are a subset."""
 
     def setUp(self):
+        finder.WARNED_COLUMNS.clear()  # sheet_bodies says a pending column once per process: do not eat HelpAndConfigTest's
+        self.addCleanup(finder.WARNED_COLUMNS.clear)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.db = Path(self.tmp.name) / "finder.db"
@@ -238,6 +240,7 @@ class AllChannelsTabTest(unittest.TestCase):
         everything = " ".join(finder.COLUMN_HELP["anomalies"]["Всего видео"])
         self.assertIn("«Все каналы»", everything)
         self.assertIn("«Все каналы»", finder.COLUMN_HELP["help"]["Вкладка"][1])
+        self.assertIn("«Все каналы»", " ".join(finder.COLUMN_HELP["runs"]["Вкладки"]))  # a row of before v4 is only there
         self.assertIn("«Все каналы»", finder.__doc__)
 
     def test_the_workbook_opens_on_it(self):
@@ -1776,7 +1779,36 @@ class SyncCommandTest(unittest.TestCase):
         self.assertEqual(stop.exception.code, 2)
 
 
+class EnsureSyncLineTest(unittest.TestCase):
+    """cloud/ensure_sync.sh prints the sync's state in one line; the owner reads it to see that every channel is in the table."""
+
+    def line(self, state):
+        script = (REPO / "cloud" / "ensure_sync.sh").read_text(encoding="utf-8")
+        tail = script.split("<<'EOF'\n", 1)[1].split("\nEOF", 1)[0]  # the python tail only: the rest starts git and processes
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            path.write_text(json.dumps(state), encoding="utf-8")
+            done = subprocess.run([sys.executable, "-I", "-c", tail, str(path), ""], capture_output=True, text=True)
+        return done.returncode, done.stdout.strip()
+
+    def test_it_counts_the_channels_in_the_table_and_not_only_those_on_the_four_anomaly_tabs(self):
+        code, out = self.line({"state": "OK", "message": "", "channels_in_db": 513, "channels_in_sheet": 513, "channels_in_tabs": 93})
+        self.assertEqual(code, 0)
+        self.assertIn("в базе 513", out)
+        self.assertIn("в таблице 513", out)
+        self.assertIn("«Аномалии» 93", out)
+
+    def test_an_alarm_exits_with_2(self):
+        code, out = self.line({"state": "ALARM", "message": "x", "channels_in_db": 5, "channels_in_sheet": 4, "channels_in_tabs": 1})
+        self.assertEqual(code, 2)
+        self.assertIn("SYNC=ALARM x", out)
+
+
 class HelpAndConfigTest(unittest.TestCase):
+    def setUp(self):
+        finder.WARNED_COLUMNS.clear()  # a test that waits for the once-per-process column warning must not depend on test order
+        self.addCleanup(finder.WARNED_COLUMNS.clear)
+
     def test_the_status_tab_is_registered_like_the_others(self):
         config = json.loads((REPO / "sheet_columns.json").read_text(encoding="utf-8"))["tabs"]
         self.assertEqual(config["sync"], {"approved": ["Что", "Значение"], "pending": []})

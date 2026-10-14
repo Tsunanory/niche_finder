@@ -33,7 +33,8 @@ try:
 except FileNotFoundError:
     print("SYNC=STARTING первая проверка ещё не прошла" + sys.argv[2])
     sys.exit(0)
-print("SYNC=%s %s; каналов в базе %s, на вкладках %s%s" % (
-    s.get("state"), s.get("message", ""), s.get("channels_in_db"), s.get("channels_in_tabs"), sys.argv[2]))
+print("SYNC=%s %s; каналов в базе %s, в таблице %s, на вкладках «Аномалии» %s%s" % (
+    s.get("state"), s.get("message", ""), s.get("channels_in_db"), s.get("channels_in_sheet", "?"),
+    s.get("channels_in_tabs"), sys.argv[2]))
 sys.exit(0 if s.get("state") == "OK" else 2)
 EOF
