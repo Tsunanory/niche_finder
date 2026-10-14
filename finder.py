@@ -1,6 +1,6 @@
 """Daily YouTube anomaly finder: music channels that already post videos of 20 minutes or longer, young ones (created
 under 90 days ago) and old ones whose first long video is under 90 days old, ranked by subscribers per day per root of
-their long videos, in four tabs by age and by how many long videos they have.
+their long videos, in four tabs by age and by how many long videos they have, and all of them in a fifth, «Все каналы».
 
 - Inputs: the API key in `.env` next to this script (or in the folder named by the environment variable FINDER_HOME,
   the data folder: `.env`, `finder.db`, the lists, the logs; `sheet_columns.json` stays next to the script), as a line
@@ -54,7 +54,10 @@ their long videos, in four tabs by age and by how many long videos they have.
   old ones with at most 30, "Аномалии 4" old ones with under 270; so a young channel with 30 videos is on 1 and 2.
   Each tab holds every channel's latest snapshot of all runs that fits it, as it was last seen (a channel that the newest
   run did not check stays), minus the channels of the black list of channels. A channel is old when it was created 90 or
-  more days before the run of its snapshot.
+  more days before the run of its snapshot. "Все каналы" holds EVERY channel ever found in its latest snapshot (same
+  columns, same order), minus the black list of channels, whatever its age or its number of long videos: a channel of 400
+  videos, or a row of before v4, fits none of the four tabs and is only there. The four tabs are the part of it that
+  their rules take.
 - Crawl: after the search, the "featured channels" graph (channelSections.list, one unit per channel, no search quota)
   is walked outward from the channels the search found, CRAWL_DEPTH steps far, until the day's units are gone. Channels
   it meets that fit as above are saved as anomalies too, with the channel
@@ -97,10 +100,11 @@ their long videos, in four tabs by age and by how many long videos they have.
   channel id once per run (one unit, right after the search stage); then the videos of such a channel count in the
   column "Чёрный список ключевиков", it is not checked again, and the crawl takes it for seen.
 - Lists in a shared Google Sheet: with the lines `SHEETS_WEBHOOK_URL=...` and `SHEETS_WEBHOOK_TOKEN=...` in `.env`
-  (see `sheets_webhook.gs`) every run mirrors its workbook there (the four tabs "Аномалии 1" to "Аномалии 4" = every
-  channel's latest snapshot, the full table, then "Списки", "Фразы", "Подсказки" and "Справка"; the per-run sheets stay in the workbook only; the table is pushed once after the
+  (see `sheets_webhook.gs`) every run mirrors its workbook there ("Все каналы" = every channel's latest snapshot, the
+  full table, the first tab; the four tabs "Аномалии 1" to "Аномалии 4" = the part of it that fits their rules; then
+  "Списки", "Фразы", "Подсказки" and "Справка"; the per-run sheets stay in the workbook only; the table is pushed once after the
   search and again after the crawl, each tab in a call of its own (the Apps Script kills a run at 6 minutes, and a push
-  of all tabs in one call can leave a tab empty); each push first reads the four tabs back and is held back, with an
+  of all tabs in one call can leave a tab empty); each push first reads the channel tabs back and is held back, with an
   error line and the file `SYNC_ALARM`, when the Sheet cannot be read or holds a channel the database does not know: a fresh or wrong
   database must not wipe it) and reads the phrases, their black list, the tags of the black and the white
   list of TA and the black list of channels from the tab "Списки" (the files are then only the fallback). The script
@@ -114,7 +118,7 @@ their long videos, in four tabs by age and by how many long videos they have.
   videos, average and normalized views, key_score, its window and per-run search/new-anomaly/crawl figures, growth,
   and its yield: new anomalies per 100 searches and per 1000 videos, "Урожай ×" (that per search over the whole
   list's, smoothed with 5 pseudo-searches; 1.0 = an average phrase) and the channels per 100 videos of the visit;
-  the four tabs of every channel's latest snapshot, then one sheet per run, newest first, with every channel's subscribers, age, long
+  "Все каналы" and the four tabs of every channel's latest snapshot, then one sheet per run, newest first, with every channel's subscribers, age, long
   videos, score, most viewed 20+ minute music video as of that run, white-list tag, source, first-added date, and
   tabs), `finder.db` (snapshots, phrase visits, view metrics, and 30 days of suggestion hits), `finder.log` (with the
   API calls each run spent), `last_ok.txt` (the last successful run, for the 30-hour alarm).
@@ -158,16 +162,17 @@ their long videos, in four tabs by age and by how many long videos they have.
   tabs from the copy, reads the Sheet back (one xlsx export; a tab by its name, else by its place, so a renamed tab is
   still read) and writes the tabs that changed since their last write, each in a call of its own (the others ride along
   as "keep"; SHEETS_TIMEOUT = 400 s covers the 6 minutes the script may run); then it checks that every channel of the
-  payload is in the Sheet. Only the script's "ok" counts as a write: a call that got no answer or an error page is no
+  payload is in the Sheet (above all in «Все каналы», which holds every channel found). Only the script's "ok" counts as a write: a call that got no answer or an error page is no
   alarm by itself, but the tab is written again next cycle and its second failure in a row is an alarm. A tab short of
-  channels (an anomaly tab) or of rows («Фразы», «Подсказки», «Справка», counted in the same export) is written again
+  channels («Все каналы», an anomaly tab) or of rows («Фразы», «Подсказки», «Справка», counted in the same export) is written again
   by the next cycles (SYNC_REWRITES). The record of the tabs written (state.json) belongs to one Sheet and script: with
   another SHEETS_ID or SHEETS_WEBHOOK_URL every tab is written again. Every SYNC_HEARTBEAT (30 minutes) it writes
   its status tab alone, no data. It does not push
   when the Sheet cannot be read, nor when the Sheet holds a channel that the database does not know (a fresh or wrong
   database must not wipe it). Any fault is an alarm: the file `SYNC_ALARM` in the data folder (with the message) exists
   exactly while it lasts, `sync.log` gets an ERROR every cycle, and the last tab of the Sheet, «Синхронизация», tells the
-  state, the times and whether a run is on. One instance per data folder (`sync.lock`); SIGTERM ends it cleanly.
+  state, the times, how many channels the base holds, the table shows, the four tabs show and the black list hides, and
+  whether a run is on. One instance per data folder (`sync.lock`); SIGTERM ends it cleanly.
 - It calls no LLM, only the YouTube Data API.
 """
 import argparse
@@ -321,7 +326,7 @@ SYNC_DIR = "sync"  # in the data folder: the sync's copy of the database (finder
 SYNC_LOG = "sync.log"  # the sync's own log (never finder.log)
 SYNC_LOCK = "sync.lock"  # one sync instance per data folder
 SYNC_ALARM = "SYNC_ALARM"  # a file in the data folder, with the message, exactly while the sync is in alarm
-LINK_HEADER = "Ссылка на канал"  # the column of an anomaly tab that holds the channel's link
+LINK_HEADER = "Ссылка на канал"  # the column of a channel tab («Все каналы», an anomaly tab) that holds the channel's link
 API_KEY: str | None = None  # set by main()
 SHEETS_URL: str | None = None  # the shared Google Sheet's Apps Script web app and its token: both optional, set by main()
 SHEETS_TOKEN: str | None = None
@@ -329,6 +334,8 @@ SHEETS_TIMEOUT = 400  # seconds: longer than the 6 minutes after which Apps Scri
 ANOMALY_TABS = (  # (key, name, most long videos, old): the Sheet finds a tab by its key, so people may rename it
     ("anomalies_1", "Аномалии 1", FEW_VIDEOS, False), ("anomalies_2", "Аномалии 2", MAX_VIDEOS - 1, False),
     ("anomalies_3", "Аномалии 3", FEW_VIDEOS, True), ("anomalies_4", "Аномалии 4", MAX_VIDEOS - 1, True))
+ALL_TAB = ("all", "Все каналы")  # (key, name) of the tab of EVERY channel ever found, whatever its age or video count: the first tab of the Sheet
+CHANNEL_TABS = (ALL_TAB, *((key, name) for key, name, *_ in ANOMALY_TABS))  # the tabs with a column of channel links, in the Sheet's order
 LISTS_TAB = "Списки"  # the tab people edit: columns A, C, E, G, I (a date column after each), the phrases, their black list, both lists of TA, channels
 LIST_KEYS = ("keywords", "blacklist", "ta", "white", "channels")  # in the column order; "ta" and "white" hold tag names
 CHANNELS_FILE = "blacklist_channels.txt"  # the black list of channels (urls, @handles or ids), the fallback of column E
@@ -591,12 +598,12 @@ HELP_HEAD = ["Вкладка", "Колонка", "Что это", "Как счи
 HELP_WIDTHS = [18, 26, 60, 90, 50]
 SYNC_TAB = "Синхронизация"  # the status tab, the last of the Sheet; written by --sync only, never in the workbook
 SYNC_HEAD = ["Что", "Значение"]
-SYNC_WIDTHS = [34, 90]
-HELP_TITLES = {"anomalies": "Аномалии 1–4", "runs": "Листы запусков (только в файле)", "lists": LISTS_TAB,
+SYNC_WIDTHS = [40, 90]
+HELP_TITLES = {"anomalies": "Все каналы, Аномалии 1–4", "runs": "Листы запусков (только в файле)", "lists": LISTS_TAB,
                "phrases": "Фразы", "suggest": "Подсказки", "help": HELP_TAB, "sync": SYNC_TAB}  # the column «Вкладка» of «Справка»
-TAB_GROUPS = {**{key: "anomalies" for key, *_ in ANOMALY_TABS}, "lists": "lists", "phrases": "phrases",
+TAB_GROUPS = {**{key: "anomalies" for key, _ in CHANNEL_TABS}, "lists": "lists", "phrases": "phrases",
               "suggest": "suggest", "help": "help", "sync": "sync"}  # the key of a pushed tab -> its group in COLUMN_HELP and COLUMN_FORMATS
-SHEET_TABS = (*((key, name) for key, name, *_ in ANOMALY_TABS), ("lists", LISTS_TAB), ("phrases", "Фразы"),
+SHEET_TABS = (*CHANNEL_TABS, ("lists", LISTS_TAB), ("phrases", "Фразы"),
               ("suggest", "Подсказки"), ("help", HELP_TAB))  # the tabs of a data push, in the Sheet's order (the status tab comes after them)
 WARNED_COLUMNS: set = set()  # (tab name, header, ...) already said in this process: a column that waits for the owner is said once
 
@@ -694,10 +701,10 @@ COLUMN_HELP = {
         "Всего видео": (
             "Сколько видео на вкладке «Видео» канала.",
             "Число видео из списка «Видео» на YouTube: без Shorts и без трансляций, любой длины. Канал, где их 270 и больше, "
-            "в таблицу не попадает (MAX_VIDEOS=270). Корень из этого числа стоит в Score. "
-            "Вкладки 1 и 3: не больше 30 видео, вкладки 2 и 4: до 269.",
+            "как аномалия не подходит (MAX_VIDEOS=270). Корень из этого числа стоит в Score. Вкладки «Аномалии» 1 и 3: "
+            "не больше 30 видео, вкладки 2 и 4: до 269; «Все каналы» берёт любой записанный в базе канал, с любым числом видео.",
             "Пусто только в строках запусков до версии v4 (число тогда не хранили): такая строка не стоит ни на одной "
-            "из вкладок 1–4, а в Score считается как 1 видео.",
+            "из вкладок «Аномалии» 1–4, она только на вкладке «Все каналы», а в Score считается как 1 видео.",
         ),
         "Просмотры топ-видео": (
             "Сколько просмотров у самого просматриваемого видео канала (топ-видео).",
@@ -1089,7 +1096,9 @@ COLUMN_HELP = {
     "help": {
         "Вкладка": (
             "Название вкладки, у которой есть колонка из этой строки.",
-            "Берётся из списка вкладок скрипта. Четыре вкладки «Аномалии» устроены одинаково и описаны одной строкой на колонку.",
+            "Берётся из списка вкладок скрипта. «Все каналы» и четыре вкладки «Аномалии» устроены одинаково и описаны одной "
+            "строкой на колонку. «Все каналы» это каждый найденный канал, какого бы он ни был возраста и сколько бы ни было "
+            "у него видео; вкладки «Аномалии» это те из них, что подошли их правилам.",
             "Всегда заполнено.",
         ),
         "Колонка": (
@@ -1116,16 +1125,17 @@ COLUMN_HELP = {
     "sync": {
         "Что": (
             "Название строки: что именно сообщает синхронизация.",
-            "Восемь строк по порядку: Состояние, Проверено, Последняя удачная выгрузка, Каналов в базе, Каналов на вкладках, "
-            "Не показаны правилами вкладок, Прогон, Следующая отметка не позже.",
+            "Девять строк по порядку: Состояние, Проверено, Последняя удачная выгрузка, Каналов в базе, Каналов в таблице, "
+            "Из них на вкладках «Аномалии 1–4», В чёрном списке каналов (не показаны), Прогон, Следующая отметка не позже.",
             "Всегда заполнено.",
         ),
         "Значение": (
             "Ответ на вопрос из первой колонки. Вкладку пишет только программа синхронизации (finder.py --sync).",
             "Состояние: OK, если каждый найденный канал стоит в таблице, иначе «ТРЕВОГА: причина». "
-            "Каналов в базе: все каналы, у которых есть замер. Каналов на вкладках: сколько из них на «Аномалии 1–4». "
-            "Не показаны правилами вкладок: канал есть в базе, но не подошёл ни одной из четырёх вкладок и не в чёрном списке "
-            "каналов. Прогон: идёт ли сейчас поиск (finder.py или run_all.py). Следующая отметка не позже: к этому времени "
+            "Каналов в базе: все каналы, у которых есть замер. Каналов в таблице: сколько строк на вкладке «Все каналы» "
+            "(все каналы из базы, кроме чёрного списка). Из них на вкладках «Аномалии 1–4»: сколько каналов подошло правилам "
+            "хотя бы одной из четырёх вкладок. В чёрном списке каналов (не показаны): каналы из базы, которых в таблице нет "
+            "по решению владельца. Прогон: идёт ли сейчас поиск (finder.py или run_all.py). Следующая отметка не позже: к этому времени "
             "синхронизация должна обновить вкладку снова; если время прошло, она остановилась. Времена: ГГГГ-ММ-ДД чч:мм и сдвиг от "
             "UTC (+0700) по часам компьютера, где она работает.",
             "Пусто у «Последней удачной выгрузки», пока не было ни одной.",
@@ -1253,7 +1263,7 @@ def status_body(state: dict) -> dict | None:
 def sheet_bodies(sheets: list[tuple[str, list[float], list[list]]]) -> list[dict]:
     """The tabs of the Google Sheet as the Apps Script takes them, in their final order, built without any network.
 
-    `sheets` is the workbook's (see push_sheets). Each tab carries only the columns that sheet_columns.json approves for
+    `sheets` is the workbook's (see push_sheets): the tab of every channel is the first of the Sheet. Each tab carries only the columns that sheet_columns.json approves for
     its key, in the approved order, with `formats` (one Sheets pattern per column) and `notes` (the help of the header
     cell), both found by the header text. «Списки» only gets its notes: its content is the people's.
     """
@@ -1267,7 +1277,7 @@ def sheet_bodies(sheets: list[tuple[str, list[float], list[list]]]) -> list[dict
     phrases, suggestion, *rest = sheets
     lists = {"key": "lists", "name": LISTS_TAB, "mode": "keep",
              "notes": [column_note("lists", header) for header in approved.get("lists", {}).get("approved", [])]}
-    bodies = [*(tab(key, sheet) for (key, *_), sheet in zip(ANOMALY_TABS, rest)), lists, tab("phrases", phrases),
+    bodies = [*(tab(key, sheet) for (key, _), sheet in zip(CHANNEL_TABS, rest)), lists, tab("phrases", phrases),
               tab("suggest", suggestion), tab("help", help_sheet(shown))]
     return [body for body in bodies if body]
 
@@ -1288,10 +1298,10 @@ def lone_call(tabs: list[dict], tab: dict) -> dict:
 def push_sheets(sheets: list[tuple[str, list[float], list[list]]]) -> None:
     """Mirror the workbook into the shared Google Sheet through its Apps Script web app; never fatal.
 
-    `sheets` is the workbook's: "Фразы", "Подсказки", then the four anomaly tabs (every channel's latest snapshot), then the runs,
-    which stay in the workbook only (and «Справка» at the end). The tabs go: the four anomaly tabs (a visitor opens the
-    first and wants the channels), "Списки" (people edit it, so the script only sets its place), "Фразы", "Подсказки",
-    "Справка". Every tab carries a stable key besides its name, and the script finds a tab by it, so people may rename a
+    `sheets` is the workbook's: "Фразы", "Подсказки", then «Все каналы» (every channel's latest snapshot) and the four anomaly
+    tabs (the part of it that fits their rules), then the runs, which stay in the workbook only (and «Справка» at the
+    end). The tabs go: «Все каналы» (a visitor opens the first and wants the channels), the four anomaly tabs, "Списки"
+    (people edit it, so the script only sets its place), "Фразы", "Подсказки", "Справка". Every tab carries a stable key besides its name, and the script finds a tab by it, so people may rename a
     tab. Each tab but "Списки" is written in a call of its own (lone_call), all of them, every time, so a push that failed,
     or that ran twice, is repaired by the next one. The first call that does not get "ok" ends the push: a dead network
     would otherwise cost one SHEETS_TIMEOUT per tab at the end of the run. What each tab holds is sheet_bodies': only the
@@ -2971,11 +2981,12 @@ def build_sheets(db: Path, white_order=(), *, now: datetime | None = None, phras
     """The workbook as a list of sheets (the form write_xlsx and push_sheets take), read from the database `db`; it
     writes no file, so the sync can build from a copy of the database.
 
-    The sheets are "Фразы", "Подсказки", the four ANOMALY_TABS, then one sheet per run, newest first, with all that
-    run's rows and, in the column "Вкладки", the numbers of the tabs each row fits (none for a row of before v4), and
-    last "Справка", the help of every column. The four tabs hold EVERY channel's latest snapshot of all runs (a channel
-    that the newest run did not check stays, as it was last seen; MAX_RUN_SHEETS does not limit them), each worked out
-    against its own run's time, and leave out the channels of the black list of channels (`banned`, its raw entries).
+    The sheets are "Фразы", "Подсказки", «Все каналы», the four ANOMALY_TABS, then one sheet per run, newest first, with
+    all that run's rows and, in the column "Вкладки", the numbers of the tabs each row fits (none for a row of before
+    v4), and last "Справка", the help of every column. «Все каналы» holds EVERY channel's latest snapshot of all runs,
+    whatever its age or video count, and each ANOMALY_TAB the part of them that fits its rules (a channel that the newest
+    run did not check stays, as it was last seen; MAX_RUN_SHEETS does not limit them), each worked out against its own
+    run's time, and all of them leave out the channels of the black list of channels (`banned`, its raw entries).
     A sheet lists the channels of the white list first, in the order of `white_order` (the tag titles, the most
     important first; a channel whose tag is not there, or that has none, comes after them all), then by score. The age
     is the tab's: an old channel's counts from its first long video. A database with no run and no snapshot has no tabs.
@@ -3030,9 +3041,10 @@ def build_sheets(db: Path, white_order=(), *, now: datetime | None = None, phras
         latest = fill([dict(r) for r in con.execute(  # each channel's newest snapshot, whichever run it is from
             "SELECT s.* FROM snapshots s JOIN (SELECT channel_id, MAX(run_at) AS run_at FROM snapshots GROUP BY channel_id)"
             " USING (channel_id, run_at)")])
-        tabs = [(tab_name, ANOMALY_WIDTHS,
-                 [ANOMALY_HEAD, *(anomaly_row(s) for s in latest if n in s["tabs"] and not is_banned(s["channel_id"], s["url"]))])
-                for n, (_, tab_name, _, _) in enumerate(ANOMALY_TABS)] if names or latest else []
+        kept = [s for s in latest if not is_banned(s["channel_id"], s["url"])]  # fill() has sorted them
+        tabs = [(ALL_TAB[1], ANOMALY_WIDTHS, [ANOMALY_HEAD, *map(anomaly_row, kept)]),
+                *((tab_name, ANOMALY_WIDTHS, [ANOMALY_HEAD, *(anomaly_row(s) for s in kept if n in s["tabs"])])
+                  for n, (_, tab_name, _, _) in enumerate(ANOMALY_TABS))] if names or latest else []
     return [phrase_sheet, suggestion_sheet, *tabs, *runs, help_sheet()]  # «Справка» is last in the workbook
 
 
@@ -3043,7 +3055,7 @@ def write_table(folder: Path, push: bool = False, white_order=(), *, now: dateti
     sheets = build_sheets(folder / "finder.db", white_order, now=now, phrases=phrases, blocked=blocked, banned=banned)
     saved = True
     try:
-        write_xlsx(folder / TABLE, sheets, 2 if sheets[2][0] == ANOMALY_TABS[0][1] else 0)  # it opens on «Аномалии 1», if there is one
+        write_xlsx(folder / TABLE, sheets, 2 if sheets[2][0] == ALL_TAB[1] else 0)  # it opens on «Все каналы», if there is one
     except PermissionError:
         log.warning("Закройте %s в Excel: таблица открыта и не обновилась; "
                     "данные сохранены, следующий запуск её перепишет", TABLE)
@@ -3513,18 +3525,18 @@ def lost_history(sheet: dict[str, set[str]], stored: list, banned=()) -> str | N
 
 
 def read_sheet(sheet_id: str) -> tuple[dict[str, set[str]], dict[str, int]]:
-    """(links, rows) of the Sheet: links = {tab name: the normalised links of its «Ссылка на канал» column} for each of the
-    four anomaly tabs, rows = {tab name: how many of its rows hold some text} for each of the other tabs a data push writes
-    («Фразы», «Подсказки», «Справка»; «Списки» is the people's).
+    """(links, rows) of the Sheet: links = {tab name: the normalised links of its «Ссылка на канал» column} for «Все каналы»
+    and each of the four anomaly tabs, rows = {tab name: how many of its rows hold some text} for each of the other tabs a
+    data push writes («Фразы», «Подсказки», «Справка»; «Списки» is the people's).
 
     The Sheet is shared "anyone with the link: viewer", so no login is needed: ONE download of the whole file as xlsx.
     (A gviz CSV a tab is lighter, but gviz answers the FIRST tab for a name it does not know, so a tab that people
     renamed, as the Apps Script allows, would be read as «Аномалии 1»: the check would be blind to its channels.) A tab is
-    found by its name, else by its place among the tabs (the Apps Script keeps them in the order of SHEET_TABS); one that is
-    not there holds nothing (no link, 0 rows), and so does one with no cell at all (the script clears a tab before it writes
-    it, and may die in between: an empty tab has nothing a push could wipe, and the push is what repairs it). A network or
-    HTTP error, a file that is not a workbook, or an anomaly tab with cells but no such column raises SyncAlarm («таблица не
-    читается»).
+    found by its name, else by its place among the tabs (the Apps Script keeps them in the order of SHEET_TABS, «Все каналы»
+    first); one that is not there holds nothing (no link, 0 rows), and so does one with no cell at all (the script clears a
+    tab before it writes it, and may die in between: an empty tab has nothing a push could wipe, and the push is what
+    repairs it). A network or HTTP error, a file that is not a workbook, or a channel tab with cells but no such column
+    raises SyncAlarm («таблица не читается»).
     """
     request = urllib.request.Request("https://docs.google.com/spreadsheets/d/%s/export?format=xlsx" % urllib.parse.quote(sheet_id),
                                      headers={"User-Agent": "niche-finder-sync/1"})
@@ -3545,7 +3557,7 @@ def read_sheet(sheet_id: str) -> tuple[dict[str, set[str]], dict[str, int]]:
                     continue
                 path = by_name.get(name) or (tabs[place][1] if place < len(tabs) else None)
                 rows = xlsx_rows(z, path, strings) if path else []
-                if place >= len(ANOMALY_TABS):
+                if place >= len(CHANNEL_TABS):
                     filled[name] = len(rows)
                     continue
                 column = next((letter for letter, text in rows[0].items() if text.strip() == LINK_HEADER), None) if rows else None
@@ -3558,7 +3570,7 @@ def read_sheet(sheet_id: str) -> tuple[dict[str, set[str]], dict[str, int]]:
 
 
 def read_sheet_links(sheet_id: str) -> dict[str, set[str]]:
-    """The links of the four anomaly tabs of the Sheet (see read_sheet), which is all the run's own guard needs."""
+    """The links of «Все каналы» and the four anomaly tabs of the Sheet (see read_sheet), which is all the run's own guard needs."""
     return read_sheet(sheet_id)[0]
 
 
@@ -3566,7 +3578,7 @@ def push_allowed(folder: Path, banned=()) -> bool:
     """The guard of the run's own push (write_table), the same check as step 5 of the sync for the other writer: True
     when the Sheet can be read and holds no channel that the database in `folder` does not know. Otherwise False, with an
     error line and the message in the file SYNC_ALARM: the table is not pushed. Without it a run on a fresh or wrong
-    database (a new VM, a rescued copy that lacks channels) replaces the four tabs with its own table, and the sync, which
+    database (a new VM, a rescued copy that lacks channels) replaces the channel tabs with its own table, and the sync, which
     compares the Sheet with the same database, finds nothing wrong afterwards. Never fatal: the run goes on, its data
     stays in finder.db, and the sync (or the next run) pushes it once the database is whole. No Sheet address, no read."""
     if not (SHEETS_URL and SHEETS_TOKEN):
@@ -3592,7 +3604,7 @@ def push_allowed(folder: Path, banned=()) -> bool:
 
 
 def body_links(body: dict) -> set[str]:
-    """The normalised channel links of an anomaly tab of a push."""
+    """The normalised channel links of a channel tab («Все каналы» or an anomaly tab) of a push."""
     head = body["rows"][0]
     if LINK_HEADER not in head:
         raise SyncAlarm("в выгрузке нет колонки «%s» (вкладка «%s»)" % (LINK_HEADER, body["name"]))
@@ -3615,8 +3627,9 @@ def sync_status_sheet(state: dict) -> tuple:
             ["Проверено", when(state.get("checked_at"))],
             ["Последняя удачная выгрузка", when(state.get("last_ok_push_at"))],
             ["Каналов в базе", number("channels_in_db")],
-            ["Каналов на вкладках", number("channels_in_tabs")],
-            ["Не показаны правилами вкладок", number("hidden_by_rules")],
+            ["Каналов в таблице", number("channels_in_sheet")],
+            ["Из них на вкладках «Аномалии 1–4»", number("channels_in_tabs")],
+            ["В чёрном списке каналов (не показаны)", number("banned")],
             ["Прогон", "идёт" if state.get("finder_running") else "не идёт"],
             ["Следующая отметка не позже", when(state.get("next_expected_by"))]]
     return SYNC_TAB, SYNC_WIDTHS, rows
@@ -3704,11 +3717,12 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
 
     1 a copy of finder.db (read only, the backup API), prepared; 2 the lists; 3 the payload: the workbook's sheets
     built from the copy, as the Sheet's bodies; 4 the Sheet read; 5 the guard: no push when the Sheet cannot be read
-    (fail closed) or holds a channel the database does not know (a fresh or wrong database must never wipe it); 6 the
-    push: each tab whose body differs from the one last written (state tab_hashes) or that is marked dirty goes in a call
-    of its own (lone_call), in tab order; 7 the check that every channel of the payload is in the Sheet, up to
-    SYNC_VERIFY_TRIES reads SYNC_VERIFY_PAUSE seconds apart after a write to an anomaly tab. Without a write the first
-    read is the check.
+    (fail closed) or holds a channel the database does not know (a fresh or wrong database must never wipe it; it takes
+    the links of every tab it reads, «Все каналы» included); 6 the push: each tab whose body differs from the one last
+    written (state tab_hashes) or that is marked dirty goes in a call of its own (lone_call), in tab order; 7 the check
+    that every channel of the payload is in the Sheet, tab by tab, up to SYNC_VERIFY_TRIES reads SYNC_VERIFY_PAUSE seconds
+    apart after a write to a channel tab. «Все каналы» is the main check: it holds every channel found, so one that no
+    anomaly tab takes is checked there. Without a write the first read is the check.
 
     A tab counts as written when the script answered "ok", and only then its hash is stored. A call that got no answer, or
     an error page (the script died, a quota, a timeout), proves nothing, not even when the Sheet shows the tab's channels:
@@ -3742,12 +3756,14 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
     bodies = sheet_bodies(sheets)
     if not bodies:
         raise SyncAlarm("нечего выгружать: в %s нет одобренных колонок" % SHEET_COLUMNS.name)
-    anomaly_keys = {key for key, _ in SHEET_TABS[:len(ANOMALY_TABS)]}
-    payload = {body["name"]: body_links(body) for body in bodies if body["key"] in anomaly_keys}
-    shown = set().union(*payload.values())
+    link_keys = {key for key, _ in CHANNEL_TABS}
+    payload = {body["name"]: body_links(body) for body in bodies if body["key"] in link_keys}
+    if ALL_TAB[1] not in payload:  # the main check must not go blind because the owner's file lists no columns for the tab
+        raise SyncAlarm("в выгрузке нет вкладки «%s»: в %s для неё нет одобренных колонок" % (ALL_TAB[1], SHEET_COLUMNS.name))
     banned = banned_test(lists["channels"])
-    new.update(channels_in_db=len(channels), channels_in_tabs=len(shown),
-               hidden_by_rules=max(0, len(channels) - len({c for c, u in stored if banned(c, u)}) - len(shown)))
+    new.update(channels_in_db=len(channels), channels_in_sheet=len(payload[ALL_TAB[1]]),
+               channels_in_tabs=len(set().union(*(links for name, links in payload.items() if name != ALL_TAB[1]))),
+               banned=len({c for c, u in stored if banned(c, u)}))
     sheet, rows = read_sheet(SHEET_ID)
     lost = lost_history(sheet, stored, lists["channels"])
     if lost:
@@ -3761,7 +3777,7 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
     short = {}  # key -> the alarm text: a tab written before whose rows are not all in the Sheet (not one written this cycle)
     for body in bodies:
         key = body["key"]
-        if key in hashes and key not in anomaly_keys and hashes[key] == done.get(key):
+        if key in hashes and key not in link_keys and hashes[key] == done.get(key):
             have, want = rows.get(body["name"], 0), text_rows(body)
             if have == want:
                 dirty.pop(key, None)
@@ -3785,7 +3801,7 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
             unanswered.append((body, "нет связи с Google-таблицей" if answer is None else "ответ: %s" % (answer[:80] or "пусто")))
     if sent:
         new["last_ok_push_at"] = now.isoformat(timespec="seconds")
-    check = {body["name"] for body in [*sent, *(body for body, _ in unanswered)] if body["key"] in anomaly_keys}  # what to wait for
+    check = {body["name"] for body in [*sent, *(body for body, _ in unanswered)] if body["key"] in link_keys}  # what to wait for
     for attempt in range(SYNC_VERIFY_TRIES if check else 0):
         if attempt:
             time.sleep(SYNC_VERIFY_PAUSE)
@@ -3814,7 +3830,7 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
         raise SyncAlarm("; ".join(problems))
     if sent:
         log.info("Синхронизация: в таблицу записано вкладок %d из %d, каналов %d (в базе %d), все на месте",
-                 len(sent), len(hashes), len(shown), len(channels))
+                 len(sent), len(hashes), new["channels_in_sheet"], len(channels))
 
 
 def sync_cycle(folder: Path, now: datetime | None = None) -> bool:
@@ -3824,7 +3840,9 @@ def sync_cycle(folder: Path, now: datetime | None = None) -> bool:
     BASE/sync/state.json keeps the record: state (OK or ALARM), message, checked_at, last_ok_push_at (the last cycle that
     wrote a data tab), tab_hashes (the digest of each data tab last written, see sync_check), dirty, target (a digest of
     the Sheet id and the script address the record is about: another target drops tab_hashes and dirty, so every tab is
-    written to the new Sheet), channels_in_db, channels_in_tabs, hidden_by_rules, finder_running, next_expected_by, and
+    written to the new Sheet), channels_in_db (channels with a snapshot), channels_in_sheet (rows of «Все каналы»),
+    channels_in_tabs (of them, those on «Аномалии 1–4»), banned (channels of the base on the black list of channels, not
+    shown), finder_running, next_expected_by, and
     status_sent and status_at, the verdict and the time the Sheet's status tab last got. The file SYNC_ALARM (with the message) exists exactly while the state is ALARM;
     every cycle in alarm logs an ERROR. After the check the status tab is written alone ("keep" for every other tab:
     nothing else is rewritten, the order stays) when a data tab was written, the verdict (state, message, whether a run is
@@ -3834,6 +3852,7 @@ def sync_cycle(folder: Path, now: datetime | None = None) -> bool:
     now = now or datetime.now(timezone.utc)  # UTC like run()'s: the data window is compared with run_at as text; local time is for people (the status tab)
     (folder / SYNC_DIR).mkdir(exist_ok=True)
     old = read_sync_state(folder)
+    old.pop("hidden_by_rules", None)  # the field of before «Все каналы»: its meaning moved into channels_in_sheet, channels_in_tabs and banned
     target = sheet_target()
     if old.get("target") != target:  # the record is of another Sheet or script, or of before the target was kept: nothing it says of the tabs holds here
         old = {key: value for key, value in old.items() if key not in ("tab_hashes", "dirty")}

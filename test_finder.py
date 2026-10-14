@@ -59,6 +59,7 @@ def core(row):
 
 TAB_NAMES = ["Аномалии 1", "Аномалии 2", "Аномалии 3", "Аномалии 4"]
 TAB_KEYS = ["anomalies_1", "anomalies_2", "anomalies_3", "anomalies_4"]
+ALL_NAME, ALL_KEY = "Все каналы", "all"  # the tab of every channel found, before the four
 NO_OP_STATS = {"keywords": 0, "skipped_keywords": 0, "videos": 0, "qualified": 0, "channels": 0, "anomalies": 0,
                "new": 0, "crawled": 0, "quota_hit": True, "stale": False, "table": False, "recent": False,
                "idle": False, "tabs": [0, 0, 0, 0], "banned": 0}
@@ -1613,6 +1614,10 @@ class RunCase(unittest.TestCase):
                             (finder.stamp(NOW), cid, url(cid), subs, finder.stamp(NOW - timedelta(days=age)), source, white,
                              videos, oldest and finder.stamp(NOW - timedelta(days=oldest))))
 
+    def everything(self):
+        """«Все каналы» of the workbook, without the columns of Heat (as tab() does)."""
+        return [core(padded(r, 12 + len(HEAT_HEADER))) for r in dict(self.book())[ALL_NAME]]
+
     def tab(self, number):
         """The rows of the workbook's anomaly tab `number` (1 to 4): every channel's latest snapshot."""
         return [core(padded(r, 12 + len(HEAT_HEADER))) for r in dict(self.book())[TAB_NAMES[number - 1]]]
@@ -2734,13 +2739,13 @@ class WorkbookTest(RunCase):
         self.run_finder(["a"], LATER)
         book = self.book()
         self.assertEqual([name for name, _ in book],
-                         ["Фразы", "Подсказки", *TAB_NAMES, finder.label(finder.stamp(LATER)), finder.label(finder.stamp(NOW)), "Справка"])
+                         ["Фразы", "Подсказки", ALL_NAME, *TAB_NAMES, finder.label(finder.stamp(LATER)), finder.label(finder.stamp(NOW)), "Справка"])
         self.assertEqual([rows[0] for _, rows in book],
-                         [PHRASE_HEADER, SUGGEST_HEADER, *[with_heat(ANOMALY_HEADER)] * 4, with_heat(RUN_HEADER), with_heat(RUN_HEADER), finder.HELP_HEAD])
+                         [PHRASE_HEADER, SUGGEST_HEADER, *[with_heat(ANOMALY_HEADER)] * 5, with_heat(RUN_HEADER), with_heat(RUN_HEADER), finder.HELP_HEAD])
         active, widths = layout(self.folder / finder.TABLE)
-        self.assertEqual(active, "2")  # «Аномалии 1»
+        self.assertEqual(active, "2")  # «Все каналы»
         heat_widths = lambda widths: with_heat(widths, HEAT_WIDTHS)
-        self.assertEqual(widths, [PHRASE_WIDTHS, SUGGEST_WIDTHS, *[heat_widths(ANOMALY_WIDTHS)] * 4, heat_widths(RUN_WIDTHS), heat_widths(RUN_WIDTHS), finder.HELP_WIDTHS])
+        self.assertEqual(widths, [PHRASE_WIDTHS, SUGGEST_WIDTHS, *[heat_widths(ANOMALY_WIDTHS)] * 5, heat_widths(RUN_WIDTHS), heat_widths(RUN_WIDTHS), finder.HELP_WIDTHS])
 
     def test_a_workbook_without_any_run_opens_on_the_phrases(self):
         with closing(sqlite3.connect(self.db)) as con:
@@ -2761,8 +2766,9 @@ class WorkbookTest(RunCase):
         self.assertEqual(self.sheet(NOW), [RUN_HEADER, [*young, "1, 2"], [*new, "1, 2"]])
         for number, rows in ((1, [young, new]), (2, [young, new]), (3, []), (4, [])):  # both are young: tabs 1 and 2
             self.assertEqual([padded(r, 15) for r in self.tab(number)], [ANOMALY_HEADER, *rows], number)
+        self.assertEqual([padded(r, 15) for r in self.everything()], [ANOMALY_HEADER, young, new])  # every channel found
         with zipfile.ZipFile(self.folder / finder.TABLE) as z:
-            sheet = ET.fromstring(z.read("xl/worksheets/sheet7.xml"))  # the phrases, suggestions, four tabs, then the run
+            sheet = ET.fromstring(z.read("xl/worksheets/sheet8.xml"))  # the phrases, suggestions, «Все каналы», four tabs, then the run
         link = sheet.find(".//m:c[@r='%s3']" % chr(65 + URL), NS)  # the url comes after the columns of Heat
         self.assertEqual(link.find("m:f", NS).text, 'HYPERLINK("https://www.youtube.com/@newlofi")')
 
@@ -2818,7 +2824,7 @@ class WorkbookTest(RunCase):
         self.assertEqual([r[7] for r in self.sheet(NOW)[1:]], ["@evil", '=HYPERLINK("x")'])  # C_young scores higher
         self.assertEqual(self.phrases()[1][1], "-lofi")
         with zipfile.ZipFile(self.folder / finder.TABLE) as z:
-            for number in range(3, 8):  # the four tabs and the run
+            for number in range(3, 9):  # «Все каналы», the four tabs and the run
                 self.assertNotIn(b"<f>=", z.read("xl/worksheets/sheet%d.xml" % number))
 
     def test_only_the_newest_runs_get_a_sheet_but_the_phrases_keep_every_run(self):
@@ -2828,7 +2834,7 @@ class WorkbookTest(RunCase):
                 self.run_finder(["a"], now)
         book = self.book()
         self.assertEqual([name for name, _ in book],
-                         ["Фразы", "Подсказки", *TAB_NAMES, finder.label(finder.stamp(later2)), finder.label(finder.stamp((NOW + timedelta(days=7)))), "Справка"])
+                         ["Фразы", "Подсказки", ALL_NAME, *TAB_NAMES, finder.label(finder.stamp(later2)), finder.label(finder.stamp((NOW + timedelta(days=7)))), "Справка"])
         self.assertEqual(len(book[0][1]), 1 + 3)  # the header and one phrase row per run
         self.assertEqual(len(self.query("SELECT * FROM runs")), 3)  # the database keeps all of them
 
@@ -2840,9 +2846,10 @@ class WorkbookTest(RunCase):
         half_a_minute = NOW + timedelta(seconds=30)
         self.run_finder(["a"], half_a_minute)
         book = self.book()
-        self.assertEqual([name for name, _ in book], ["Фразы", "Подсказки", *TAB_NAMES, finder.label(finder.stamp(NOW)), "Справка"])
-        self.assertEqual({r[URL]: r[URL + 1] for r in book[6][1][1:]}["https://www.youtube.com/@newlofi"], 2600)  # the newer run's
-        self.assertEqual({r[URL]: r[URL + 1] for r in book[2][1][1:]}["https://www.youtube.com/@newlofi"], 2600)  # and its tab's
+        self.assertEqual([name for name, _ in book], ["Фразы", "Подсказки", ALL_NAME, *TAB_NAMES, finder.label(finder.stamp(NOW)), "Справка"])
+        self.assertEqual({r[URL]: r[URL + 1] for r in book[7][1][1:]}["https://www.youtube.com/@newlofi"], 2600)  # the newer run's
+        self.assertEqual({r[URL]: r[URL + 1] for r in book[2][1][1:]}["https://www.youtube.com/@newlofi"], 2600)  # and that of «Все каналы»
+        self.assertEqual({r[URL]: r[URL + 1] for r in book[3][1][1:]}["https://www.youtube.com/@newlofi"], 2600)  # and its tab's
         self.assertEqual(len(book[0][1]), 1 + 1)  # both runs are in the phrases
 
     def test_phrase_rows_show_latest_visits_active_phrases_and_cut_history(self):
@@ -3982,9 +3989,9 @@ class StarTest(RunCase):
     def test_the_four_tabs_and_the_archive_sheets_all_have_it_right_after_the_score(self):
         self.stored()
         stars = {url("C_less"): "*", url("C_equal"): None, url("C_more"): None, url("C_none"): None}
-        for number in (1, 2):
-            self.assertEqual(self.tab(number)[0][:3], ["Score", "*", "Ссылка на канал"])
-            self.assertEqual({r[2]: r[1] for r in self.tab(number)[1:]}, stars)
+        for tab in (self.everything(), self.tab(1), self.tab(2)):
+            self.assertEqual(tab[0][:3], ["Score", "*", "Ссылка на канал"])
+            self.assertEqual({r[2]: r[1] for r in tab[1:]}, stars)
         with closing(sqlite3.connect(self.db)) as con, con:  # an older run keeps its own sheet
             con.execute("UPDATE snapshots SET run_at = ?", (finder.stamp(NOW - timedelta(days=1)),))
             con.execute("UPDATE runs SET run_at = ?", (finder.stamp(NOW - timedelta(days=1)),))
@@ -3994,7 +4001,7 @@ class StarTest(RunCase):
         self.assertEqual(older[0][:3], ["Score", "*", "Ссылка на канал"])
         self.assertEqual({r[2]: r[1] for r in older[1:]}, stars)
         widths = layout(self.folder / finder.TABLE)[1]
-        self.assertEqual([w[:2] + w[URL:URL + 1] for w in widths[2:-1]], [[9, 3, 45]] * 6)  # four tabs and two run sheets
+        self.assertEqual([w[:2] + w[URL:URL + 1] for w in widths[2:-1]], [[9, 3, 45]] * 7)  # «Все каналы», four tabs and two run sheets
 
     def test_the_google_sheet_gets_the_star_in_the_same_column(self):
         self.stored()
@@ -4073,12 +4080,12 @@ class WhiteSheetTest(RunCase):
         self.assertEqual([(r[2], r[9], r[10]) for r in rows[1:]],
                          [(url("C_crawl"), "США", parent), (url("C_old_row"), None, "поиск"), (url("C_search"), None, "поиск")])
         with zipfile.ZipFile(self.folder / finder.TABLE) as z:
-            sheet = ET.fromstring(z.read("xl/worksheets/sheet7.xml"))  # the phrases, suggestions, four tabs, then the run
+            sheet = ET.fromstring(z.read("xl/worksheets/sheet8.xml"))  # the phrases, suggestions, «Все каналы», four tabs, then the run
         source = chr(65 + 10 + len(HEAT_HEADER))  # the column "Найден через"
         link = sheet.find(".//m:c[@r='%s2']" % source, NS)  # the crawled channel comes first
         self.assertEqual((link.get("t"), link.find("m:f", NS).text), ("str", 'HYPERLINK("%s")' % parent))
         self.assertEqual(sheet.find(".//m:c[@r='%s3']/m:is/m:t" % source, NS).text, "поиск")  # plain text, not a link
-        self.assertEqual(layout(self.folder / finder.TABLE)[1][6], with_heat(RUN_WIDTHS, HEAT_WIDTHS))
+        self.assertEqual(layout(self.folder / finder.TABLE)[1][7], with_heat(RUN_WIDTHS, HEAT_WIDTHS))
 
     def test_the_google_sheet_gets_the_same_columns_and_order(self):
         parent = "https://www.youtube.com/@parent"
@@ -4089,7 +4096,7 @@ class WhiteSheetTest(RunCase):
                 mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout=None: sent.append(request) or io.BytesIO(b"ok 2")):
             finder.write_table(self.folder, push=True, white_order=["США", "Германия"])
         run = json.loads(sent[0].data)["sheets"][0]  # the first call writes the first tab
-        self.assertEqual((run["name"], run["widths"]), ("Аномалии 1", with_heat(ANOMALY_WIDTHS, HEAT_WIDTHS)))
+        self.assertEqual((run["name"], run["widths"]), (ALL_NAME, with_heat(ANOMALY_WIDTHS, HEAT_WIDTHS)))
         self.assertEqual(run["rows"][0], with_heat(ANOMALY_HEADER))
         self.assertEqual([(r[2], r[9], r[10]) for r in map(core, run["rows"][1:])],
                          [('=HYPERLINK("%s")' % url("C_b"), "Германия", '=HYPERLINK("%s")' % parent),
@@ -4328,6 +4335,8 @@ class PrepareTest(unittest.TestCase):
             # NULL source: the search; NULL videos: counted as 1, so the score stays subscribers per day; no tab fits
             self.assertEqual(padded(core(padded(sheet[1], 16 + len(HEAT_HEADER))), 16), [142.9, "*", "https://x", 5000, 35, None, 7, "t", "p", None, "поиск", finder.label("2026-10-06T03:00:00+00:00")[:10], None, None, None, None])
             self.assertEqual([len(book[name]) for name in TAB_NAMES], [1, 1, 1, 1])  # the four tabs hold only a header
+            self.assertEqual(len(book[ALL_NAME]), 2)  # «Все каналы» holds the channel all the same
+            self.assertEqual(padded(core(padded(book[ALL_NAME][1], 16 + len(HEAT_HEADER))), 16), padded(core(padded(sheet[1], 16 + len(HEAT_HEADER))), 16))
 
 
 class FunnelTest(RunCase):
@@ -4625,7 +4634,7 @@ class ExcelLockTest(RunCase):
         with self.assertLogs("finder", level="INFO"):
             stats = self.run_finder(["a"], LATER)
         self.assertEqual((stats["table"], stats["idle"], stats["anomalies"], stats["quota_hit"]), (True, True, 2, False))
-        self.assertEqual([name for name, _ in self.book()], ["Фразы", "Подсказки", *TAB_NAMES, finder.label(finder.stamp(LATER)), finder.label(finder.stamp(NOW)), "Справка"])
+        self.assertEqual([name for name, _ in self.book()], ["Фразы", "Подсказки", ALL_NAME, *TAB_NAMES, finder.label(finder.stamp(LATER)), finder.label(finder.stamp(NOW)), "Справка"])
 
 
 class MainTest(unittest.TestCase):
@@ -5165,14 +5174,15 @@ class SheetsPushTest(RunCase):
         self.assertEqual(suggestions["rows"], [SUGGEST_HEADER[:-1], ["western gothic", finder.label(finder.stamp(NOW))[:10],
                                                                       2, 2, "100%", '=HYPERLINK("https://www.youtube.com/@newlofi")', 1.0]])
         self.assertEqual([(t["key"], t["name"], t["mode"], t["widths"], t["rows"][0]) for t in tabs],
-                         [(key, name, "replace", with_heat(ANOMALY_WIDTHS, HEAT_WIDTHS), with_heat(ANOMALY_HEADER)) for key, name in zip(TAB_KEYS, TAB_NAMES)])
+                         [(key, name, "replace", with_heat(ANOMALY_WIDTHS, HEAT_WIDTHS), with_heat(ANOMALY_HEADER))
+                          for key, name in zip([ALL_KEY, *TAB_KEYS], [ALL_NAME, *TAB_NAMES])])
         self.assertNotIn("Аномалии", [t["name"] for t in payload["sheets"]])  # the old single tab is gone
         young = with_heat([50, "*", '=HYPERLINK("%s")' % url("C_young"), 1800, 36, 1, 77, "v_young", "2026-09-25", "", "поиск", finder.label(finder.stamp(NOW))[:10],
                           "a (0.27 видео в сутки, архианомалия)", "", ""], [0.25, "", 0.0428, "", 1.0])  # a first sight has no trend; the reach 77 / 1800 is far below the norm
         new = with_heat([37.6, "*", '=HYPERLINK("https://www.youtube.com/@newlofi")', 2500, 47, 2, 900, 'Rain, "Lofi" & Chill',
                          "2026-09-30", "", "поиск", finder.label(finder.stamp(NOW))[:10],
                          "a (0.27 видео в сутки, архианомалия)", 1857.4, 50.0], [0.25, "", 0.36, "", 1.0])
-        self.assertEqual([t["rows"][1:] for t in tabs], [[young, new], [young, new], [], []])  # both are young
+        self.assertEqual([t["rows"][1:] for t in tabs], [[young, new], [young, new], [young, new], [], []])  # both are young: all channels, tabs 1 and 2
 
     def test_older_runs_stay_in_the_workbook_only_and_the_tabs_show_every_channels_latest(self):
         with self.assertLogs("finder", level="INFO") as logs:
@@ -5185,11 +5195,11 @@ class SheetsPushTest(RunCase):
         self.assertTrue(all(message.startswith("Подсказки: нет;") for message in suggestion_logs))
         newest = one_push([json.loads(request.data) for request, _ in self.sent[-PUSH_CALLS:]])["sheets"]
         self.assertEqual([(t["key"], t["name"], t["mode"]) for t in newest],
-                         [*[(key, name, "replace") for key, name in zip(TAB_KEYS, TAB_NAMES)],
+                         [*[(key, name, "replace") for key, name in zip([ALL_KEY, *TAB_KEYS], [ALL_NAME, *TAB_NAMES])],
                           ("lists", "Списки", "keep"), ("phrases", "Фразы", "replace"), ("suggest", "Подсказки", "replace"),
                           ("help", "Справка", "replace")])
-        self.assertEqual([[r[URL] for r in t["rows"][1:]] for t in newest[:4]],  # C_young is no longer big, but its last snapshot stays
-                         [['=HYPERLINK("%s")' % url("C_young"), '=HYPERLINK("https://www.youtube.com/@newlofi")']] * 2 + [[], []])
+        self.assertEqual([[r[URL] for r in t["rows"][1:]] for t in newest[:5]],  # C_young is no longer big, but its last snapshot stays
+                         [['=HYPERLINK("%s")' % url("C_young"), '=HYPERLINK("https://www.youtube.com/@newlofi")']] * 3 + [[], []])
 
     def test_without_an_address_and_token_nothing_is_sent(self):
         for name in ("SHEETS_URL", "SHEETS_TOKEN"):

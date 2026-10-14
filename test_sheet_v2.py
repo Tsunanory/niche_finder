@@ -22,7 +22,7 @@ SAMPLE = {"Score": 47.0, "*": "", "Heat": 0.763, "Разгон": None, "Охва
           "Всего видео": 6, "Просмотры топ-видео": 90071, "Название топ-видео": "Rain", "Дата топ-видео": "2026-09-24",
           "Белый список ЦА": "США", "Найден через": "поиск", "Дата добавления": "2026-10-10",
           "Найден фразами": "a (1 видео в сутки)", "Score по просмотрам": 1046.6, "Лайков на 1000 просмотров": 0.5}
-CODE_HEADS = {**{key: finder.ANOMALY_HEAD for key, *_ in finder.ANOMALY_TABS}, "phrases": finder.PHRASE_HEAD,
+CODE_HEADS = {**{key: finder.ANOMALY_HEAD for key, _ in finder.CHANNEL_TABS}, "phrases": finder.PHRASE_HEAD,
               "suggest": finder.SUGGEST_HEAD, "help": finder.HELP_HEAD}
 WAITING = "В поиске с"  # the auto-keys column: in the code, listed as pending, not yet approved by the owner
 WAITING_SAID = "Новая колонка «%s» (вкладка «Подсказки») ждёт одобрения владельца: в Google-таблицу не попадает" % WAITING
@@ -40,7 +40,7 @@ def workbook(anomaly_head=None, suggest_head=None):
     suggest = suggest_head or finder.SUGGEST_HEAD
     return [("Фразы", finder.PHRASE_WIDTHS, [finder.PHRASE_HEAD, [None] * len(finder.PHRASE_HEAD)]),
             ("Подсказки", finder.SUGGEST_WIDTHS, [suggest, ["term"] * len(suggest)]),
-            *(anomaly_sheet(head, name) for _, name, _, _ in finder.ANOMALY_TABS)]
+            *(anomaly_sheet(head, name) for _, name in finder.CHANNEL_TABS)]  # «Все каналы», then the four tabs
 
 
 def body_of(bodies, key):
@@ -93,7 +93,7 @@ class HelpTest(unittest.TestCase):
         self.assertEqual((name, rows[0], len(widths)), ("Справка", finder.HELP_HEAD, len(finder.HELP_HEAD)))
         self.assertEqual(len(rows) - 1, sum(len(columns) for columns in finder.COLUMN_HELP.values()))
         self.assertTrue(all(len(row) == len(finder.HELP_HEAD) for row in rows))
-        heat = next(row for row in rows if row[:2] == ["Аномалии 1–4", "Heat"])
+        heat = next(row for row in rows if row[:2] == ["Все каналы, Аномалии 1–4", "Heat"])
         self.assertEqual(heat[2:], list(finder.COLUMN_HELP["anomalies"]["Heat"]))
         self.assertIn(["Фразы", "key_score", *finder.COLUMN_HELP["phrases"]["key_score"]], rows)
 
@@ -238,7 +238,7 @@ class LockPushTest(SheetCase):
             finder.sheet_bodies(sheets)  # a second push of the run: not said again
         said = [r.getMessage() for r in logs.records]
         self.assertEqual(said, ["Новая колонка «%s» (вкладка «%s») ждёт одобрения владельца: в Google-таблицу не попадает" % (fake, name)
-                                for name in ("Аномалии 1", "Аномалии 2", "Аномалии 3", "Аномалии 4")] + [WAITING_SAID])
+                                for name in ("Все каналы", "Аномалии 1", "Аномалии 2", "Аномалии 3", "Аномалии 4")] + [WAITING_SAID])
         clean = finder.sheet_bodies(workbook())
         self.assertEqual(bodies, clean)  # nothing of the new column, and no other column moved
         self.assertTrue(all(fake not in b["rows"][0] for b in bodies if b["mode"] != "keep"))
@@ -263,7 +263,7 @@ class LockPushTest(SheetCase):
             body = body_of(finder.sheet_bodies(workbook(head)), "anomalies_1")
         self.assertEqual([r.getMessage() for r in logs.records],
                          ["Колонка «Heat» (вкладка «%s») одобрена, но скрипт её больше не делает: в Google-таблице она пустая" % name
-                          for name in ("Аномалии 1", "Аномалии 2", "Аномалии 3", "Аномалии 4")] + [WAITING_SAID])
+                          for name in ("Все каналы", "Аномалии 1", "Аномалии 2", "Аномалии 3", "Аномалии 4")] + [WAITING_SAID])
         whole = body_of(finder.sheet_bodies(workbook()), "anomalies_1")
         place = finder.ANOMALY_HEAD.index(gone)
         self.assertEqual(body["rows"][0], finder.ANOMALY_HEAD)
@@ -337,7 +337,7 @@ class BodyTest(SheetCase):
     def test_the_tabs_go_in_the_order_the_owner_sees_them(self):
         bodies = finder.sheet_bodies(workbook())
         self.assertEqual([(b["key"], b["name"], b["mode"]) for b in bodies],
-                         [("anomalies_1", "Аномалии 1", "replace"), ("anomalies_2", "Аномалии 2", "replace"),
+                         [("all", "Все каналы", "replace"), ("anomalies_1", "Аномалии 1", "replace"), ("anomalies_2", "Аномалии 2", "replace"),
                           ("anomalies_3", "Аномалии 3", "replace"), ("anomalies_4", "Аномалии 4", "replace"),
                           ("lists", "Списки", "keep"), ("phrases", "Фразы", "replace"), ("suggest", "Подсказки", "replace"),
                           ("help", "Справка", "replace")])
@@ -363,7 +363,7 @@ class BodyTest(SheetCase):
 
     def test_the_body_is_built_without_the_network(self):
         with mock.patch.object(finder.urllib.request, "urlopen", side_effect=AssertionError("network")):
-            self.assertEqual(len(finder.sheet_bodies(workbook())), 8)
+            self.assertEqual(len(finder.sheet_bodies(workbook())), 9)
 
     def test_the_share_goes_out_as_a_percent_text_and_the_counts_as_numbers(self):
         head = finder.SUGGEST_HEAD
@@ -431,7 +431,7 @@ class DataTest(T.RunCase):
         names = [name for name, _ in book]
         self.assertEqual(names[-1], "Справка")
         heads = {name: rows[0] for name, rows in book}
-        made = {**{key: heads[name] for key, name, _, _ in finder.ANOMALY_TABS}, "phrases": heads["Фразы"],
+        made = {**{key: heads[name] for key, name in finder.CHANNEL_TABS}, "phrases": heads["Фразы"],
                 "suggest": heads["Подсказки"], "help": heads["Справка"]}
         unasked = [(key, h) for key, head in made.items() for h in head if h not in CONFIG[key]["approved"] + CONFIG[key]["pending"]]
         self.assertEqual(unasked, [], ASK_THE_OWNER % ", ".join("«%s» (%s)" % (h, k) for k, h in unasked))

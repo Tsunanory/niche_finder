@@ -29,6 +29,7 @@ LINK = finder.ANOMALY_HEAD.index("Ссылка на канал")
 SUBS = finder.ANOMALY_HEAD.index("Подписчики")
 AGE = finder.ANOMALY_HEAD.index("Возраст (дни)")
 ADDED = finder.ANOMALY_HEAD.index("Дата добавления")
+ALL = "Все каналы"  # the tab of every channel ever found (T8); written out here, not taken from finder, so a rename there fails a test
 
 
 def cid(letter):
@@ -95,7 +96,7 @@ class FullTableTest(unittest.TestCase):
 
     def tabs(self, **kwargs):
         sheets = finder.build_sheets(self.db, now=NOW, **kwargs)
-        return sheets, [rows for _, _, rows in sheets[2:6]]
+        return sheets, [rows for _, _, rows in sheets[3:7]]
 
     def test_every_channel_stands_on_its_tabs_even_when_the_newest_run_did_not_check_it(self):
         _, tabs = self.tabs()
@@ -121,14 +122,14 @@ class FullTableTest(unittest.TestCase):
     def test_the_run_sheets_are_unchanged_and_the_tabs_are_not_limited_by_max_run_sheets(self):
         with mock.patch.object(finder, "MAX_RUN_SHEETS", 1):
             sheets, tabs = self.tabs()
-        runs = sheets[6:-1]
+        runs = sheets[7:-1]
         self.assertEqual([name for name, _, _ in runs], [finder.label(finder.stamp(self.third))])
         self.assertEqual(urls_of(runs[0][2]), sorted([url("C"), url("D")]))  # that run's own channels only
         self.assertEqual(len(tabs[0]) - 1, 3)
 
     def test_the_run_sheets_still_list_each_runs_channels(self):
         sheets, _ = self.tabs()
-        by_name = {name: rows for name, _, rows in sheets[6:-1]}
+        by_name = {name: rows for name, _, rows in sheets[7:-1]}
         self.assertEqual(urls_of(by_name[finder.label(finder.stamp(self.first))]), sorted([url("A"), url("B")]))
         self.assertEqual(urls_of(by_name[finder.label(finder.stamp(self.second))]), [url("A")])
 
@@ -140,7 +141,7 @@ class FullTableTest(unittest.TestCase):
             sheets, tabs = self.tabs(banned=banned)
         self.assertEqual(urls_of(tabs[0]), sorted([url("A"), url("C"), "https://www.youtube.com/@Other"]))
         self.assertEqual(urls_of(tabs[1]), urls_of(tabs[0]))
-        by_name = {name: rows for name, _, rows in sheets[6:-1]}  # the run sheets of the workbook keep every row
+        by_name = {name: rows for name, _, rows in sheets[7:-1]}  # the run sheets of the workbook keep every row
         self.assertIn(url("B"), urls_of(by_name[finder.label(finder.stamp(self.first))]))
         self.assertIn("https://www.youtube.com/@Lofi.Girl", urls_of(by_name[finder.label(finder.stamp(self.third))]))
 
@@ -148,6 +149,104 @@ class FullTableTest(unittest.TestCase):
         make_db(self.db, (self.third, "E", {"link": "https://www.youtube.com/@Lofi.Girl"}))
         _, tabs = self.tabs(banned=["@LOFI.GIRL"])
         self.assertNotIn("https://www.youtube.com/@Lofi.Girl", urls_of(tabs[0]))
+
+
+class AllChannelsTabTest(unittest.TestCase):
+    """T8: «Все каналы» holds every channel ever found, whatever its age or video count; the four tabs are a subset."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Path(self.tmp.name) / "finder.db"
+        self.first, self.second = NOW - timedelta(days=3), NOW
+        make_db(self.db,
+                (self.first, "A", {"subs": 2000}), (self.second, "A", {"subs": 3000, "age": 22}),  # checked twice
+                (self.first, "B", {}),                                    # on tabs 1 and 2, not checked again
+                (self.second, "L", {"videos": 400}),                      # more long videos than any tab takes
+                (self.second, "N", {"videos": None}),                     # a row of before v4: no count at all
+                (self.second, "O", {"old": True, "videos": 400}))         # old, and too many videos for tab 3 or 4
+
+    def sheets(self, **kwargs):
+        return finder.build_sheets(self.db, now=NOW, **kwargs)
+
+    def test_it_is_the_first_sheet_after_phrases_and_suggestions_and_before_the_four_tabs(self):
+        sheets = self.sheets()
+        self.assertEqual([name for name, _, _ in sheets[:7]],
+                         ["Фразы", "Подсказки", ALL, "Аномалии 1", "Аномалии 2", "Аномалии 3", "Аномалии 4"])
+        name, widths, rows = sheets[2]
+        self.assertEqual((widths, rows[0]), (finder.ANOMALY_WIDTHS, finder.ANOMALY_HEAD))
+        self.assertEqual(sheets[-1][0], finder.HELP_TAB)
+
+    def test_a_channel_that_fits_none_of_the_four_tabs_is_on_it(self):
+        sheets = self.sheets()
+        self.assertEqual(urls_of(sheets[2][2]), sorted(url(letter) for letter in "ABLNO"))
+        on_tabs = {row[LINK] for _, _, rows in sheets[3:7] for row in rows[1:]}
+        self.assertEqual(on_tabs, {url("A"), url("B")})  # L (400 videos), N (no count) and O fit no tab
+
+    def test_it_holds_one_row_per_channel_its_latest_snapshot(self):
+        rows = self.sheets()[2][2]
+        links = [row[LINK] for row in rows[1:]]
+        self.assertEqual(len(links), len(set(links)))
+        by = {row[LINK]: row for row in rows[1:]}
+        self.assertEqual((by[url("A")][SUBS], by[url("A")][AGE]), (3000, 22))  # the second snapshot, against its own run
+        self.assertEqual(by[url("A")][ADDED], finder.label(finder.stamp(self.first))[:10])  # the channel's first day
+
+    def test_it_is_sorted_like_the_four_tabs_and_every_row_of_a_tab_is_a_row_of_it(self):
+        sheets = self.sheets()
+        everything = sheets[2][2]
+        scores = [row[0] for row in everything[1:]]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        for _, _, rows in sheets[3:7]:
+            self.assertTrue(all(row in everything[1:] for row in rows[1:]))
+
+    def test_a_banned_channel_is_not_on_it_by_id_nor_by_handle(self):
+        make_db(self.db, (self.second, "E", {"link": "https://www.youtube.com/@Lofi.Girl"}))
+        banned = ["https://www.youtube.com/@LOFI.girl/videos", cid("L"), "not a channel"]
+        with mock.patch.object(finder, "api", side_effect=AssertionError("network")):
+            sheets = self.sheets(banned=banned)
+        self.assertEqual(urls_of(sheets[2][2]), sorted(url(letter) for letter in "ABNO"))
+
+    def test_a_database_with_no_run_has_no_such_tab_either(self):
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("DELETE FROM snapshots")
+            con.execute("DELETE FROM runs")
+        self.assertEqual([name for name, _, _ in self.sheets()], ["Фразы", "Подсказки", finder.HELP_TAB])
+
+    def test_the_sheet_body_starts_with_it_and_every_one_tab_call_keeps_that_order(self):
+        bodies = finder.sheet_bodies(self.sheets())
+        self.assertEqual([(b["key"], b["name"]) for b in bodies][:6],
+                         [("all", ALL), ("anomalies_1", "Аномалии 1"), ("anomalies_2", "Аномалии 2"),
+                          ("anomalies_3", "Аномалии 3"), ("anomalies_4", "Аномалии 4"), ("lists", "Списки")])
+        self.assertEqual(finder.SHEET_TABS[0], ("all", ALL))
+        for body in bodies:
+            if body["mode"] != "keep":
+                self.assertEqual([t["key"] for t in finder.lone_call(bodies, body)["sheets"]], [b["key"] for b in bodies])
+        everything, first = bodies[0], bodies[1]
+        for field in ("widths", "formats", "notes"):  # the same columns, formats and header notes as the four tabs
+            self.assertEqual(everything[field], first[field])
+        self.assertEqual(len(everything["rows"]), 6)  # the head and five channels
+
+    def test_its_columns_are_the_columns_of_the_four_tabs_and_it_shares_their_help(self):
+        config = json.loads((REPO / "sheet_columns.json").read_text(encoding="utf-8"))["tabs"]
+        self.assertEqual(config["all"], config["anomalies_1"])
+        for key, *_ in finder.ANOMALY_TABS:
+            self.assertEqual(config["all"], config[key])
+        self.assertEqual(finder.TAB_GROUPS["all"], "anomalies")
+        self.assertEqual(finder.HELP_TITLES["anomalies"], "Все каналы, Аномалии 1–4")
+
+    def test_the_help_says_what_each_kind_of_tab_holds(self):
+        everything = " ".join(finder.COLUMN_HELP["anomalies"]["Всего видео"])
+        self.assertIn("«Все каналы»", everything)
+        self.assertIn("«Все каналы»", finder.COLUMN_HELP["help"]["Вкладка"][1])
+        self.assertIn("«Все каналы»", finder.__doc__)
+
+    def test_the_workbook_opens_on_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            make_db(folder / "finder.db", (NOW, "A", {}))
+            with mock.patch.object(finder, "write_xlsx") as write_xlsx:
+                finder.write_table(folder, now=NOW)
+            self.assertEqual(write_xlsx.call_args.args[1][write_xlsx.call_args.args[2]][0], ALL)
 
 
 class BuildWithoutWritingTest(unittest.TestCase):
@@ -168,7 +267,7 @@ class BuildWithoutWritingTest(unittest.TestCase):
                 self.assertTrue(finder.write_table(folder, push=True, now=NOW))
             self.assertEqual(write_xlsx.call_args.args[0], folder / finder.TABLE)
             self.assertEqual(write_xlsx.call_args.args[1], finder.build_sheets(folder / "finder.db", now=NOW))
-            self.assertEqual(write_xlsx.call_args.args[2], 2)  # it opens on «Аномалии 1»
+            self.assertEqual(write_xlsx.call_args.args[2], 2)  # it opens on «Все каналы»
             push.assert_called_once_with(write_xlsx.call_args.args[1])
 
     def test_write_table_passes_the_black_list_of_channels_to_the_tabs(self):
@@ -354,16 +453,19 @@ class ReadSheetLinksTest(unittest.TestCase):
                 return err, seen
 
     def book(self, **tabs):
-        """A Google-shaped workbook of the four anomaly tabs, `a1=[...rows]`..., with the other tabs of the real Sheet after them."""
-        rows = {name: tabs.get("a%d" % n, [HEAD]) for n, (_, name, _, _) in enumerate(finder.ANOMALY_TABS, 1)}
+        """A Google-shaped workbook of «Все каналы» (`everything=[...rows]`) and the four anomaly tabs, `a1=[...rows]`..., with
+        the other tabs of the real Sheet after them."""
+        rows = {ALL: tabs.get("everything", [HEAD]),
+                **{name: tabs.get("a%d" % n, [HEAD]) for n, (_, name, _, _) in enumerate(finder.ANOMALY_TABS, 1)}}
         return google_book([*rows.items(), ("Списки", [["Фразы"], ["lofi"]]), ("Справка", [["Вкладка", "Колонка"]])])
 
-    def test_it_reads_the_four_tabs_from_one_xlsx_download_and_collects_the_normalised_links(self):
-        answer = self.book(a1=[HEAD, [1.5, "https://www.youtube.com/@A/", 10], [2, "https://www.youtube.com/@b", 11],
+    def test_it_reads_the_five_tabs_from_one_xlsx_download_and_collects_the_normalised_links(self):
+        answer = self.book(everything=[HEAD, [1, "https://www.youtube.com/@Z", 1]], a1=[HEAD, [1.5, "https://www.youtube.com/@A/", 10], [2, "https://www.youtube.com/@b", 11],
                                [3, None, None], [4]],
                            a3=[HEAD, [9, "https://www.youtube.com/@Old", 5]])
         found, seen = self.read(answer)
-        self.assertEqual(found, {"Аномалии 1": {"https://www.youtube.com/@a", "https://www.youtube.com/@b"}, "Аномалии 2": set(),
+        self.assertEqual(found, {ALL: {"https://www.youtube.com/@z"},
+                                 "Аномалии 1": {"https://www.youtube.com/@a", "https://www.youtube.com/@b"}, "Аномалии 2": set(),
                                  "Аномалии 3": {"https://www.youtube.com/@old"}, "Аномалии 4": set()})
         self.assertEqual(len(seen), 1)
         request, timeout = seen[0]
@@ -373,35 +475,51 @@ class ReadSheetLinksTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "t.xlsx"
             finder.write_xlsx(path, [(name, [10, 10, 10], [HEAD, [1, "https://www.youtube.com/@Z/", 5]] if n == 1 else [HEAD])
-                                     for n, (_, name, _, _) in enumerate(finder.ANOMALY_TABS, 1)])
+                                     for n, name in enumerate([ALL, *(name for _, name, _, _ in finder.ANOMALY_TABS)], 1)])
             found, _ = self.read(path.read_bytes())
-        self.assertEqual(found["Аномалии 1"], {"https://www.youtube.com/@z"})
+        self.assertEqual(found[ALL], {"https://www.youtube.com/@z"})
+        self.assertEqual(found["Аномалии 1"], set())
         self.assertEqual(found["Аномалии 4"], set())
 
     def test_a_tab_the_owner_renamed_is_read_by_its_place_not_as_the_first_tab(self):
         """The old name-only read gave a renamed «Аномалии 4» the links of «Аномалии 1», so a channel that was only on
         tab 4 was never compared and the check said it was missing for ever."""
-        answer = google_book([("Аномалии 1", [HEAD, [1, "https://www.youtube.com/@young", 1]]), ("Аномалии 2", [HEAD]),
-                              ("Аномалии 3", [HEAD]), ("Старые каналы", [HEAD, [2, "https://www.youtube.com/@old", 2]]),
-                              ("Списки", [["Фразы"]])])
+        answer = google_book([(ALL, [HEAD]), ("Аномалии 1", [HEAD, [1, "https://www.youtube.com/@young", 1]]),
+                              ("Аномалии 2", [HEAD]), ("Аномалии 3", [HEAD]),
+                              ("Старые каналы", [HEAD, [2, "https://www.youtube.com/@old", 2]]), ("Списки", [["Фразы"]])])
         found, _ = self.read(answer)
         self.assertEqual(found["Аномалии 1"], {"https://www.youtube.com/@young"})
         self.assertEqual(found["Аномалии 4"], {"https://www.youtube.com/@old"})
 
+    def test_all_channels_is_found_by_its_name_and_else_by_its_place_the_first_tab(self):
+        link = lambda n: [HEAD, [1, "https://www.youtube.com/@t%d" % n, 1]]
+        by_name = google_book([("Что-то", link(9)), ("Аномалии 1", link(1)), (ALL, link(0)), ("Аномалии 2", link(2))])
+        found, _ = self.read(by_name)
+        self.assertEqual(found[ALL], {"https://www.youtube.com/@t0"})  # the name wins over the place
+        found, _ = self.read(google_book([("Все ссылки", link(0)), ("Аномалии 1", link(1))]))  # renamed by the owner
+        self.assertEqual((found[ALL], found["Аномалии 1"]), ({"https://www.youtube.com/@t0"}, {"https://www.youtube.com/@t1"}))
+        found, _ = self.read(google_book([("Аномалии 1", link(1))]))  # a Sheet of before «Все каналы» was added: the place is the first tab
+        self.assertEqual(found[ALL], {"https://www.youtube.com/@t1"})
+
+    def test_all_channels_without_the_link_column_is_a_read_failure_too(self):
+        err, _ = self.read(google_book([(ALL, [["Score", "Подписчики"], [1, 2]])]))
+        self.assertIsInstance(err, finder.SyncAlarm)
+        self.assertIn(ALL, str(err))
+
     def test_a_tab_found_by_its_name_stays_right_when_another_tab_is_put_before_it(self):
+        names = [ALL, *(name for _, name, _, _ in finder.ANOMALY_TABS)]
         answer = google_book([("Копия Аномалии 1", [HEAD, [1, "https://www.youtube.com/@copy", 1]]),
-                              *[(name, [HEAD, [1, "https://www.youtube.com/@t%d" % n, 1]])
-                                for n, (_, name, _, _) in enumerate(finder.ANOMALY_TABS, 1)]])
+                              *[(name, [HEAD, [1, "https://www.youtube.com/@t%d" % n, 1]]) for n, name in enumerate(names)]])
         found, _ = self.read(answer)
         self.assertEqual({name: sorted(links) for name, links in found.items()},
-                         {name: ["https://www.youtube.com/@t%d" % n] for n, (_, name, _, _) in enumerate(finder.ANOMALY_TABS, 1)})
+                         {name: ["https://www.youtube.com/@t%d" % n] for n, name in enumerate(names)})
 
     def test_a_sheet_with_fewer_tabs_holds_nothing_on_the_missing_ones(self):
-        found, _ = self.read(google_book([("Аномалии 1", [HEAD, [1, "https://www.youtube.com/@a", 1]])]))
-        self.assertEqual(found, {"Аномалии 1": {"https://www.youtube.com/@a"}, "Аномалии 2": set(), "Аномалии 3": set(),
-                                 "Аномалии 4": set()})
+        found, _ = self.read(google_book([(ALL, [HEAD, [1, "https://www.youtube.com/@a", 1]])]))
+        self.assertEqual(found, {ALL: {"https://www.youtube.com/@a"}, "Аномалии 1": set(), "Аномалии 2": set(),
+                                 "Аномалии 3": set(), "Аномалии 4": set()})
         found, _ = self.read(google_book([("Sheet1", [])]))  # a Sheet made a minute ago: one empty tab
-        self.assertEqual(found, {name: set() for _, name, _, _ in finder.ANOMALY_TABS})
+        self.assertEqual(found, {name: set() for name in [ALL, *(name for _, name, _, _ in finder.ANOMALY_TABS)]})
 
     def test_an_emptied_tab_holds_no_links_so_the_next_push_can_repair_it(self):
         """The script clears a tab before it writes it: if it dies in between, or somebody clears the tab, the tab has no
@@ -444,13 +562,14 @@ UNSET = object()
 DATA_TABS = [key for key, _ in finder.SHEET_TABS if key != "lists"]  # the tabs a push writes, one call each: "Списки" is only kept
 REAL_READ = finder.read_sheet_links  # SyncCase swaps both reads for the fake Sheet's; a few tests put them back
 REAL_SHEET = finder.read_sheet
+LINK_KEYS = ["all", *(key for key, *_ in finder.ANOMALY_TABS)]  # the tabs with a column of channel links: the rest are counted by rows
 
 
 class FakeSheet:
-    """The Google Sheet as the sync sees it: what the pushes leave in the four tabs, and what a read of them says."""
+    """The Google Sheet as the sync sees it: what the pushes leave in «Все каналы» and the four tabs, and what a read of them says."""
 
     def __init__(self):
-        self.tabs = {name: set() for _, name, _, _ in finder.ANOMALY_TABS}
+        self.tabs = {name: set() for name in [ALL, *(name for _, name, _, _ in finder.ANOMALY_TABS)]}
         self.calls = []  # every body that went through sheets_call
         self.answer = "ok 5"  # what the script answers; None = no network
         self.answers = {}  # {tab key: the answer to the call that writes that tab}, over `answer`
@@ -465,7 +584,7 @@ class FakeSheet:
         self.rows = {}  # {tab name: how many rows with text it holds} of «Фразы», «Подсказки», «Справка»; a deleted tab is missing
 
     def export(self):
-        """The Sheet as Google's xlsx export: the four anomaly tabs in their places (a renamed one under its new name),
+        """The Sheet as Google's xlsx export: «Все каналы» and the four anomaly tabs in their places (a renamed one under its new name),
         then «Списки». Nothing here is a fallback to the first tab: that is what gviz does, an export does not."""
         return google_book([(self.renamed.get(name, name), [HEAD, *([1, link] for link in sorted(links))])
                             for name, links in self.tabs.items()] + [("Списки", [["Фразы"], ["lofi"]])]
@@ -480,8 +599,8 @@ class FakeSheet:
         answer = self.answers.get(tab["key"], self.answer)
         if self.lands and ((answer is not None and answer.startswith("ok")) or tab["key"] in self.lands_anyway):
             self.pending = {**(self.pending or {}), **{t["name"]: {finder.norm_link(r[t["rows"][0].index(finder.LINK_HEADER)]) for r in t["rows"][1:]}
-                                                       for t in data if t["key"].startswith("anomalies_")}}
-            self.rows.update({t["name"]: filled(t) for t in data if not t["key"].startswith("anomalies_")})
+                                                       for t in data if t["key"] in LINK_KEYS}}
+            self.rows.update({t["name"]: filled(t) for t in data if t["key"] not in LINK_KEYS})
             self.lag_left = self.lag
             if not self.lag:
                 self.tabs.update(self.pending)
@@ -599,12 +718,15 @@ class SyncOkTest(SyncCase):
         self.assertEqual(self.written(), DATA_TABS)  # one call a tab, then the status call
         self.assertEqual(len(self.sheet.calls), len(DATA_TABS) + 1)
         self.assertEqual(len(self.status_calls()), 1)
-        self.assertEqual(self.sheet.calls[0]["sheets"][0]["key"], "anomalies_1")
+        self.assertEqual(self.sheet.calls[0]["sheets"][0]["key"], "all")  # the first tab of the Sheet is the first one written
+        self.assertEqual(self.sheet.tabs[ALL], {url("A").casefold(), url("B").casefold()})
         self.assertEqual(self.sheet.tabs["Аномалии 1"], {url("A").casefold()})
         self.assertEqual(self.sheet.tabs["Аномалии 3"], {url("B").casefold()})
         state = self.state()
         self.assertEqual((state["state"], state["message"]), ("OK", ""))
-        self.assertEqual((state["channels_in_db"], state["channels_in_tabs"], state["hidden_by_rules"]), (2, 2, 0))
+        self.assertEqual((state["channels_in_db"], state["channels_in_sheet"], state["channels_in_tabs"], state["banned"]),
+                         (2, 2, 2, 0))
+        self.assertNotIn("hidden_by_rules", state)
         self.assertEqual(sorted(state["tab_hashes"]), sorted(DATA_TABS))
         self.assertEqual(state["dirty"], {})
         self.assertNotIn("payload_hash", state)
@@ -619,8 +741,9 @@ class SyncOkTest(SyncCase):
         self.assertEqual((sync["name"], sync["mode"], sync["rows"][0], sync["formats"], sync["widths"]),
                          ("Синхронизация", "replace", ["Что", "Значение"], ["@", "@"], finder.SYNC_WIDTHS))
         self.assertEqual([r[0] for r in sync["rows"][1:]],
-                         ["Состояние", "Проверено", "Последняя удачная выгрузка", "Каналов в базе", "Каналов на вкладках",
-                          "Не показаны правилами вкладок", "Прогон", "Следующая отметка не позже"])
+                         ["Состояние", "Проверено", "Последняя удачная выгрузка", "Каналов в базе", "Каналов в таблице",
+                          "Из них на вкладках «Аномалии 1–4»", "В чёрном списке каналов (не показаны)", "Прогон",
+                          "Следующая отметка не позже"])
         self.assertEqual(len(sync["notes"]), 2)
         self.assertTrue(all(len(r) == 2 for r in sync["rows"]))
         self.assertEqual([(t["key"], t["name"], t["mode"]) for t in status["sheets"][:-1]],
@@ -713,7 +836,8 @@ class SyncOkTest(SyncCase):
         self.add_channels("C")
         since = len(self.sheet.calls)
         self.assertTrue(self.cycle(minutes=2))
-        self.assertEqual(self.written(since), ["anomalies_1", "anomalies_2"])  # a young channel: those two tabs, no other
+        self.assertEqual(self.written(since), ["all", "anomalies_1", "anomalies_2"])  # a young channel: all channels and those two tabs, no other
+        self.assertIn(url("C").casefold(), self.sheet.tabs[ALL])
         self.assertIn(url("C").casefold(), self.sheet.tabs["Аномалии 1"])
         self.assertEqual(self.state()["channels_in_db"], 3)
 
@@ -738,18 +862,55 @@ class SyncOkTest(SyncCase):
         (self.folder / "finder.db").unlink()
         db.rename(self.folder / "finder.db")
         digest = hashlib.sha256((self.folder / "finder.db").read_bytes()).hexdigest()
-        self.assertTrue(self.cycle())  # a row of before v4 fits no tab: counted as hidden, not an error
+        self.assertTrue(self.cycle())  # a row of before v4 fits no anomaly tab: it is on «Все каналы», not an error
         self.assertEqual(hashlib.sha256((self.folder / "finder.db").read_bytes()).hexdigest(), digest)
-        self.assertEqual((self.state()["channels_in_db"], self.state()["hidden_by_rules"]), (1, 1))
+        state = self.state()
+        self.assertEqual((state["channels_in_db"], state["channels_in_sheet"], state["channels_in_tabs"]), (1, 1, 0))
+        self.assertEqual(self.sheet.tabs[ALL], {url("A").casefold()})
 
-    def test_channels_that_fit_no_tab_are_counted_apart_and_so_are_the_banned(self):
-        self.add_channels("H", videos=None)  # a row of before v4: no tab
+    def test_a_channel_that_fits_no_anomaly_tab_is_on_all_channels_and_the_banned_one_is_nowhere(self):
+        self.add_channels("H", videos=None)  # a row of before v4: no anomaly tab
+        self.add_channels("M", videos=400)   # too many videos for any tab
+        self.add_channels("X")
+        self.lists["channels"] = [cid("X")]
+        self.assertTrue(self.cycle())
+        self.assertEqual(self.sheet.tabs[ALL], {url(letter).casefold() for letter in "ABHM"})
+        self.assertEqual(set().union(*(links for name, links in self.sheet.tabs.items() if name != ALL)),
+                         {url("A").casefold(), url("B").casefold()})
+        self.assertNotIn(url("X").casefold(), set().union(*self.sheet.tabs.values()))
+
+    def test_the_status_counts_the_channels_in_the_base_the_table_the_tabs_and_the_black_list(self):
+        self.add_channels("H", videos=None)
+        self.add_channels("M", videos=400)
         self.add_channels("X")
         self.lists["channels"] = [cid("X")]
         self.assertTrue(self.cycle())
         state = self.state()
-        self.assertEqual((state["channels_in_db"], state["channels_in_tabs"], state["hidden_by_rules"]), (4, 2, 1))
-        self.assertNotIn(url("X").casefold(), set().union(*self.sheet.tabs.values()))
+        self.assertEqual((state["channels_in_db"], state["channels_in_sheet"], state["channels_in_tabs"], state["banned"]),
+                         (5, 4, 2, 1))
+        self.assertNotIn("hidden_by_rules", state)
+        status = status_of(self.sheet.calls[-1])
+        self.assertEqual((status["Каналов в базе"], status["Каналов в таблице"], status["Из них на вкладках «Аномалии 1–4»"],
+                          status["В чёрном списке каналов (не показаны)"]), ("5", "4", "2", "1"))
+        self.assertNotIn("Каналов на вкладках", status)
+        self.assertNotIn("Не показаны правилами вкладок", status)
+
+    def test_an_old_state_file_loses_the_field_the_new_ones_replace(self):
+        self.cycle()
+        state = self.state()
+        state["hidden_by_rules"] = 3
+        (self.folder / "sync" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        self.cycle(minutes=2)
+        self.assertNotIn("hidden_by_rules", self.state())
+
+    def test_a_channel_on_all_channels_only_is_pushed_and_checked_there(self):
+        """A found channel that no anomaly tab takes (400 videos) used to be outside every check."""
+        self.cycle()
+        self.add_channels("M", videos=400)
+        since = len(self.sheet.calls)
+        self.assertTrue(self.cycle(minutes=2))
+        self.assertEqual(self.written(since), ["all"])  # no anomaly tab changed
+        self.assertIn(url("M").casefold(), self.sheet.tabs[ALL])
 
     def test_the_lists_the_black_list_of_ta_and_the_auto_keys_reach_the_build(self):
         with closing(sqlite3.connect(self.folder / "finder.db")) as con, con:
@@ -800,6 +961,48 @@ class SyncAlarmTest(SyncCase):
         self.assertTrue(message.startswith("в базе нет 2 каналов, которые уже есть в таблице ("), message)
         self.assertTrue(message.endswith("): база потеряла историю, нужна починка"), message)
         self.assertIn(url("Z").casefold(), message)
+
+    def test_the_guard_reads_all_channels_too(self):
+        self.sheet.tabs[ALL] = {url("A").casefold(), url("Z").casefold()}  # only «Все каналы» holds Z, and the database has not heard of it
+        with self.assertLogs("finder", level="ERROR"):
+            self.assertFalse(self.cycle())
+        self.assertEqual(self.data_pushes(), [])
+        message = self.alarm_file()
+        self.assertTrue(message.startswith("в базе нет 1 каналов, которые уже есть в таблице ("), message)
+        self.assertIn(url("Z").casefold(), message)
+
+    def test_a_channel_missing_from_all_channels_is_the_alarm_and_the_tab_is_rewritten_alone_next_cycle(self):
+        self.cycle()
+        self.sheet.tabs[ALL] = {url("A").casefold()}  # somebody deleted the row of B
+        since = len(self.sheet.calls)
+        with self.assertLogs("finder", level="ERROR"):
+            self.assertFalse(self.cycle(minutes=2))
+        self.assertEqual(self.written(since), [])  # found out: the alarm first, the repair is next cycle's
+        self.assertEqual(self.alarm_file(), "найдено, но нет в таблице: 1 каналов: " + url("B").casefold())
+        self.assertEqual(self.state()["dirty"], {"all": 1})
+        since = len(self.sheet.calls)
+        self.assertTrue(self.cycle(minutes=4))
+        self.assertEqual(self.written(since), ["all"])  # that tab, no other
+        self.assertIsNone(self.alarm_file())
+        self.assertEqual(self.state()["dirty"], {})
+        self.assertEqual(self.sheet.tabs[ALL], {url("A").casefold(), url("B").casefold()})
+
+    def test_a_channel_that_only_all_channels_would_hold_is_an_alarm_when_the_sheet_never_shows_it(self):
+        self.sheet.lands = False
+        self.add_channels("M", videos=400)  # on no anomaly tab
+        with self.assertLogs("finder", level="ERROR"):
+            self.assertFalse(self.cycle())
+        message = self.alarm_file()
+        self.assertTrue(message.startswith("найдено, но нет в таблице: 3 каналов: "), message)
+        self.assertIn(url("M").casefold(), message)
+        self.assertEqual(self.state()["dirty"], {"all": 1, **{key: 1 for key, *_ in finder.ANOMALY_TABS}})
+
+    def test_without_approved_columns_for_all_channels_the_main_check_is_an_alarm_not_blind(self):
+        config = {key: value for key, value in finder.approved_tabs().items() if key != "all"}
+        with mock.patch.object(finder, "approved_tabs", return_value=config), self.assertLogs("finder", level="ERROR"):
+            self.assertFalse(self.cycle())
+        self.assertEqual(self.data_pushes(), [])
+        self.assertTrue(self.alarm_file().startswith("в выгрузке нет вкладки «Все каналы»"), self.alarm_file())
 
     def test_a_banned_link_that_the_database_does_not_know_is_no_lost_history(self):
         self.sheet.tabs["Аномалии 1"] = {url("Z").casefold(), "https://www.youtube.com/@gone"}
@@ -917,10 +1120,10 @@ class SyncLightPushTest(SyncCase):
 
     def test_only_the_tabs_that_changed_are_written_and_each_once(self):
         self.cycle()
-        self.add_channels("C")  # a young channel: the first two tabs
+        self.add_channels("C")  # a young channel: all channels and the first two tabs
         since = len(self.sheet.calls)
         self.assertTrue(self.cycle(minutes=2))
-        self.assertEqual(self.written(since), ["anomalies_1", "anomalies_2"])  # the others did not change: not sent
+        self.assertEqual(self.written(since), ["all", "anomalies_1", "anomalies_2"])  # the others did not change: not sent
         since = len(self.sheet.calls)
         self.assertTrue(self.cycle(minutes=4))
         self.assertEqual(self.written(since), [])  # nothing changed since
@@ -1081,7 +1284,8 @@ class SyncProofTest(SyncCase):
     never ran (HTTP 500, a quota page, an openById error) leaves the old tab, so a banned channel or a changed cell stays."""
 
     PAGE = "<html>Exceeded maximum execution time</html>"
-    TABS_OF_A, TABS_OF_B = ["anomalies_1", "anomalies_2"], ["anomalies_3", "anomalies_4"]  # A is young, B is old
+    # A is young, B is old; both are on «Все каналы», which a ban or a changed cell of theirs changes too
+    TABS_OF_A, TABS_OF_B = ["all", "anomalies_1", "anomalies_2"], ["all", "anomalies_3", "anomalies_4"]
 
     def refused(self, keys, change):
         """Cycle 1 puts A and B in the Sheet, `change()` makes the tabs `keys` differ (their links stay a subset of the
@@ -1138,7 +1342,7 @@ class SyncProofTest(SyncCase):
         with self.assertLogs("finder", level="ERROR"):
             self.assertFalse(self.cycle(minutes=4))
         self.assertEqual(self.alarm_file(), "; ".join("вкладка «%s» не записывается: ответ: %s" % (name, self.PAGE)
-                                                      for name in ("Аномалии 1", "Аномалии 2")))
+                                                      for name in (ALL, "Аномалии 1", "Аномалии 2")))
         self.assertEqual(self.state()["dirty"], {key: 2 for key in self.TABS_OF_A})
         since = len(self.sheet.calls)
         with self.assertLogs("finder", level="ERROR"):
@@ -1299,7 +1503,7 @@ class ReadSheetRowsTest(unittest.TestCase):
             return finder.read_sheet("SID")
 
     def book(self, **named):
-        tabs = [(name, [HEAD]) for _, name, _, _ in finder.ANOMALY_TABS] + [("Списки", [["Фразы"]])]
+        tabs = [(name, [HEAD]) for name in [ALL, *(name for _, name, _, _ in finder.ANOMALY_TABS)]] + [("Списки", [["Фразы"]])]
         return google_book(tabs + [(named.get(key, name), rows) for (key, name), rows in zip(
             [("phrases", "Фразы"), ("suggest", "Подсказки"), ("help", "Справка")], self.ROWS)])
 
@@ -1308,7 +1512,7 @@ class ReadSheetRowsTest(unittest.TestCase):
     def test_the_rows_with_text_are_counted_a_blank_row_is_not(self):
         links, rows = self.read(self.book())
         self.assertEqual(rows, {"Фразы": 3, "Подсказки": 1, "Справка": 4})
-        self.assertEqual(sorted(links), sorted(name for _, name, _, _ in finder.ANOMALY_TABS))
+        self.assertEqual(sorted(links), sorted([ALL, *(name for _, name, _, _ in finder.ANOMALY_TABS)]))
 
     def test_a_renamed_tab_is_found_by_its_place_and_a_missing_one_counts_zero(self):
         _, rows = self.read(self.book(suggest="Идеи"))
@@ -1356,6 +1560,15 @@ class RunPushGuardTest(SyncCase):
             self.assertEqual([t["key"] for t in call["sheets"]], keys)
             self.assertEqual(len([t for t in call["sheets"] if t["mode"] != "keep"]), 1)
         self.assertEqual(self.status_calls(), [])
+
+    def test_the_runs_push_writes_all_channels_first_with_every_channel_found(self):
+        self.add_channels("M", videos=400)  # on no anomaly tab
+        self.assertTrue(self.push())
+        self.assertEqual(self.written()[:2], ["all", "anomalies_1"])
+        self.assertEqual(self.sheet.tabs[ALL], {url(letter).casefold() for letter in "ABM"})
+        self.assertNotIn(url("M").casefold(), set().union(*(links for name, links in self.sheet.tabs.items() if name != ALL)))
+        first = self.sheet.calls[0]["sheets"][0]
+        self.assertEqual((first["key"], first["name"], first["mode"]), ("all", ALL, "replace"))
 
     def test_the_runs_push_stops_at_the_first_call_that_fails_so_a_dead_network_costs_one_wait(self):
         for answer in (None, "forbidden"):
