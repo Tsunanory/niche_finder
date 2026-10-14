@@ -412,3 +412,28 @@ class CycleTest(TempCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConvertRetryTest(TempCase):
+    def test_numbers_not_running_is_started_and_the_conversion_tried_once_more(self):
+        out = self.tmp / "o.numbers"
+        calls = []
+
+        def run(argv, **kw):
+            calls.append(argv[0])
+            if argv[0] == "osascript" and calls.count("osascript") == 1:
+                return subprocess.CompletedProcess(argv, 1, "", "execution error: Numbers got an error: Application isn’t running. (-600)")
+            if argv[0] == "osascript":
+                out.write_bytes(b"ok")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with mock.patch.object(M.subprocess, "run", side_effect=run), mock.patch.object(M.time, "sleep") as sleep:
+            M.convert(self.tmp / "s.xlsx", out)
+        self.assertEqual(calls, ["osascript", "open", "osascript"])
+        sleep.assert_called_once_with(M.RETRY_PAUSE)
+
+    def test_another_error_is_not_retried(self):
+        with mock.patch.object(M.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "boom")) as run, \
+                self.assertRaises(RuntimeError):
+            M.convert(self.tmp / "s.xlsx", self.tmp / "o.numbers")
+        self.assertEqual(run.call_count, 1)

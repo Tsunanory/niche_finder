@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.request
 import zipfile
 from datetime import datetime, timezone
@@ -41,6 +42,7 @@ LOG_FILE = Path.home() / "Library" / "Logs" / "niche-numbers.log"
 # A launchd job may not write ~/Desktop (macOS privacy, no prompt), so the file lives here and the Desktop holds a
 # symbolic link to it, made once by mac/install.sh (DESKTOP_LINK).
 TARGET = APP_DIR / "Niche finder — аномалии.numbers"
+RETRY_PAUSE = 10  # seconds Numbers gets to start before the one retry of a conversion
 DESKTOP_LINK = Path.home() / "Desktop" / "Niche finder — аномалии.numbers"
 # The times of the status tab are plain text with their own offset ("2026-10-14 17:40 +0700"): the cloud's time zone is
 # whatever its sync process runs in, so nothing here may assume one.
@@ -244,6 +246,12 @@ def alert(state: dict, message: str, hold: int, now: datetime) -> None:
 
 def convert(xlsx: Path, out: Path) -> None:
     done = osascript(CONVERT_SCRIPT, str(xlsx), str(out), timeout=CONVERT_TIMEOUT)
+    if done.returncode != 0 and "running" in done.stderr:  # «Application isn’t running» (-600, or -2700 re-raised)
+        # "Application isn't running": Numbers was still quitting from an earlier cycle, or slow to start; seen live
+        # 2026-10-14. Start it in the background, give it time, try once more.
+        subprocess.run(["open", "-g", "-a", "Numbers"], capture_output=True, timeout=30)
+        time.sleep(RETRY_PAUSE)
+        done = osascript(CONVERT_SCRIPT, str(xlsx), str(out), timeout=CONVERT_TIMEOUT)
     if done.returncode != 0 or not out.exists():
         raise RuntimeError(done.stderr.strip()[:200] or "Numbers не сохранил файл (код %d)" % done.returncode)
 
