@@ -162,9 +162,9 @@ def status_cells(book: list) -> Optional[dict]:
     return None
 
 
-def read_status(xlsx: Path) -> Optional[dict]:
+def status_of(book: list) -> Optional[dict]:
     """The rows of the status tab as {«Что»: «Значение»}, or None when the workbook has no such tab (see status_cells)."""
-    cells = status_cells(read_book(xlsx))
+    cells = status_cells(book)
     if cells is None:
         return None
     rows = {}
@@ -177,6 +177,10 @@ def read_status(xlsx: Path) -> Optional[dict]:
             status[rows[number]["A"]] = rows[number].get("B", "")
     status.pop(STATUS_HEAD[0], None)
     return status
+
+
+def read_status(xlsx: Path) -> Optional[dict]:
+    return status_of(read_book(xlsx))
 
 
 def book_digest(book: list) -> str:
@@ -321,7 +325,7 @@ def run_cycle(app_dir: Path, target: Path, now: datetime) -> None:
             return
         state["fails"] = 0
         mirror(book_digest(book), xlsx, work, target, state, now)
-        status = read_status(xlsx)
+        status = status_of(book)
         found = alarm_for(status, now)
         if found:
             alert(state, found[0], found[1], now)
