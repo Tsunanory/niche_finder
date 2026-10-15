@@ -8,6 +8,7 @@ REPO=/home/user/niche_finder
 SYNC=/home/user/niche_finder_sync
 RUN=/home/user/niche_finder_run
 started=""
+since=""  # when this call started the sync: the line waits for a check after it, not the state of the stopped one
 
 if [ ! -f "$SYNC/finder.py" ]; then  # a fresh VM: make the sync's checkout
   git -C "$REPO" fetch -q origin v2-table &&
@@ -18,6 +19,7 @@ fi
 
 if ! pgrep -f "finder.py --sync" >/dev/null; then
   git -C "$SYNC" fetch -q origin v2-table 2>/dev/null && git -C "$SYNC" checkout -q --detach origin/v2-table 2>/dev/null
+  since=$(date +%s)
   (cd "$SYNC" && TZ=Asia/Ho_Chi_Minh FINDER_HOME="$RUN" nohup python3 finder.py --sync >/dev/null 2>&1 &)
   sleep 5
   pgrep -f "finder.py --sync" >/dev/null ||
@@ -25,8 +27,16 @@ if ! pgrep -f "finder.py --sync" >/dev/null; then
   started=" (перезапущена)"
 fi
 
-python3 - "$RUN/sync/state.json" "$started" <<'EOF'
-import json, sys
+python3 - "$RUN/sync/state.json" "$started" "$since" 120 <<'EOF'
+import json, os, sys, time
+path, since, wait = sys.argv[1], float(sys.argv[3] or 0), float(sys.argv[4])
+fresh = lambda: os.path.exists(path) and os.path.getmtime(path) >= since
+deadline = time.time() + (wait if since else 0)  # no restart: say at once what there is
+while not fresh() and time.time() < deadline:  # a sync started just now: wait for its first check (a few seconds to minutes)
+    time.sleep(3)
+if not fresh():
+    print("SYNC=STARTING первая проверка ещё не прошла" + sys.argv[2])
+    sys.exit(0)
 try:
     with open(sys.argv[1], encoding="utf-8") as f:
         s = json.load(f)

@@ -1957,14 +1957,20 @@ class SyncCommandTest(unittest.TestCase):
 class EnsureSyncLineTest(unittest.TestCase):
     """cloud/ensure_sync.sh prints the sync's state in one line; the owner reads it to see that every channel is in the table."""
 
-    def line(self, state):
+    def line(self, state, since=""):
         script = (REPO / "cloud" / "ensure_sync.sh").read_text(encoding="utf-8")
         tail = script.split("<<'EOF'\n", 1)[1].split("\nEOF", 1)[0]  # the python tail only: the rest starts git and processes
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "state.json"
             path.write_text(json.dumps(state), encoding="utf-8")
-            done = subprocess.run([sys.executable, "-I", "-c", tail, str(path), ""], capture_output=True, text=True)
+            done = subprocess.run([sys.executable, "-I", "-c", tail, str(path), "", str(since), "0"], capture_output=True, text=True)
         return done.returncode, done.stdout.strip()
+
+    def test_right_after_a_restart_the_state_of_the_stopped_sync_is_not_shown(self):
+        """2026-10-15: the cloud printed the old «таблица не читается» alarm right after the restart that fixed it."""
+        old = {"state": "ALARM", "message": "таблица не читается: URLError", "channels_in_db": 5, "channels_in_tabs": 1}
+        self.assertEqual(self.line(old, since=time.time() + 60), (0, "SYNC=STARTING первая проверка ещё не прошла"))
+        self.assertEqual(self.line(old, since=time.time() - 60)[0], 2)  # written after the start: it is the new sync's
 
     def test_it_counts_the_channels_in_the_table_and_not_only_those_on_the_four_anomaly_tabs(self):
         code, out = self.line({"state": "OK", "message": "", "channels_in_db": 513, "channels_in_sheet": 513, "channels_in_tabs": 93})
