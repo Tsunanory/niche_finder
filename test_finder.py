@@ -4655,6 +4655,9 @@ class MainTest(unittest.TestCase):
                         mock.patch.object(finder.logging, "FileHandler")):  # and no log file is left open
             patcher.start()
             self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(finder, "start_sync")  # a test run must not start a real sync process
+        self.start_sync = patcher.start()
+        self.addCleanup(patcher.stop)
 
     def main_exits(self, level="ERROR"):
         """Runs main() expecting exit code 1; returns the (level number, text) of what it logged."""
@@ -4909,6 +4912,19 @@ class MainTest(unittest.TestCase):
                 mock.patch.object(finder, "run", return_value=stats), self.assertLogs("finder", level="INFO"):
             finder.main()  # the address is only read here: no request may leave the machine
         self.assertEqual((finder.SHEETS_URL, finder.SHEETS_TOKEN), ("https://script.google.com/x/exec", "tok"))
+
+    def test_a_run_starts_the_live_sync_before_it_searches(self):
+        """So every channel the run finds reaches the Sheet within minutes, with no extra step on the machine."""
+        (self.tmp / ".env").write_text("YT_API_KEY=k\nSHEETS_WEBHOOK_URL=https://script.google.com/x/exec\nSHEETS_WEBHOOK_TOKEN=t\n",
+                                       encoding="utf-8")
+        seen = []
+        stats = dict(NO_OP_STATS, keywords=1, quota_hit=False)
+        self.start_sync.side_effect = lambda: seen.append((finder.SHEETS_URL, finder.SHEETS_TOKEN))
+        with mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout=None: io.BytesIO(b"{}")), \
+                mock.patch.object(finder, "run", side_effect=lambda *a, **k: seen.append("run") or stats), \
+                self.assertLogs("finder", level="INFO"):
+            finder.main()
+        self.assertEqual(seen, [("https://script.google.com/x/exec", "t"), "run"])  # started once, after the address is read, before the search
 
     def test_the_sheet_id_comes_from_the_env_line_for_the_run_too(self):
         """The run's push reads the Sheet before it writes (finder.push_allowed), so it needs the Sheet the sync has."""

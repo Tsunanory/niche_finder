@@ -387,6 +387,101 @@ class MergeDbTest(unittest.TestCase):
         self.assertIn("finder_union", finder.__doc__)
 
 
+class HistoryTest(unittest.TestCase):
+    """history/*.db are the finder databases of machines that are gone; every sync start merges them into the run's
+    database, so the cloud never lacks the channels the Sheet already has (lost_history would refuse every write)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name) / "run"
+        self.history = Path(tmp.name) / "history"
+        self.folder.mkdir()
+        self.history.mkdir()
+        self.t1 = NOW - timedelta(days=6)
+        for name, value in (("BASE", self.folder), ("HISTORY_DIR", self.history)):
+            patcher = mock.patch.object(finder, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def channels(self):
+        with closing(sqlite3.connect(self.folder / "finder.db")) as con:
+            return [row[0] for row in con.execute("SELECT DISTINCT channel_id FROM snapshots ORDER BY 1")]
+
+    def test_every_history_database_is_merged_and_a_second_start_adds_nothing(self):
+        make_db(self.folder / "finder.db", (self.t1, "A", {}))
+        make_db(self.history / "mac.db", (self.t1, "B", {}))
+        make_db(self.history / "bee.db", (self.t1, "C", {}), (self.t1, "A", {"subs": 9999}))
+        with self.assertLogs("finder", level="INFO"):
+            finder.merge_history()
+            finder.merge_history()
+        self.assertEqual(self.channels(), [cid("A"), cid("B"), cid("C")])
+        with closing(sqlite3.connect(self.folder / "finder.db")) as con:
+            self.assertEqual(con.execute("SELECT COUNT(*), MAX(subs) FROM snapshots").fetchone(), (3, 2500))
+
+    def test_without_a_database_nothing_is_created(self):
+        make_db(self.history / "mac.db", (self.t1, "B", {}))
+        finder.merge_history()  # a fresh machine: the daily routine must still see that the state was lost
+        self.assertFalse((self.folder / "finder.db").exists())
+
+    def test_a_broken_history_file_is_an_error_line_and_the_others_still_merge(self):
+        make_db(self.folder / "finder.db", (self.t1, "A", {}))
+        (self.history / "a-broken.db").write_bytes(b"not a database")
+        make_db(self.history / "b-good.db", (self.t1, "B", {}))
+        with self.assertLogs("finder", level="INFO") as logs:
+            finder.merge_history()  # returns: the sync goes on
+        self.assertEqual(self.channels(), [cid("A"), cid("B")])
+        self.assertIn(logging.ERROR, [r.levelno for r in logs.records])
+
+
+
+class ShippedHistoryTest(unittest.TestCase):
+    def test_the_repo_ships_the_mac_history_of_october_7_to_9(self):
+        shipped = sorted((REPO / "history").glob("*.db"))
+        self.assertEqual([p.name for p in shipped], ["mac-2026-10-14.db"])
+        with closing(sqlite3.connect("%s?mode=ro" % shipped[0].as_uri(), uri=True)) as con:
+            self.assertEqual(con.execute("SELECT COUNT(DISTINCT channel_id) FROM snapshots").fetchone(), (102,))
+        self.assertEqual(finder.HISTORY_DIR, REPO / "history")
+
+
+class StartSyncTest(unittest.TestCase):
+    """A run starts the sync beside it: the cloud needs no extra step for every channel to reach the Sheet live."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for name, value in (("BASE", Path(tmp.name)), ("SHEETS_URL", "https://x.invalid/exec"), ("SHEETS_TOKEN", "T")):
+            patcher = mock.patch.object(finder, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_it_starts_finder_py_sync_on_the_run_folder_detached_from_the_run(self):
+        with mock.patch.object(finder.subprocess, "Popen") as popen:
+            finder.start_sync()
+        popen.assert_called_once()
+        args, kwargs = popen.call_args
+        self.assertEqual(args[0], [sys.executable, str(REPO / "finder.py"), "--sync"])
+        self.assertEqual(kwargs["env"]["FINDER_HOME"], str(finder.BASE))
+        self.assertTrue(kwargs["start_new_session"])  # the run ending (or killed) does not take the sync with it
+        self.assertEqual(kwargs["stdout"], subprocess.DEVNULL)  # it logs to sync.log itself
+
+    def test_the_sync_writes_hanoi_dates_unless_the_machine_sets_its_own_time_zone(self):
+        for environ, zone in (({}, "Asia/Ho_Chi_Minh"), ({"TZ": "Europe/Paris"}, "Europe/Paris")):
+            with mock.patch.dict(os.environ, environ, clear=True), mock.patch.object(finder.subprocess, "Popen") as popen:
+                finder.start_sync()
+            self.assertEqual(popen.call_args.kwargs["env"]["TZ"], zone)
+
+    def test_without_a_sheet_nothing_is_started(self):
+        with mock.patch.object(finder, "SHEETS_URL", None), mock.patch.object(finder.subprocess, "Popen") as popen:
+            finder.start_sync()
+        popen.assert_not_called()
+
+    def test_a_start_that_fails_is_a_warning_and_the_run_goes_on(self):
+        with mock.patch.object(finder.subprocess, "Popen", side_effect=OSError("no fork")), \
+                self.assertLogs("finder", level="WARNING"):
+            finder.start_sync()  # returns
+
+
 class NormLinkTest(unittest.TestCase):
     def test_a_link_is_compared_without_case_spaces_a_trailing_slash_or_the_formula_around_it(self):
         for cell in ("https://www.youtube.com/@Lofi.Girl", "  https://www.youtube.com/@lofi.girl/ ",
@@ -1772,6 +1867,13 @@ class SyncCommandTest(unittest.TestCase):
         again = finder.sync_lock(self.folder)  # the lock is free again
         self.assertIsNotNone(again)
         again.close()
+
+    def test_the_history_is_merged_before_the_first_cycle(self):
+        order = mock.Mock()
+        order.cycle.return_value = True
+        with mock.patch.object(finder, "merge_history", order.merge):
+            self.assertEqual(self.main("--sync-once", order.cycle), 0)
+        self.assertEqual([c[0] for c in order.mock_calls], ["merge", "cycle"])
 
     def test_the_two_flags_and_merge_db_exclude_each_other(self):
         with self.assertRaises(SystemExit) as stop, mock.patch("sys.stderr", new=io.StringIO()):

@@ -1,5 +1,6 @@
 .env
 *.db
+!history/*.db
 *.xlsx
 *.tmp
 *.log

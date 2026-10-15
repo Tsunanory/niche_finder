@@ -157,7 +157,7 @@ their long videos, in four tabs by age and by how many long videos they have, an
   rows are synthetic, rebuilt from the old Sheet.
 - Sync: `python3 finder.py --sync` (forever) and `--sync-once` (one cycle; exit 0 = OK, 2 = alarm) mirror the database
   to the Google Sheet and check it, as a sidecar of the run: it never calls the YouTube API (no quota), never writes
-  `finder.db` or the workbook, and needs only SHEETS_WEBHOOK_URL and SHEETS_WEBHOOK_TOKEN in `.env` (and, to read another
+  the workbook nor changes a row of `finder.db` (at its start it only merges `history/*.db`, see HISTORY_DIR), and needs only SHEETS_WEBHOOK_URL and SHEETS_WEBHOOK_TOKEN in `.env` (and, to read another
   Sheet than Sheet v2, a line SHEETS_ID=). Every SYNC_EVERY (120) seconds it copies the database (read only), builds the
   tabs from the copy, reads the Sheet back (one xlsx export; a tab by its name, else by its place, so a renamed tab is
   still read) and writes the tabs that changed since their last write, each in a call of its own (the others ride along
@@ -172,7 +172,8 @@ their long videos, in four tabs by age and by how many long videos they have, an
   database must not wipe it). Any fault is an alarm: the file `SYNC_ALARM` in the data folder (with the message) exists
   exactly while it lasts, `sync.log` gets an ERROR every cycle, and the last tab of the Sheet, «Синхронизация», tells the
   state, the times, how many channels the base holds, the table shows, the four tabs show and the black list hides, and
-  whether a run is on. One instance per data folder (`sync.lock`); SIGTERM ends it cleanly.
+  whether a run is on. One instance per data folder (`sync.lock`); SIGTERM ends it cleanly. Every run starts it
+  beside itself (start_sync), so a machine that runs finder needs no other step for the Sheet to follow live.
 - It calls no LLM, only the YouTube Data API.
 """
 import argparse
@@ -312,12 +313,14 @@ RUN_EVERY_HOURS = 20  # at most one complete run per this many hours: the daily 
 TABLE = "аномалии.xlsx"
 MERGE_TABLES = ("runs", "snapshots", "funnel", "video_views", "finds", "suggest_hits", "crawled", "auto_keys")  # what --merge-db copies
 MERGE_BUSY_SECONDS = 120  # --merge-db waits this long for the lock of a live finder that is writing
+HISTORY_DIR = Path(__file__).resolve().with_name("history")  # finder databases of machines that are gone; every sync start merges them (merge_history)
 # Sheet v2, shared "anyone with the link: viewer", so --sync reads it without a login; a line SHEETS_ID= in .env overrides it
 SHEET_ID = "1O1IVeyUJAqI-dtRTaJ9ODCZwHGhD6I4nyRiwYettgdg"
 SYNC_EVERY = 120  # seconds between two cycles of --sync
 SYNC_HEARTBEAT = 30 * 60  # seconds: --sync writes its status tab (and no data) once the last status is this old: it proves the sync is alive
 SYNC_REWRITES = 2  # a tab that is not whole in the Sheet after its write is written again at most this many cycles in a row (the script has a daily quota of run time)
 SYNC_NEXT_RUN_UTC = "07:01"  # when the cloud's daily run starts: the sync promises a sign of life 3 hours after it
+SYNC_TZ = "Asia/Ho_Chi_Minh"  # the owner's clock: the dates and times the sync writes; a TZ already set wins (cloud/ensure_sync.sh sets the same)
 SYNC_RUNNING_MINUTES = 45  # while a run is on, the sync promises its next sign of life within this
 SYNC_READ_TIMEOUT = 60  # seconds for one read of the Sheet
 SYNC_VERIFY_TRIES = 3  # reads of the Sheet after a push, until every pushed channel is there ...
@@ -3460,6 +3463,35 @@ def merge_db(other: Path) -> dict[str, int] | None:
     return added
 
 
+def merge_history() -> None:
+    """Merge every finder database in HISTORY_DIR into BASE/finder.db (merge_db: insert only, so the second time adds
+    nothing). They hold the channels of machines that no longer run (the Mac, October 7 to 9); without them the run's
+    database lacks channels the Sheet has, and the sync and the run's push refuse to write (lost_history). No
+    finder.db, no merge: a fresh machine must still show that its state was lost. Never fatal: a bad file is an error line."""
+    if not (BASE / "finder.db").exists():
+        return
+    for db in sorted(HISTORY_DIR.glob("*.db")):
+        try:
+            merge_db(db)
+        except Exception as err:
+            log.error("Слияние истории %s не удалось (%s): синхронизация идёт дальше без неё", db, error_reason(err))
+
+
+def start_sync() -> None:
+    """Start the sync (finder.py --sync, see sync_main) beside this run, on its data folder, in a session of its own: it
+    outlives the run and writes every channel the run finds to the Sheet within minutes, not only at the end of the run.
+    A sync already running keeps going (the new one finds sync.lock taken and exits). No Sheet in .env, no sync; a
+    failed start is a warning, never the end of the run."""
+    if not (SHEETS_URL and SHEETS_TOKEN):
+        return
+    try:
+        env = {"TZ": SYNC_TZ, **os.environ, "FINDER_HOME": str(BASE)}  # a cloud machine runs on UTC: the Sheet's dates are Hanoi's
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--sync"], env=env,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as err:
+        log.warning("Синхронизация с таблицей не запустилась (%s): таблица получит данные только в конце прогона", err)
+
+
 class SyncAlarm(Exception):
     """A broken sync. The text is the alarm message, in plain Russian: it goes to the SYNC_ALARM file, to sync.log and to
     the status tab."""
@@ -3910,6 +3942,7 @@ def sync_main(once: bool) -> None:
             log.error("Впишите в %s строки SHEETS_WEBHOOK_URL=... и SHEETS_WEBHOOK_TOKEN=...: синхронизации нужна таблица",
                       BASE / ".env")
             sys.exit(1)
+        merge_history()
         if once:
             sys.exit(0 if sync_cycle(BASE) else 2)
         stop = threading.Event()
@@ -3982,6 +4015,7 @@ def main(argv=()) -> None:
         if not API_KEY:
             log.error("Впишите ключ в %s строкой YT_API_KEY=...: ключа нет", BASE / ".env")
             sys.exit(1)
+        start_sync()
         lists = load_lists(BASE)
         keywords = lists["keywords"]
         if not keywords:

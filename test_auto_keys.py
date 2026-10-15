@@ -273,6 +273,7 @@ class MergeTests(unittest.TestCase):
               mock.patch.object(finder.logging, "basicConfig"), mock.patch.object(finder.logging, "FileHandler"),
               mock.patch.object(finder, "log_scorecard"), mock.patch.object(finder, "log_spend"),
               mock.patch.object(finder.urllib.request, "urlopen", urlopen),
+              mock.patch.object(finder, "start_sync"),  # the .env has a Sheet: no real sync process may start
               mock.patch.object(finder, "run", return_value=stats) as run):
             finder.main()
         self.assertEqual(run.call_args.args[0], ["lofi", "swamp blues"])
