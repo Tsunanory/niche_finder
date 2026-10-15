@@ -45,11 +45,15 @@ const LISTS_HINT = [  // column K
 //   text of the tab. A body without them is written as before. A "keep" tab gets its `notes` only (when its layout is
 //   the dated one): its content is the people's. Answers "ok <tabs written>", or "columns <keys>" (nothing touched)
 //   when the formats or the notes of a tab do not match its columns.
+// {read: [{key, name}]}: answers {"<key>": [[cell, ...], ...]}, every row of each tab found (by key, else by name) as the
+//   Sheet shows it; a tab not found is left out, nothing is written. The sync reads the Sheet this way: a cloud machine
+//   may not reach docs.google.com (its xlsx export), but it reaches this script.
 // A wrong token answers "forbidden".
 function doPost(e) {
   const d = JSON.parse(e.postData.contents);
   if (d.token !== TOKEN) return ContentService.createTextOutput('forbidden');
   const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  if (d.read) return ContentService.createTextOutput(JSON.stringify(readTabs(ss, d.read)));
   if (d.lists) {
     const answer = readLists(ss, d.lists);
     return ContentService.createTextOutput(answer === 'layout' ? answer : JSON.stringify(answer));
@@ -130,6 +134,15 @@ function findTab(ss, key, name) {
   const sh = (gid && ss.getSheets().filter(t => String(t.getSheetId()) === gid)[0]) || ss.getSheetByName(name);
   if (sh) props.setProperty('tab:' + key, String(sh.getSheetId()));
   return sh;
+}
+
+function readTabs(ss, tabs) {
+  const answer = {};
+  tabs.forEach(t => {
+    const sh = findTab(ss, t.key, t.name);
+    if (sh) answer[t.key] = sh.getDataRange().getDisplayValues();
+  });
+  return answer;
 }
 
 // findTab, and a new sheet named `name` when there is none (`onNew(sheet)` runs on a sheet made just now).

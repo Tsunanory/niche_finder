@@ -22,6 +22,10 @@ function makeSheet(name, id, rows = [], maxRows = 100, maxCols = 26) {
     insertColumnsAfter(col, n) { this.events.push('insertColumns'); this.maxCols += n; },
     getLastRow() { return this.rows.reduce((n, r, i) => r.some(v => v !== '' && v != null) ? i + 1 : n, 0); },
     getRange(row, col, rows = 1, cols = 1) { return makeRange(this, row, col, rows, cols); },
+    getDataRange() {  // as Sheets: from A1 to the last row and column with content, at least A1
+      const cols = this.rows.reduce((n, r) => Math.max(n, r.reduce((m, v, c) => v !== '' && v != null ? c + 1 : m, 0)), 0);
+      return makeRange(this, 1, 1, Math.max(this.getLastRow(), 1), Math.max(cols, 1));
+    },
     setColumnWidth(col, width) { this.widths[col] = width; }, setFrozenRows(rows) { this.frozenRows = rows; },
     clear() { this.events.push('clear'); this.rows = []; this.validations = {}; },
     insertColumnAfter(col) {
@@ -50,6 +54,7 @@ function makeRange(sheet, row, col, rows, cols) {
       sheet.reads.push({row, col, rows, cols});
       return Array.from({length: rows}, (_, r) => Array.from({length: cols}, (_, c) => sheet.rows[row + r - 1]?.[col + c - 1] ?? ''));
     },
+    getDisplayValues() { return this.getValues().map(line => line.map(v => String(v))); },
     setValues(values) {
       sheet.events.push('values');
       sheet.writes.push({row, col, rows: values.length, cols: values[0]?.length || 0});
@@ -441,6 +446,19 @@ test('a help tab is wrapped', () => {
   const help = ss.getSheetByName('Справка');
   assert.deepEqual(help.wrapped, {row: 1, col: 1, rows: 2, cols: 2, value: true});
   assert.equal(help.cellFormats['2,1'], '@');
+});
+
+test('read answers the shown text of every row of the tabs asked for, leaves out a missing tab, and writes nothing', () => {
+  const all = makeSheet('Все каналы', 7, [['Score', 'Ссылка на канал'], [12.5, '=HYPERLINK("x")'], ['', '']]);
+  const anomalies = makeSheet('Аномалии 2', 8, [['Score', 'Ссылка на канал'], [3, 'https://www.youtube.com/@a']]);
+  const empty = makeSheet('Фразы', 9, []);
+  const ss = makeSpreadsheet([all, anomalies, empty]);
+  const answer = JSON.parse(post(ss, {read: [{key: 'all', name: 'Все каналы'}, {key: 'anomalies_2', name: 'Аномалии 2'},
+    {key: 'phrases', name: 'Фразы'}, {key: 'help', name: 'Справка'}]}));
+  assert.deepEqual(answer, {all: [['Score', 'Ссылка на канал'], ['12.5', '=HYPERLINK("x")']],
+    anomalies_2: [['Score', 'Ссылка на канал'], ['3', 'https://www.youtube.com/@a']], phrases: [['']]});
+  assert.deepEqual(ss.getSheets().map(s => s.getName()), ['Все каналы', 'Аномалии 2', 'Фразы']);  // no tab made
+  assert.deepEqual([all, anomalies, empty].map(s => s.writes.length + s.events.length), [0, 0, 0]);
 });
 
 console.log(`ok ${count}`);

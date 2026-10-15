@@ -3556,46 +3556,76 @@ def lost_history(sheet: dict[str, set[str]], stored: list, banned=()) -> str | N
             % (len(lost), ", ".join(sorted(lost)[:5]))) if lost else None
 
 
+def script_tabs() -> dict[str, list[dict[str, str]]] | None:
+    """The tabs of SHEET_TABS but «Списки», as the Apps Script reads them (its `read` action): {key: the rows with text,
+    each {column letters: text}, as xlsx_rows gives them}; a tab the script did not find is left out. None when there is
+    no script in .env or it does not answer that (an older deployment, an error page, a network error): read_sheet reads
+    the xlsx export then. A cloud machine may not reach docs.google.com (2026-10-15: «таблица не читается: URLError» every
+    cycle), but it reaches the script it writes through."""
+    if not (SHEETS_URL and SHEETS_TOKEN):
+        return None
+    answer = sheets_call({"read": [{"key": key, "name": name} for key, name in SHEET_TABS if key != "lists"]},
+                         "Google-таблица не прочитана через скрипт (%s): читаю выгрузку xlsx")
+    try:
+        return {key: [cells for cells in ({xlsx_column(n): str(text) for n, text in enumerate(row, 1) if str(text).strip()}
+                                          for row in rows) if cells]
+                for key, rows in json.loads(answer).items()}
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def export_tabs(sheet_id: str) -> dict[str, list[dict[str, str]]]:
+    """The tabs of SHEET_TABS but «Списки» from ONE download of the Sheet as xlsx, as script_tabs gives them. The Sheet is
+    shared "anyone with the link: viewer", so no login is needed. (A gviz CSV a tab is lighter, but gviz answers the FIRST
+    tab for a name it does not know, so a tab that people renamed, as the Apps Script allows, would be read as
+    «Аномалии 1»: the check would be blind to its channels.) A tab is found by its name, else by its place among the tabs
+    (the Apps Script keeps them in the order of SHEET_TABS, «Все каналы» first); one that is not there is left out."""
+    request = urllib.request.Request("https://docs.google.com/spreadsheets/d/%s/export?format=xlsx" % urllib.parse.quote(sheet_id),
+                                     headers={"User-Agent": "niche-finder-sync/1"})
+    with urllib.request.urlopen(request, timeout=SYNC_READ_TIMEOUT) as response:
+        data = response.read()
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        ns = {"m": MAIN_NS}
+        tabs = xlsx_tabs(z)
+        strings = []
+        if "xl/sharedStrings.xml" in z.namelist():  # phonetic hints (<rPh>) are left out
+            strings = ["".join(t.text or "" for t in si.findall("m:t", ns) + si.findall("m:r/m:t", ns))
+                       for si in ET.fromstring(z.read("xl/sharedStrings.xml")).iterfind("m:si", ns)]
+        by_name = dict(tabs)
+        found = {}
+        for place, (key, name) in enumerate(SHEET_TABS):
+            path = by_name.get(name) or (tabs[place][1] if place < len(tabs) else None)
+            if key != "lists" and path:
+                found[key] = xlsx_rows(z, path, strings)
+        return found
+
+
 def read_sheet(sheet_id: str) -> tuple[dict[str, set[str]], dict[str, int]]:
     """(links, rows) of the Sheet: links = {tab name: the normalised links of its «Ссылка на канал» column} for «Все каналы»
     and each of the four anomaly tabs, rows = {tab name: how many of its rows hold some text} for each of the other tabs a
     data push writes («Фразы», «Подсказки», «Справка»; «Списки» is the people's).
 
-    The Sheet is shared "anyone with the link: viewer", so no login is needed: ONE download of the whole file as xlsx.
-    (A gviz CSV a tab is lighter, but gviz answers the FIRST tab for a name it does not know, so a tab that people
-    renamed, as the Apps Script allows, would be read as «Аномалии 1»: the check would be blind to its channels.) A tab is
-    found by its name, else by its place among the tabs (the Apps Script keeps them in the order of SHEET_TABS, «Все каналы»
-    first); one that is not there holds nothing (no link, 0 rows), and so does one with no cell at all (the script clears a
-    tab before it writes it, and may die in between: an empty tab has nothing a push could wipe, and the push is what
-    repairs it). A network or HTTP error, a file that is not a workbook, or a channel tab with cells but no such column
-    raises SyncAlarm («таблица не читается»).
+    Read through the Apps Script (script_tabs), else from the xlsx export (export_tabs). A tab that is not there holds
+    nothing (no link, 0 rows), and so does one with no cell at all (the script clears a tab before it writes it, and may
+    die in between: an empty tab has nothing a push could wipe, and the push is what repairs it). A network or HTTP error,
+    a file that is not a workbook, or a channel tab with cells but no such column raises SyncAlarm («таблица не читается»).
     """
-    request = urllib.request.Request("https://docs.google.com/spreadsheets/d/%s/export?format=xlsx" % urllib.parse.quote(sheet_id),
-                                     headers={"User-Agent": "niche-finder-sync/1"})
     found, filled = {}, {}
     try:
-        with urllib.request.urlopen(request, timeout=SYNC_READ_TIMEOUT) as response:
-            data = response.read()
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            ns = {"m": MAIN_NS}
-            tabs = xlsx_tabs(z)
-            strings = []
-            if "xl/sharedStrings.xml" in z.namelist():  # phonetic hints (<rPh>) are left out
-                strings = ["".join(t.text or "" for t in si.findall("m:t", ns) + si.findall("m:r/m:t", ns))
-                           for si in ET.fromstring(z.read("xl/sharedStrings.xml")).iterfind("m:si", ns)]
-            by_name = dict(tabs)
-            for place, (key, name) in enumerate(SHEET_TABS):
-                if key == "lists":
-                    continue
-                path = by_name.get(name) or (tabs[place][1] if place < len(tabs) else None)
-                rows = xlsx_rows(z, path, strings) if path else []
-                if place >= len(CHANNEL_TABS):
-                    filled[name] = len(rows)
-                    continue
-                column = next((letter for letter, text in rows[0].items() if text.strip() == LINK_HEADER), None) if rows else None
-                if rows and column is None:
-                    raise SyncAlarm("таблица не читается: на вкладке «%s» нет колонки «%s»" % (name, LINK_HEADER))
-                found[name] = {norm_link(row[column]) for row in rows[1:] if column in row}
+        tabs = script_tabs()
+        if tabs is None:
+            tabs = export_tabs(sheet_id)
+        for place, (key, name) in enumerate(SHEET_TABS):
+            if key == "lists":
+                continue
+            rows = tabs.get(key, [])
+            if place >= len(CHANNEL_TABS):
+                filled[name] = len(rows)
+                continue
+            column = next((letter for letter, text in rows[0].items() if text.strip() == LINK_HEADER), None) if rows else None
+            if rows and column is None:
+                raise SyncAlarm("таблица не читается: на вкладке «%s» нет колонки «%s»" % (name, LINK_HEADER))
+            found[name] = {norm_link(row[column]) for row in rows[1:] if column in row}
     except (*NETWORK_ERRORS, zipfile.BadZipFile, ET.ParseError, *BAD_ITEM, IndexError) as err:
         raise SyncAlarm("таблица не читается: %s" % error_reason(err)) from err
     return found, filled
