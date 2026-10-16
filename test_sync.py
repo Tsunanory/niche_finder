@@ -4,6 +4,7 @@ raises an alarm when a found channel is not there. No test touches the network o
 """
 import hashlib
 import io
+import itertools
 import json
 import logging
 import os
@@ -1043,6 +1044,24 @@ class SyncAlarmTest(SyncCase):
         self.assertTrue(self.cycle(minutes=4))
         self.assertEqual(self.state()["read_failures"], 0)
 
+    def test_two_failures_that_are_not_in_a_row_are_no_alarm(self):
+        """Cycle 1 cannot read; cycle 2 reads and writes, then its check read fails: one failure a cycle, never two reads in a row."""
+        steps = iter([finder.SyncAlarm("таблица не читается: a"), None, finder.SyncAlarm("таблица не читается: b")])
+
+        def read(sheet_id):
+            step = next(steps, None)
+            if step is not None:
+                raise step
+            return self.sheet.read_sheet(sheet_id)
+
+        finder.read_sheet.side_effect = read
+        with self.assertLogs("finder", level="WARNING") as logs:
+            self.assertFalse(self.cycle())
+            self.assertFalse(self.cycle(minutes=2))
+        self.assertNotIn(logging.ERROR, [r.levelno for r in logs.records])
+        self.assertNotEqual(self.state()["state"], "ALARM")
+        self.assertEqual(self.state()["read_failures"], 1)
+
     def test_a_sheet_that_cannot_be_read_two_cycles_in_a_row_stops_the_push_and_raises_the_alarm(self):
         self.sheet.read_error = finder.SyncAlarm("таблица не читается: Аномалии 1 (URLError)")
         with self.assertLogs("finder", level="WARNING"):
@@ -2011,8 +2030,8 @@ class SyncCommandTest(unittest.TestCase):
 
 
 class CodeUpdateTest(unittest.TestCase):
-    """A running sync moves its own detached checkout to a newer origin/v2-table and restarts on it: a fix pushed during
-    the day reached the cloud only after the owner pasted a restart into the cloud session (2026-10-15, three times)."""
+    """A running sync follows origin/v2-table: every fix of 2026-10-15 reached the cloud only after the owner pasted a
+    restart into the cloud session, because the sync is a long-lived process that kept its old code."""
 
     def git(self, cwd, *args):
         return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True).stdout.strip()
@@ -2024,63 +2043,119 @@ class CodeUpdateTest(unittest.TestCase):
         self.origin, self.dev, self.box = root / "origin.git", root / "dev", root / "box"
         subprocess.run(["git", "init", "-q", "--bare", "-b", "v2-table", str(self.origin)], check=True)
         subprocess.run(["git", "clone", "-q", str(self.origin), str(self.dev)], check=True, capture_output=True)
-        for cwd in (self.dev,):
-            self.git(cwd, "config", "user.email", "t@t"), self.git(cwd, "config", "user.name", "t")
-        self.commit("one")
+        self.git(self.dev, "config", "user.email", "t@t"), self.git(self.dev, "config", "user.name", "t")
+        self.commit("X = 1\n")
         subprocess.run(["git", "clone", "-q", str(self.origin), str(self.box)], check=True, capture_output=True)
         self.git(self.box, "checkout", "-q", "--detach", "origin/v2-table")  # as the cloud's checkouts are
 
-    def commit(self, text):
-        (self.dev / "finder.py").write_text(text, encoding="utf-8")
+    def commit(self, code):
+        (self.dev / "finder.py").write_text(code, encoding="utf-8")
         self.git(self.dev, "add", "finder.py")
-        self.git(self.dev, "commit", "-q", "-m", text)
+        self.git(self.dev, "commit", "-q", "-m", code[:20])
         self.git(self.dev, "push", "-q", "origin", "HEAD:v2-table")
         return self.git(self.dev, "rev-parse", "HEAD")
 
     def test_a_detached_checkout_behind_origin_is_moved_to_it(self):
         self.assertFalse(finder.code_update(self.box))  # nothing new yet
-        new = self.commit("two")
+        new = self.commit("X = 2\n")
         with self.assertLogs("finder", level="INFO"):
             self.assertTrue(finder.code_update(self.box))
         self.assertEqual(self.git(self.box, "rev-parse", "HEAD"), new)
 
-    def test_a_branch_checkout_a_dirty_tree_or_a_side_branch_is_never_moved(self):
-        self.commit("two")
+    def test_a_branch_checkout_a_conflicting_change_or_a_side_branch_is_never_moved(self):
+        self.commit("X = 2\n")
         branch = self.box.parent / "branch"
         subprocess.run(["git", "clone", "-q", str(self.origin), str(branch)], check=True, capture_output=True)
         self.git(branch, "reset", "-q", "--hard", "HEAD~1")  # a developer's branch, behind
         self.assertFalse(finder.code_update(branch))
         (self.box / "finder.py").write_text("edited by hand", encoding="utf-8")  # someone is working here
-        self.assertFalse(finder.code_update(self.box))
+        with self.assertLogs("finder", level="WARNING") as logs:
+            self.assertFalse(finder.code_update(self.box))
+        self.assertIn("git отказал", logs.records[0].getMessage())
         self.git(self.box, "checkout", "-q", "--", "finder.py")
         self.git(self.box, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "local")
         self.assertFalse(finder.code_update(self.box))  # HEAD is not behind origin, it went its own way
 
     def test_no_git_no_network_is_no_update_and_no_error(self):
         self.assertFalse(finder.code_update(self.box.parent / "nowhere"))
+        self.assertEqual(finder.code_head(self.box.parent / "nowhere"), "")
         self.git(self.box, "remote", "set-url", "origin", str(self.box.parent / "gone.git"))
         self.assertFalse(finder.code_update(self.box))
 
-    def test_the_sync_checks_for_new_code_every_so_often_and_restarts_itself_on_it(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
-            (folder / ".env").write_text("SHEETS_WEBHOOK_URL=u\nSHEETS_WEBHOOK_TOKEN=t\n", encoding="utf-8")
-            clock = iter([0, 0, 10, finder.SYNC_UPDATE_EVERY + 20, finder.SYNC_UPDATE_EVERY + 30])
-            cycles, execs = [], []
-            with mock.patch.object(finder, "BASE", folder), mock.patch.object(finder.logging, "basicConfig"), \
-                    mock.patch.object(finder, "sync_cycle", lambda f: cycles.append(f) or True), \
-                    mock.patch.object(finder, "SYNC_EVERY", 0), mock.patch.object(finder.time, "monotonic", lambda: next(clock)), \
-                    mock.patch.object(finder, "code_update", return_value=True) as update, \
-                    mock.patch.object(finder.os, "execv", side_effect=lambda *a: execs.append(a) or (_ for _ in ()).throw(SystemExit(0))), \
-                    mock.patch.object(finder, "merge_history"), self.assertLogs("finder", level="INFO"):
-                with self.assertRaises(SystemExit):
-                    finder.main(["--sync"])
-            self.assertEqual(update.call_count, 1)  # not on every cycle: once SYNC_UPDATE_EVERY has passed
-            self.assertEqual(execs[0][1][1:], [str(REPO / "finder.py"), "--sync"])
-            self.assertGreaterEqual(len(cycles), 2)
-            again = finder.sync_lock(folder)  # the lock was let go before the restart
-            self.assertIsNotNone(again)
-            again.close()
+    def test_new_code_counts_a_checkout_the_daily_routine_moved_too(self):
+        """The routine's `checkout -f --detach` moves the run's checkout under a sync that runs from it: nothing is behind
+        then, but the sync still runs the old commit (review of 2026-10-16)."""
+        started = self.git(self.box, "rev-parse", "HEAD")
+        self.assertFalse(finder.new_code(self.box, started))
+        self.commit("X = 2\n")
+        self.git(self.box, "fetch", "-q", "origin"), self.git(self.box, "checkout", "-q", "-f", "--detach", "origin/v2-table")
+        self.assertTrue(finder.new_code(self.box, started))
+
+    def test_code_that_does_not_start_is_moved_back_and_the_sync_stays_on_its_own(self):
+        started = self.git(self.box, "rev-parse", "HEAD")
+        self.commit("raise ImportError('broken')\n")
+        with self.assertLogs("finder", level="ERROR") as logs:
+            self.assertFalse(finder.new_code(self.box, started))
+        self.assertIn("не запускается", logs.records[-1].getMessage())
+        self.assertEqual(self.git(self.box, "rev-parse", "HEAD"), started)
+
+    def run_loop(self, environ, *, execv=None, cycles=3):
+        """sync_main --sync with every look due; ends after `cycles` cycles. Returns (new_code mock, execv calls, log)."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        folder = Path(tmp.name)
+        (folder / ".env").write_text("SHEETS_WEBHOOK_URL=u\nSHEETS_WEBHOOK_TOKEN=t\n", encoding="utf-8")
+        done, ticks = [], itertools.count()
+
+        def cycle(f):
+            done.append(f)
+            if len(done) > cycles:
+                raise SystemExit(0)
+            return True
+
+        execs = []
+        with mock.patch.dict(os.environ, environ), mock.patch.object(finder, "BASE", folder), \
+                mock.patch.object(finder.logging, "basicConfig"), mock.patch.object(finder, "sync_cycle", cycle), \
+                mock.patch.object(finder, "SYNC_EVERY", 0), mock.patch.object(finder, "merge_history"), \
+                mock.patch.object(finder.time, "monotonic", lambda: next(ticks) * finder.SYNC_UPDATE_EVERY), \
+                mock.patch.object(finder, "code_head", return_value="abc1234"), \
+                mock.patch.object(finder, "new_code", return_value=True) as look, \
+                mock.patch.object(finder.os, "execv", side_effect=execv or (lambda *a: execs.append(a) or (_ for _ in ()).throw(SystemExit(0)))), \
+                self.assertLogs("finder", level="INFO") as logs, self.assertRaises(SystemExit):
+            finder.main(["--sync"])
+        lock = finder.sync_lock(folder)  # free again: let go before the restart, or at the end
+        self.assertIsNotNone(lock)
+        lock.close()
+        return look, execs, [r.getMessage() for r in logs.records]
+
+    def test_the_sync_restarts_itself_on_new_code_when_asked_to_follow_the_branch(self):
+        look, execs, _ = self.run_loop({"FINDER_SYNC_UPDATE": "1"})
+        self.assertEqual(look.call_args.args, (finder.CODE_DIR, "abc1234"))
+        self.assertEqual(execs[0][1][1:], [str(REPO / "finder.py"), "--sync"])
+
+    def test_without_the_flag_the_sync_never_looks_at_the_branch(self):
+        look, execs, _ = self.run_loop({"FINDER_SYNC_UPDATE": ""})
+        look.assert_not_called()
+        self.assertEqual(execs, [])
+
+    def test_a_restart_that_fails_keeps_the_old_sync_going(self):
+        _, _, said = self.run_loop({"FINDER_SYNC_UPDATE": "1"}, execv=OSError("no python"), cycles=2)
+        self.assertTrue(any(m.startswith("Перезапуск на новом коде не удался") for m in said), said)
+
+    def test_start_sync_asks_the_sync_to_follow_the_branch(self):
+        with mock.patch.object(finder, "SHEETS_URL", "u"), mock.patch.object(finder, "SHEETS_TOKEN", "t"), \
+                mock.patch.object(finder.subprocess, "Popen") as popen:
+            finder.start_sync()
+        self.assertEqual(popen.call_args.kwargs["env"]["FINDER_SYNC_UPDATE"], "1")
+        self.assertIn("FINDER_SYNC_UPDATE=1", (REPO / "cloud" / "ensure_sync.sh").read_text(encoding="utf-8"))
+
+
+class PageTextTest(unittest.TestCase):
+    def test_an_error_page_gives_its_words_without_styles_scripts_or_addresses(self):
+        page = ("<html><head><style>body {margin: 0} .x {color: red}</style><script>var a = 1;</script>"
+                "<title>Error</title></head><body><div>Exception: see https://script.google.com/macros/s/SECRET/exec now</div></body></html>")
+        self.assertEqual(finder.page_text(page), "Error Exception: see [адрес] now")
+        self.assertEqual(finder.page_text(""), "пусто")
 
 
 class EnsureSyncLineTest(unittest.TestCase):
@@ -2107,6 +2182,9 @@ class EnsureSyncLineTest(unittest.TestCase):
         self.assertIn("в базе 513", out)
         self.assertIn("в таблице 513", out)
         self.assertIn("«Аномалии» 93", out)
+
+    def test_starting_exits_0(self):
+        self.assertEqual(self.line({"state": "STARTING", "message": "", "channels_in_db": 5, "channels_in_tabs": 1})[0], 0)
 
     def test_an_alarm_exits_with_2(self):
         code, out = self.line({"state": "ALARM", "message": "x", "channels_in_db": 5, "channels_in_sheet": 4, "channels_in_tabs": 1})

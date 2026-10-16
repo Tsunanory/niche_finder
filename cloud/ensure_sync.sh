@@ -20,7 +20,7 @@ fi
 if ! pgrep -f "finder.py --sync" >/dev/null; then
   git -C "$SYNC" fetch -q origin v2-table 2>/dev/null && git -C "$SYNC" checkout -q --detach origin/v2-table 2>/dev/null
   since=$(date +%s)
-  (cd "$SYNC" && TZ=Asia/Ho_Chi_Minh FINDER_HOME="$RUN" nohup python3 finder.py --sync >/dev/null 2>&1 &)
+  (cd "$SYNC" && TZ=Asia/Ho_Chi_Minh FINDER_HOME="$RUN" FINDER_SYNC_UPDATE=1 nohup python3 finder.py --sync >/dev/null 2>&1 &)
   sleep 5
   pgrep -f "finder.py --sync" >/dev/null ||
     { echo "SYNC=ALARM синхронизация не запускается: последние строки $RUN/sync.log: $(tail -n 2 "$RUN/sync.log" 2>/dev/null | tr '\n' ' ' | cut -c1-200)"; exit 2; }
@@ -46,5 +46,5 @@ except FileNotFoundError:
 print("SYNC=%s %s; каналов в базе %s, в таблице %s, на вкладках «Аномалии» %s%s" % (
     s.get("state"), s.get("message", ""), s.get("channels_in_db"), s.get("channels_in_sheet", "?"),
     s.get("channels_in_tabs"), sys.argv[2]))
-sys.exit(0 if s.get("state") == "OK" else 2)
+sys.exit(0 if s.get("state") in ("OK", "STARTING") else 2)  # STARTING: a first cycle that could not read yet
 EOF

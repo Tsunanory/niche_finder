@@ -599,10 +599,10 @@ def script_post(body: dict, timeout: float = SHEETS_TIMEOUT) -> str:
         return response.read().decode("utf-8", "replace").strip()
 
 
-def sheets_call(body: dict, failed: str) -> str | None:
+def sheets_call(body: dict, failed: str, timeout: float = SHEETS_TIMEOUT) -> str | None:
     """script_post; on a network error None and the warning `failed`."""
     try:
-        return script_post(body)
+        return script_post(body, timeout)
     except NETWORK_ERRORS as err:
         log.warning(failed, net_reason(err))
         return None
@@ -618,8 +618,11 @@ def net_reason(err: Exception) -> str:
 
 
 def page_text(answer: str) -> str:
-    """The words of an answer that is not what was asked for (the error page of a script that died), without the HTML."""
-    return " ".join(re.sub(r"<[^>]+>", " ", answer).split())[:120] or "пусто"
+    """The words of an answer that is not what was asked for (the error page of a script that died), without the HTML,
+    its styles and scripts, and without any address (a proxy's page may show the script's, which is half a key): the
+    text goes to the status tab, which anyone with the link sees."""
+    text = re.sub(r"(?is)<(style|script)\b.*?</\1\s*>|<[^>]+>", " ", answer)
+    return " ".join(re.sub(r"https?://\S+", "[адрес]", text).split())[:120] or "пусто"
 
 
 SHEET_COLUMNS = Path(__file__).resolve().parent / "sheet_columns.json"  # the columns the owner approved for the Google Sheet (not BASE: it is the data folder)
@@ -1425,7 +1428,7 @@ def pull_lists(seed: dict[str, list[str]], titles: list[str], white_titles: list
     choices = {"ta": titles, "white": white_titles}
     body = {"lists": [{"key": key, "lines": [sheets_cell(v) for v in seed[key]],
                        **({"choices": choices[key]} if key in choices else {})} for key in LIST_KEYS]}
-    answer = sheets_call(body, "Списки из Google-таблицы не прочитаны (%s): беру прежние")
+    answer = sheets_call(body, "Списки из Google-таблицы не прочитаны (%s): беру прежние", SYNC_READ_TIMEOUT)  # a read: a hung answer must not hold the cycle 400 s
     if answer is None:
         return None
     try:
@@ -3504,23 +3507,73 @@ def merge_history() -> None:
             log.error("Слияние истории %s не удалось (%s): синхронизация идёт дальше без неё", db, error_reason(err))
 
 
-def code_update(here: Path = Path(__file__).resolve().parent) -> bool:
+CODE_DIR = Path(__file__).resolve().parent  # the checkout this code runs from
+
+
+def git_in(here: Path, *args: str) -> subprocess.CompletedProcess:
+    """git in the checkout `here`, never asking anything (no terminal prompt, no stdin), within 120 s."""
+    return subprocess.run(["git", "-C", str(here), *args], capture_output=True, text=True, errors="replace", timeout=120,
+                          stdin=subprocess.DEVNULL, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+
+
+def code_head(here: Path) -> str:
+    """The commit the checkout `here` has checked out; "" when it is no checkout (or git fails). Never raises."""
+    try:
+        done = git_in(here, "rev-parse", "HEAD")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def code_update(here: Path = CODE_DIR) -> bool:
     """Move the checkout `here` to origin/SYNC_BRANCH when it is a DETACHED checkout (as the cloud's are) and strictly
     behind it; True when it moved. A branch checkout (a developer's), a HEAD that went its own way, a change of a tracked
-    file that the new code would overwrite (git refuses), no git or no network: False, nothing touched. Never raises."""
-    def git(*args):
-        return subprocess.run(["git", "-C", str(here), *args], capture_output=True, text=True, timeout=120)
+    file that the new code would overwrite (git refuses, and says so in the log), no git or no network: False, nothing
+    touched. Never raises."""
     try:
-        if git("symbolic-ref", "-q", "HEAD").returncode == 0 or git("fetch", "-q", "origin", SYNC_BRANCH).returncode:
+        if git_in(here, "symbolic-ref", "-q", "HEAD").returncode == 0 or git_in(here, "fetch", "-q", "origin", SYNC_BRANCH).returncode:
             return False
-        head, ahead = git("rev-parse", "HEAD").stdout.strip(), git("rev-parse", "origin/" + SYNC_BRANCH).stdout.strip()
-        if (not ahead or head == ahead or git("merge-base", "--is-ancestor", "HEAD", "origin/" + SYNC_BRANCH).returncode
-                or git("checkout", "-q", "--detach", "origin/" + SYNC_BRANCH).returncode):
+        head, ahead = code_head(here), git_in(here, "rev-parse", "origin/" + SYNC_BRANCH).stdout.strip()
+        if not ahead or head == ahead or git_in(here, "merge-base", "--is-ancestor", "HEAD", "origin/" + SYNC_BRANCH).returncode:
+            return False
+        done = git_in(here, "checkout", "-q", "--detach", "origin/" + SYNC_BRANCH)
+        if done.returncode:
+            log.warning("Новый код синхронизации не взят: git отказал (%s)", " ".join(done.stderr.split())[:160])
             return False
     except (OSError, subprocess.SubprocessError):
         return False
     log.info("Новый код синхронизации: %s -> %s (%s)", head[:7], ahead[:7], SYNC_BRANCH)
     return True
+
+
+def code_ready(here: Path) -> bool:
+    """True when the code in the checkout `here` starts: `python -c "import finder"` there succeeds within 60 s."""
+    try:
+        return subprocess.run([sys.executable, "-c", "import finder"], cwd=here, capture_output=True, timeout=60,
+                              stdin=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def new_code(here: Path, started: str) -> bool:
+    """The look of a running sync every SYNC_UPDATE_EVERY: move its checkout when it is behind (code_update), then True
+    when the checkout's commit differs from `started` (the one this process runs: the daily routine may have moved the
+    checkout too) and that code starts (code_ready). Code that does not start is moved back when this look moved it (else
+    the routine owns the checkout), and the sync goes on with what it runs. Never raises."""
+    try:
+        before = code_head(here)
+        moved = code_update(here)
+        now = code_head(here)
+        if not started or not now or now == started:
+            return False
+        if code_ready(here):
+            return True
+        log.error("Новый код %s не запускается (import finder не прошёл): синхронизация остаётся на %s", now[:7], started[:7])
+        if moved:
+            git_in(here, "checkout", "-q", "--detach", before)
+    except Exception as err:  # the look must never end the sync
+        log.warning("Проверка нового кода не удалась (%s)", error_reason(err))
+    return False
 
 
 def start_sync() -> None:
@@ -3531,7 +3584,7 @@ def start_sync() -> None:
     if not (SHEETS_URL and SHEETS_TOKEN):
         return
     try:
-        env = {"TZ": SYNC_TZ, **os.environ, "FINDER_HOME": str(BASE)}  # a cloud machine runs on UTC: the Sheet's dates are Hanoi's
+        env = {"TZ": SYNC_TZ, **os.environ, "FINDER_HOME": str(BASE), "FINDER_SYNC_UPDATE": "1"}  # UTC on a cloud machine: the Sheet's dates are Hanoi's; the sync follows SYNC_BRANCH
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--sync"], env=env,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as err:
@@ -3899,7 +3952,7 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
         try:
             got = read_sheet(SHEET_ID)
         except SyncAlarm as err:
-            new["read_failures"] = old.get("read_failures", 0) + 1
+            new["read_failures"] = new.get("read_failures", 0) + 1  # new starts as old; a good read of this cycle set it to 0
             if str(err).startswith("таблица не читается") and new["read_failures"] < SYNC_READ_STRIKES:
                 raise SyncSkip(str(err)) from err
             raise
@@ -4062,26 +4115,38 @@ def sync_main(once: bool) -> None:
             sys.exit(0 if sync_cycle(BASE) else 2)
         stop = threading.Event()
         signal.signal(signal.SIGTERM, lambda signum, frame: stop.set())
-        log.info("Синхронизация запущена: проверка раз в %d с, журнал %s", SYNC_EVERY, BASE / SYNC_LOG)
+        updating = os.environ.get("FINDER_SYNC_UPDATE") == "1"  # set by start_sync and cloud/ensure_sync.sh: follow SYNC_BRANCH
+        started = code_head(CODE_DIR) if updating else ""
+        log.info("Синхронизация запущена: проверка раз в %d с, журнал %s%s", SYNC_EVERY, BASE / SYNC_LOG,
+                 ", код %s" % started[:7] if started else "")
         looked = time.monotonic()
         while not stop.is_set():
             try:
                 sync_cycle(BASE)
             except Exception as err:  # a fault outside the cycle's own guard (the state file, a full disk): the loop goes on
                 log.exception("Сбой синхронизации вне цикла (%s)", error_reason(err))
-            if time.monotonic() - looked >= SYNC_UPDATE_EVERY:
+            if started and not stop.is_set() and time.monotonic() - looked >= SYNC_UPDATE_EVERY:
                 looked = time.monotonic()
-                if code_update():  # a fix pushed since the start: restart on it, so that nobody has to restart the cloud by hand
+                # a fix pushed since the start: restart on it, so that nobody has to restart the cloud by hand
+                if new_code(CODE_DIR, started) and not stop.is_set():
                     log.info("Синхронизация перезапускается на новом коде")
                     lock.close()  # the new process takes the lock again
-                    os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve()), "--sync"])
+                    try:
+                        os.execv(sys.executable, [sys.executable, str(CODE_DIR / "finder.py"), "--sync"])
+                    except OSError as err:
+                        log.error("Перезапуск на новом коде не удался (%s): синхронизация идёт дальше на прежнем", err)
+                        lock = sync_lock(BASE)
+                        if lock is None:  # another instance took the lock meanwhile: it syncs, this one is not needed
+                            log.info("Замок взял другой экземпляр синхронизации: этот выходит")
+                            return
             stop.wait(SYNC_EVERY)
         log.info("Синхронизация остановлена")
     except Exception as err:
         log.exception("Посмотрите причину ниже: синхронизация не запустилась (%s)", error_reason(err))
         sys.exit(1)
     finally:
-        lock.close()
+        if lock is not None:
+            lock.close()
 
 
 def log_spend() -> None:
