@@ -172,7 +172,8 @@ their long videos, in four tabs by age and by how many long videos they have, an
   database must not wipe it). Any fault is an alarm: the file `SYNC_ALARM` in the data folder (with the message) exists
   exactly while it lasts, `sync.log` gets an ERROR every cycle, and the last tab of the Sheet, «Синхронизация», tells the
   state, the times, how many channels the base holds, the table shows, the four tabs show and the black list hides, and
-  whether a run is on. One instance per data folder (`sync.lock`); SIGTERM ends it cleanly. Every run starts it
+  whether a run is on. One instance per data folder (`sync.lock`); SIGTERM ends it cleanly. Every SYNC_UPDATE_EVERY (30
+  minutes) it moves its own detached checkout to a newer origin/v2-table and restarts on it (code_update). Every run starts it
   beside itself (start_sync), so a machine that runs finder needs no other step for the Sheet to follow live.
 - It calls no LLM, only the YouTube Data API.
 """
@@ -325,6 +326,8 @@ SYNC_RUNNING_MINUTES = 45  # while a run is on, the sync promises its next sign 
 SYNC_READ_TIMEOUT = 60  # seconds for one read of the Sheet (a full read through the script takes 5-10 s; on 2026-10-16 one answer hung for good)
 SYNC_READ_TRIES = 3  # reads of the Sheet through the script per check, SYNC_READ_PAUSE seconds apart: one lost answer is no fault
 SYNC_READ_PAUSE = 10
+SYNC_UPDATE_EVERY = 30 * 60  # seconds between two looks of --sync at origin/SYNC_BRANCH: a fix pushed during the day reaches a running sync within this
+SYNC_BRANCH = "v2-table"  # the branch the cloud runs (its daily routine checks out the newest one descending from it)
 SYNC_READ_STRIKES = 2  # cycles in a row the Sheet cannot be read before that is an alarm: one bad minute of the network is not
 SYNC_VERIFY_TRIES = 3  # reads of the Sheet after a push, until every pushed channel is there ...
 SYNC_VERIFY_PAUSE = 15  # ... this many seconds apart
@@ -3501,6 +3504,25 @@ def merge_history() -> None:
             log.error("Слияние истории %s не удалось (%s): синхронизация идёт дальше без неё", db, error_reason(err))
 
 
+def code_update(here: Path = Path(__file__).resolve().parent) -> bool:
+    """Move the checkout `here` to origin/SYNC_BRANCH when it is a DETACHED checkout (as the cloud's are) and strictly
+    behind it; True when it moved. A branch checkout (a developer's), a HEAD that went its own way, a change of a tracked
+    file that the new code would overwrite (git refuses), no git or no network: False, nothing touched. Never raises."""
+    def git(*args):
+        return subprocess.run(["git", "-C", str(here), *args], capture_output=True, text=True, timeout=120)
+    try:
+        if git("symbolic-ref", "-q", "HEAD").returncode == 0 or git("fetch", "-q", "origin", SYNC_BRANCH).returncode:
+            return False
+        head, ahead = git("rev-parse", "HEAD").stdout.strip(), git("rev-parse", "origin/" + SYNC_BRANCH).stdout.strip()
+        if (not ahead or head == ahead or git("merge-base", "--is-ancestor", "HEAD", "origin/" + SYNC_BRANCH).returncode
+                or git("checkout", "-q", "--detach", "origin/" + SYNC_BRANCH).returncode):
+            return False
+    except (OSError, subprocess.SubprocessError):
+        return False
+    log.info("Новый код синхронизации: %s -> %s (%s)", head[:7], ahead[:7], SYNC_BRANCH)
+    return True
+
+
 def start_sync() -> None:
     """Start the sync (finder.py --sync, see sync_main) beside this run, on its data folder, in a session of its own: it
     outlives the run and writes every channel the run finds to the Sheet within minutes, not only at the end of the run.
@@ -4041,11 +4063,18 @@ def sync_main(once: bool) -> None:
         stop = threading.Event()
         signal.signal(signal.SIGTERM, lambda signum, frame: stop.set())
         log.info("Синхронизация запущена: проверка раз в %d с, журнал %s", SYNC_EVERY, BASE / SYNC_LOG)
+        looked = time.monotonic()
         while not stop.is_set():
             try:
                 sync_cycle(BASE)
             except Exception as err:  # a fault outside the cycle's own guard (the state file, a full disk): the loop goes on
                 log.exception("Сбой синхронизации вне цикла (%s)", error_reason(err))
+            if time.monotonic() - looked >= SYNC_UPDATE_EVERY:
+                looked = time.monotonic()
+                if code_update():  # a fix pushed since the start: restart on it, so that nobody has to restart the cloud by hand
+                    log.info("Синхронизация перезапускается на новом коде")
+                    lock.close()  # the new process takes the lock again
+                    os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve()), "--sync"])
             stop.wait(SYNC_EVERY)
         log.info("Синхронизация остановлена")
     except Exception as err:

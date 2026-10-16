@@ -2010,6 +2010,79 @@ class SyncCommandTest(unittest.TestCase):
         self.assertEqual(stop.exception.code, 2)
 
 
+class CodeUpdateTest(unittest.TestCase):
+    """A running sync moves its own detached checkout to a newer origin/v2-table and restarts on it: a fix pushed during
+    the day reached the cloud only after the owner pasted a restart into the cloud session (2026-10-15, three times)."""
+
+    def git(self, cwd, *args):
+        return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.origin, self.dev, self.box = root / "origin.git", root / "dev", root / "box"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "v2-table", str(self.origin)], check=True)
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(self.dev)], check=True, capture_output=True)
+        for cwd in (self.dev,):
+            self.git(cwd, "config", "user.email", "t@t"), self.git(cwd, "config", "user.name", "t")
+        self.commit("one")
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(self.box)], check=True, capture_output=True)
+        self.git(self.box, "checkout", "-q", "--detach", "origin/v2-table")  # as the cloud's checkouts are
+
+    def commit(self, text):
+        (self.dev / "finder.py").write_text(text, encoding="utf-8")
+        self.git(self.dev, "add", "finder.py")
+        self.git(self.dev, "commit", "-q", "-m", text)
+        self.git(self.dev, "push", "-q", "origin", "HEAD:v2-table")
+        return self.git(self.dev, "rev-parse", "HEAD")
+
+    def test_a_detached_checkout_behind_origin_is_moved_to_it(self):
+        self.assertFalse(finder.code_update(self.box))  # nothing new yet
+        new = self.commit("two")
+        with self.assertLogs("finder", level="INFO"):
+            self.assertTrue(finder.code_update(self.box))
+        self.assertEqual(self.git(self.box, "rev-parse", "HEAD"), new)
+
+    def test_a_branch_checkout_a_dirty_tree_or_a_side_branch_is_never_moved(self):
+        self.commit("two")
+        branch = self.box.parent / "branch"
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(branch)], check=True, capture_output=True)
+        self.git(branch, "reset", "-q", "--hard", "HEAD~1")  # a developer's branch, behind
+        self.assertFalse(finder.code_update(branch))
+        (self.box / "finder.py").write_text("edited by hand", encoding="utf-8")  # someone is working here
+        self.assertFalse(finder.code_update(self.box))
+        self.git(self.box, "checkout", "-q", "--", "finder.py")
+        self.git(self.box, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "local")
+        self.assertFalse(finder.code_update(self.box))  # HEAD is not behind origin, it went its own way
+
+    def test_no_git_no_network_is_no_update_and_no_error(self):
+        self.assertFalse(finder.code_update(self.box.parent / "nowhere"))
+        self.git(self.box, "remote", "set-url", "origin", str(self.box.parent / "gone.git"))
+        self.assertFalse(finder.code_update(self.box))
+
+    def test_the_sync_checks_for_new_code_every_so_often_and_restarts_itself_on_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / ".env").write_text("SHEETS_WEBHOOK_URL=u\nSHEETS_WEBHOOK_TOKEN=t\n", encoding="utf-8")
+            clock = iter([0, 0, 10, finder.SYNC_UPDATE_EVERY + 20, finder.SYNC_UPDATE_EVERY + 30])
+            cycles, execs = [], []
+            with mock.patch.object(finder, "BASE", folder), mock.patch.object(finder.logging, "basicConfig"), \
+                    mock.patch.object(finder, "sync_cycle", lambda f: cycles.append(f) or True), \
+                    mock.patch.object(finder, "SYNC_EVERY", 0), mock.patch.object(finder.time, "monotonic", lambda: next(clock)), \
+                    mock.patch.object(finder, "code_update", return_value=True) as update, \
+                    mock.patch.object(finder.os, "execv", side_effect=lambda *a: execs.append(a) or (_ for _ in ()).throw(SystemExit(0))), \
+                    mock.patch.object(finder, "merge_history"), self.assertLogs("finder", level="INFO"):
+                with self.assertRaises(SystemExit):
+                    finder.main(["--sync"])
+            self.assertEqual(update.call_count, 1)  # not on every cycle: once SYNC_UPDATE_EVERY has passed
+            self.assertEqual(execs[0][1][1:], [str(REPO / "finder.py"), "--sync"])
+            self.assertGreaterEqual(len(cycles), 2)
+            again = finder.sync_lock(folder)  # the lock was let go before the restart
+            self.assertIsNotNone(again)
+            again.close()
+
+
 class EnsureSyncLineTest(unittest.TestCase):
     """cloud/ensure_sync.sh prints the sync's state in one line; the owner reads it to see that every channel is in the table."""
 
