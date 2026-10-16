@@ -322,7 +322,10 @@ SYNC_REWRITES = 2  # a tab that is not whole in the Sheet after its write is wri
 SYNC_NEXT_RUN_UTC = "07:01"  # when the cloud's daily run starts: the sync promises a sign of life 3 hours after it
 SYNC_TZ = "Asia/Ho_Chi_Minh"  # the owner's clock: the dates and times the sync writes; a TZ already set wins (cloud/ensure_sync.sh sets the same)
 SYNC_RUNNING_MINUTES = 45  # while a run is on, the sync promises its next sign of life within this
-SYNC_READ_TIMEOUT = 60  # seconds for one read of the Sheet
+SYNC_READ_TIMEOUT = 60  # seconds for one read of the Sheet (a full read through the script takes 5-10 s; on 2026-10-16 one answer hung for good)
+SYNC_READ_TRIES = 3  # reads of the Sheet through the script per check, SYNC_READ_PAUSE seconds apart: one lost answer is no fault
+SYNC_READ_PAUSE = 10
+SYNC_READ_STRIKES = 2  # cycles in a row the Sheet cannot be read before that is an alarm: one bad minute of the network is not
 SYNC_VERIFY_TRIES = 3  # reads of the Sheet after a push, until every pushed channel is there ...
 SYNC_VERIFY_PAUSE = 15  # ... this many seconds apart
 SYNC_DIR = "sync"  # in the data folder: the sync's copy of the database (finder.db) and its state (state.json)
@@ -583,16 +586,37 @@ def sheets_cell(value, pattern="General"):
     return value
 
 
-def sheets_call(body: dict, failed: str) -> str | None:
-    """POST to the Apps Script web app and return its answer; on a network error None and the warning `failed`."""
+def script_post(body: dict, timeout: float = SHEETS_TIMEOUT) -> str:
+    """POST to the Apps Script web app and return its answer; a network error raises. `timeout` is per socket operation:
+    the script runs before it answers, so it covers the script's run time too."""
     body = {"token": SHEETS_TOKEN, **body}
     request = urllib.request.Request(SHEETS_URL, json.dumps(body).encode(), {"Content-Type": "application/json"})
-    try:  # the 302 after the POST is followed as a GET: the script has already run, the answer is only fetched
-        with urllib.request.urlopen(request, timeout=SHEETS_TIMEOUT) as response:
-            return response.read().decode("utf-8", "replace").strip()
+    # the 302 after the POST is followed as a GET: the script has already run, the answer is only fetched
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return response.read().decode("utf-8", "replace").strip()
+
+
+def sheets_call(body: dict, failed: str) -> str | None:
+    """script_post; on a network error None and the warning `failed`."""
+    try:
+        return script_post(body)
     except NETWORK_ERRORS as err:
-        log.warning(failed, error_reason(err))
+        log.warning(failed, net_reason(err))
         return None
+
+
+def net_reason(err: Exception) -> str:
+    """error_reason, and for a network error without an HTTP answer the words it came with (a timeout, a proxy that refused
+    the tunnel, a name not found): "URLError" alone does not tell which, and the cloud and the Mac fail differently."""
+    reason = error_reason(err)
+    if isinstance(err, urllib.error.URLError) and not isinstance(err, urllib.error.HTTPError):
+        reason += ": %s" % str(err.reason)[:100]
+    return reason
+
+
+def page_text(answer: str) -> str:
+    """The words of an answer that is not what was asked for (the error page of a script that died), without the HTML."""
+    return " ".join(re.sub(r"<[^>]+>", " ", answer).split())[:120] or "пусто"
 
 
 SHEET_COLUMNS = Path(__file__).resolve().parent / "sheet_columns.json"  # the columns the owner approved for the Google Sheet (not BASE: it is the data folder)
@@ -3492,6 +3516,11 @@ def start_sync() -> None:
         log.warning("Синхронизация с таблицей не запустилась (%s): таблица получит данные только в конце прогона", err)
 
 
+class SyncSkip(Exception):
+    """A Sheet that could not be read, fewer than SYNC_READ_STRIKES cycles in a row: the cycle ends without a verdict and
+    the next one tries again. The text is the reason."""
+
+
 class SyncAlarm(Exception):
     """A broken sync. The text is the alarm message, in plain Russian: it goes to the SYNC_ALARM file, to sync.log and to
     the status tab."""
@@ -3556,22 +3585,34 @@ def lost_history(sheet: dict[str, set[str]], stored: list, banned=()) -> str | N
             % (len(lost), ", ".join(sorted(lost)[:5]))) if lost else None
 
 
-def script_tabs() -> dict[str, list[dict[str, str]]] | None:
-    """The tabs of SHEET_TABS but «Списки», as the Apps Script reads them (its `read` action): {key: the rows with text,
-    each {column letters: text}, as xlsx_rows gives them}; a tab the script did not find is left out. None when there is
-    no script in .env or it does not answer that (an older deployment, an error page, a network error): read_sheet reads
-    the xlsx export then. A cloud machine may not reach docs.google.com (2026-10-15: «таблица не читается: URLError» every
-    cycle), but it reaches the script it writes through."""
+def script_tabs() -> tuple[dict[str, list[dict[str, str]]] | None, str]:
+    """(tabs, "") with the tabs of SHEET_TABS but «Списки» as the Apps Script reads them (its `read` action): {key: the
+    rows with text, each {column letters: text}, as xlsx_rows gives them}; a tab the script did not find is left out.
+    (None, why) when there is no script in .env, or it did not answer that in SYNC_READ_TRIES tries SYNC_READ_PAUSE seconds
+    apart (a network error, an error page of a script that died, an older deployment): read_sheet reads the xlsx export
+    then. A cloud machine may not reach docs.google.com (2026-10-15: «таблица не читается: URLError» every cycle), but it
+    reaches the script it writes through; and one answer of it may hang (2026-10-16: 400 s, then the alarm), so a read
+    waits SYNC_READ_TIMEOUT, not the SHEETS_TIMEOUT of a write, and is asked again."""
     if not (SHEETS_URL and SHEETS_TOKEN):
-        return None
-    answer = sheets_call({"read": [{"key": key, "name": name} for key, name in SHEET_TABS if key != "lists"]},
-                         "Google-таблица не прочитана через скрипт (%s): читаю выгрузку xlsx")
-    try:
-        return {key: [cells for cells in ({xlsx_column(n): str(text) for n, text in enumerate(row, 1) if str(text).strip()}
-                                          for row in rows) if cells]
-                for key, rows in json.loads(answer).items()}
-    except (TypeError, ValueError, AttributeError):
-        return None
+        return None, "в .env нет скрипта"
+    why = ""
+    for attempt in range(SYNC_READ_TRIES):
+        if attempt:
+            time.sleep(SYNC_READ_PAUSE)
+        try:
+            answer = script_post({"read": [{"key": key, "name": name} for key, name in SHEET_TABS if key != "lists"]},
+                                 timeout=SYNC_READ_TIMEOUT)
+        except NETWORK_ERRORS as err:
+            why = net_reason(err)
+            continue
+        try:
+            return {key: [cells for cells in ({xlsx_column(n): str(text) for n, text in enumerate(row, 1) if str(text).strip()}
+                                              for row in rows) if cells]
+                    for key, rows in json.loads(answer).items()}, ""
+        except (TypeError, ValueError, AttributeError):
+            why = "ответ не таблица: %s" % page_text(answer)
+    log.warning("Google-таблица не прочитана через скрипт за %d попытки (%s): читаю выгрузку xlsx", SYNC_READ_TRIES, why)
+    return None, why
 
 
 def export_tabs(sheet_id: str) -> dict[str, list[dict[str, str]]]:
@@ -3611,10 +3652,15 @@ def read_sheet(sheet_id: str) -> tuple[dict[str, set[str]], dict[str, int]]:
     a file that is not a workbook, or a channel tab with cells but no such column raises SyncAlarm («таблица не читается»).
     """
     found, filled = {}, {}
-    try:
-        tabs = script_tabs()
-        if tabs is None:
+    tabs, why = script_tabs()
+    if tabs is None:
+        try:
             tabs = export_tabs(sheet_id)
+        except (*NETWORK_ERRORS, zipfile.BadZipFile, ET.ParseError, *BAD_ITEM, IndexError) as err:
+            export = net_reason(err)
+            raise SyncAlarm("таблица не читается: %s" % (
+                "через скрипт: %s; выгрузка xlsx: %s" % (why, export) if SHEETS_URL and SHEETS_TOKEN else export)) from err
+    try:
         for place, (key, name) in enumerate(SHEET_TABS):
             if key == "lists":
                 continue
@@ -3626,7 +3672,7 @@ def read_sheet(sheet_id: str) -> tuple[dict[str, set[str]], dict[str, int]]:
             if rows and column is None:
                 raise SyncAlarm("таблица не читается: на вкладке «%s» нет колонки «%s»" % (name, LINK_HEADER))
             found[name] = {norm_link(row[column]) for row in rows[1:] if column in row}
-    except (*NETWORK_ERRORS, zipfile.BadZipFile, ET.ParseError, *BAD_ITEM, IndexError) as err:
+    except (*BAD_ITEM, IndexError) as err:
         raise SyncAlarm("таблица не читается: %s" % error_reason(err)) from err
     return found, filled
 
@@ -3826,7 +3872,19 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
     new.update(channels_in_db=len(channels), channels_in_sheet=len(payload[ALL_TAB[1]]),
                channels_in_tabs=len(set().union(*(links for name, links in payload.items() if name != ALL_TAB[1]))),
                banned=len({c for c, u in stored if banned(c, u)}))
-    sheet, rows = read_sheet(SHEET_ID)
+    def read():
+        """read_sheet; an unreadable Sheet is a SyncSkip until SYNC_READ_STRIKES cycles in a row could not read it."""
+        try:
+            got = read_sheet(SHEET_ID)
+        except SyncAlarm as err:
+            new["read_failures"] = old.get("read_failures", 0) + 1
+            if str(err).startswith("таблица не читается") and new["read_failures"] < SYNC_READ_STRIKES:
+                raise SyncSkip(str(err)) from err
+            raise
+        new["read_failures"] = 0
+        return got
+
+    sheet, rows = read()
     lost = lost_history(sheet, stored, lists["channels"])
     if lost:
         raise SyncAlarm(lost)
@@ -3867,7 +3925,7 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
     for attempt in range(SYNC_VERIFY_TRIES if check else 0):
         if attempt:
             time.sleep(SYNC_VERIFY_PAUSE)
-        sheet, _ = read_sheet(SHEET_ID)
+        sheet, _ = read()
         if not any(payload[name] - sheet.get(name, set()) for name in check):
             break
     refused = {body["key"] for body, _ in refusals}
@@ -3924,6 +3982,11 @@ def sync_cycle(folder: Path, now: datetime | None = None) -> bool:
     try:
         sync_check(folder, now, old, new)
         message = ""
+    except SyncSkip as err:  # no verdict: the state, the alarm file and the status tab stay as the last verdict left them
+        log.warning("Таблица не прочитана (%s): следующий цикл повторит; тревога, если не прочитается %d цикла подряд",
+                    err, SYNC_READ_STRIKES)
+        write_sync_state(folder, {**new, "state": old.get("state", "STARTING"), "message": old.get("message", "")})
+        return False
     except SyncAlarm as err:
         message = str(err)
     except Exception as err:

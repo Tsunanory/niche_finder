@@ -801,7 +801,7 @@ class SyncCase(unittest.TestCase):
     def real_read(self):
         """Put the real reads of the Sheet back, over the fake Sheet's xlsx export (its script answers no `read`)."""
         for patcher in (mock.patch.object(finder, "read_sheet_links", REAL_READ), mock.patch.object(finder, "read_sheet", REAL_SHEET),
-                        mock.patch.object(finder, "script_tabs", return_value=None),
+                        mock.patch.object(finder, "script_tabs", return_value=(None, "в .env нет скрипта")),
                         mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout: io.BytesIO(self.sheet.export()))):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -1026,10 +1026,30 @@ class SyncOkTest(SyncCase):
 
 
 class SyncAlarmTest(SyncCase):
-    def test_a_sheet_that_cannot_be_read_stops_the_push_and_raises_the_alarm(self):
+    def test_a_first_unreadable_cycle_is_no_alarm_and_pushes_nothing(self):
+        """2026-10-16: one lost answer of the script put «ТРЕВОГА: таблица не читается» in the Sheet for ten minutes and the
+        Mac told the owner; the next cycle read it fine. One bad cycle is retried, as a write that got no answer is."""
+        self.assertTrue(self.cycle())  # an OK sync
+        calls = len(self.sheet.calls)
+        self.sheet.read_error = finder.SyncAlarm("таблица не читается: через скрипт: URLError: timed out")
+        with self.assertLogs("finder", level="WARNING") as logs:
+            self.assertFalse(self.cycle(minutes=2))  # not verified, so not True; but no alarm
+        self.assertEqual([r.levelno for r in logs.records], [logging.WARNING])
+        self.assertIn("timed out", logs.records[0].getMessage())
+        self.assertEqual(len(self.sheet.calls), calls)  # fail closed: no push, and the status tab keeps its OK
+        self.assertIsNone(self.alarm_file())
+        self.assertEqual((self.state()["state"], self.state()["read_failures"]), ("OK", 1))
+        self.sheet.read_error = None
+        self.assertTrue(self.cycle(minutes=4))
+        self.assertEqual(self.state()["read_failures"], 0)
+
+    def test_a_sheet_that_cannot_be_read_two_cycles_in_a_row_stops_the_push_and_raises_the_alarm(self):
         self.sheet.read_error = finder.SyncAlarm("таблица не читается: Аномалии 1 (URLError)")
-        with self.assertLogs("finder", level="ERROR") as logs:
+        with self.assertLogs("finder", level="WARNING"):
             self.assertFalse(self.cycle())
+        self.assertEqual(self.state()["state"], "STARTING")  # a first cycle that could not read has no verdict yet
+        with self.assertLogs("finder", level="ERROR") as logs:
+            self.assertFalse(self.cycle(minutes=2))
         self.assertEqual(self.data_pushes(), [])  # fail closed
         self.assertEqual([r.getMessage() for r in logs.records],
                          ["СИНХРОНИЗАЦИЯ НАРУШЕНА: таблица не читается: Аномалии 1 (URLError)"])
@@ -1040,13 +1060,15 @@ class SyncAlarmTest(SyncCase):
 
     def test_the_alarm_file_goes_away_when_the_sync_is_ok_again_and_the_alarm_is_logged_every_cycle(self):
         self.sheet.read_error = finder.SyncAlarm("таблица не читается: x")
-        with self.assertLogs("finder", level="ERROR") as logs:
+        with self.assertLogs("finder", level="WARNING") as logs:
             self.cycle()
             self.cycle(minutes=2)
-        self.assertEqual(len(logs.records), 2)
+            self.cycle(minutes=4)
+        said = [r.levelno for r in logs.records if not r.getMessage().startswith("Новая колонка")]  # that one is said once a process
+        self.assertEqual(said, [logging.WARNING, logging.ERROR, logging.ERROR])
         self.assertEqual(len(self.status_calls()), 1)  # the same message is written to the Sheet once
         self.sheet.read_error = None
-        self.assertTrue(self.cycle(minutes=4))
+        self.assertTrue(self.cycle(minutes=6))
         self.assertIsNone(self.alarm_file())
         self.assertEqual(self.state()["state"], "OK")
         self.assertEqual(status_of(self.status_calls()[-1])["Состояние"], "OK")
@@ -1582,12 +1604,12 @@ class SyncSheetCheckTest(SyncCase):
         self.assertEqual(sorted(b["key"] for b in bodies), sorted(self.TABS))
         book = google_book(EMPTY_BOOK + [("Списки", [["Фразы"]])] + [(b["name"], b["rows"]) for b in bodies])
         with mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout: io.BytesIO(book)), \
-                mock.patch.object(finder, "script_tabs", return_value=None):
+                mock.patch.object(finder, "script_tabs", return_value=(None, "в .env нет скрипта")):
             _, rows = REAL_SHEET("SID")
         self.assertEqual(rows, {b["name"]: finder.text_rows(b) for b in bodies})
         self.assertGreater(rows["Фразы"], 1)
         shown = json.dumps({b["key"]: [["" if cell is None else str(cell) for cell in row] for row in b["rows"]] for b in bodies})
-        with mock.patch.object(finder, "sheets_call", return_value=shown), mock.patch.object(finder, "SHEETS_URL", "u"), \
+        with mock.patch.object(finder, "script_post", return_value=shown), mock.patch.object(finder, "SHEETS_URL", "u"), \
                 mock.patch.object(finder, "SHEETS_TOKEN", "t"):
             _, rows = REAL_SHEET("SID")  # the script's read shows every row of the tab, a blank one too
         self.assertEqual(rows, {b["name"]: finder.text_rows(b) for b in bodies})
@@ -1646,22 +1668,30 @@ class ScriptReadTest(unittest.TestCase):
             patcher = mock.patch.object(finder, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(finder.time, "sleep")
+        self.sleep = patcher.start()
+        self.addCleanup(patcher.stop)
 
     def read(self, script, export=b""):
         """read_sheet with the network mocked: `script` is the script's answer (bytes, or an exception), `export` the
         bytes of the xlsx download. Returns (the result or the SyncAlarm, the bodies the script got, the export URLs)."""
         bodies, exports = [], []
 
+        answers = list(script) if isinstance(script, list) else None  # a list: one answer per call, in order
+
         def urlopen(request, timeout):
             if request.full_url == self.SCRIPT:
                 bodies.append(json.loads(request.data))
-                if isinstance(script, Exception):
-                    raise script
-                return io.BytesIO(script)
+                answer = answers.pop(0) if answers is not None else script
+                if isinstance(answer, Exception):
+                    raise answer
+                return io.BytesIO(answer)
             exports.append(request.full_url)
+            if isinstance(export, Exception):
+                raise export
             return io.BytesIO(export)
 
-        with mock.patch.object(finder.urllib.request, "urlopen", urlopen), self.assertNoLogs("finder", level="ERROR"):
+        with mock.patch.object(finder.urllib.request, "urlopen", urlopen):  # the tests check the logs themselves
             try:
                 return finder.read_sheet("SID"), bodies, exports
             except finder.SyncAlarm as err:
@@ -1689,10 +1719,36 @@ class ScriptReadTest(unittest.TestCase):
         book = google_book([(ALL, [HEAD, [1, "https://www.youtube.com/@x", 1]])])
         for script in (b"<!DOCTYPE html><title>TypeError: Cannot read properties of undefined</title>", b"ok 0",
                        urllib.error.URLError("refused")):
-            with self.subTest(script=script):
-                (links, _), bodies, exports = self.read(script, book)  # a network error is a warning of sheets_call
+            with self.subTest(script=script), self.assertLogs("finder", level="WARNING"):
+                (links, _), bodies, exports = self.read(script, book)
             self.assertEqual(links[ALL], {"https://www.youtube.com/@x"})
-            self.assertEqual((len(bodies), exports), (1, ["https://docs.google.com/spreadsheets/d/SID/export?format=xlsx"]))
+            self.assertEqual((len(bodies), exports), (finder.SYNC_READ_TRIES, ["https://docs.google.com/spreadsheets/d/SID/export?format=xlsx"]))
+
+    def test_a_lost_answer_is_read_again_before_anything_else(self):
+        good = json.dumps({"all": [["Ссылка на канал"], ["https://www.youtube.com/@x"]]}).encode()
+        (links, _), bodies, exports = self.read([urllib.error.URLError("timed out"), b"<html>Service unavailable</html>", good])
+        self.assertEqual((links[ALL], len(bodies), exports), ({"https://www.youtube.com/@x"}, 3, []))
+        self.assertEqual([c.args[0] for c in self.sleep.call_args_list], [finder.SYNC_READ_PAUSE] * 2)
+
+    def test_a_read_waits_the_read_timeout_not_the_write_timeout(self):
+        """2026-10-16 an answer hung and the read waited the 400 s of a write before it failed."""
+        seen = []
+        good = json.dumps({"all": [["Ссылка на канал"]]}).encode()
+        with mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout: seen.append(timeout) or io.BytesIO(good)):
+            finder.read_sheet("SID")
+        self.assertEqual(seen, [finder.SYNC_READ_TIMEOUT])
+        self.assertLess(finder.SYNC_READ_TIMEOUT, finder.SHEETS_TIMEOUT)
+
+    def test_when_both_paths_fail_the_alarm_names_the_script_reason_first(self):
+        """2026-10-16 the alarm said only «URLError»: that was the export, which the cloud can never reach; why the script
+        did not answer was lost. Now both reasons are told, the network's own words included."""
+        page = b"<html><head><title>Error</title></head><body><div>Exception: Service Spreadsheets timed out</div></body></html>"
+        with self.assertLogs("finder", level="WARNING"):
+            err, bodies, _ = self.read(page, urllib.error.URLError("Tunnel connection failed: 403 Forbidden"))
+        self.assertIsInstance(err, finder.SyncAlarm)
+        self.assertEqual(str(err), "таблица не читается: через скрипт: ответ не таблица: Error Exception: Service Spreadsheets "
+                                   "timed out; выгрузка xlsx: URLError: Tunnel connection failed: 403 Forbidden")
+        self.assertEqual(len(bodies), finder.SYNC_READ_TRIES)
 
     def test_without_a_script_only_the_export_is_read(self):
         with mock.patch.object(finder, "SHEETS_URL", None):
