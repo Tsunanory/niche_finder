@@ -38,8 +38,8 @@ SUGGEST_HEADER = ["Подсказка", "Дата добавления", "Ано
 SUGGEST_WIDTHS = [32, 14, 18, 13, 15, 45, 14, 14]
 ANOMALY_HEADER = ["Score", "*", "Ссылка на канал", "Подписчики", "Возраст (дни)", "Всего видео", "Просмотры топ-видео",
                   "Название топ-видео", "Дата топ-видео", "Белый список ЦА", "Найден через", "Дата добавления",
-                  "Найден фразами", "Score по просмотрам", "Лайков на 1000 просмотров"]
-ANOMALY_WIDTHS = [9, 3, 45, 13, 14, 12, 20, 60, 15, 16, 45, 14, 50, 14, 14]
+                  "Найден фразами", "Score по просмотрам", "Лайков на 1000 просмотров", "VPH"]
+ANOMALY_WIDTHS = [9, 3, 45, 13, 14, 12, 20, 60, 15, 16, 45, 14, 50, 14, 14, 8]
 RUN_HEADER = [*ANOMALY_HEADER, "Вкладки"]  # a run's own sheet in the workbook: all its rows, and the tabs each fits
 RUN_WIDTHS = [*ANOMALY_WIDTHS, 10]
 HEAT_HEADER = ["Heat", "Разгон", "Охват", "Просмотры за сутки", "Стабильность"]  # the five columns after "*"
@@ -1597,7 +1597,7 @@ class RunCase(unittest.TestCase):
         return read_xlsx(self.folder / finder.TABLE)
 
     def sheet(self, now):
-        return [core(padded(r, 16 + len(HEAT_HEADER))) for r in dict(self.book())[finder.label(finder.stamp(now))]]
+        return [core(padded(r, 17 + len(HEAT_HEADER))) for r in dict(self.book())[finder.label(finder.stamp(now))]]
 
     def store(self, *rows):
         """Snapshots of the run NOW written straight to the database. A row is (channel id, subscribers, age in days,
@@ -2758,15 +2758,15 @@ class WorkbookTest(RunCase):
         self.run_finder(["a"], NOW)
         # both have more subscribers than their top video has views: the star
         young = [50, "*", url("C_young"), 1800, 36, 1, 77, "v_young", "2026-09-25", None, "поиск", finder.label(finder.stamp(NOW))[:10],
-                 "a (0.27 видео в сутки, архианомалия)", None, None]  # 1800 / 36 / sqrt(1)
+                 "a (0.27 видео в сутки, архианомалия)", None, None, 0.3]  # 1800 / 36 / sqrt(1); 77 views / 291 hours = 0.26 VPH
         new = [37.6, "*", "https://www.youtube.com/@newlofi", 2500, 47, 2, 900, 'Rain, "Lofi" & Chill', "2026-09-30",
                None, "поиск", finder.label(finder.stamp(NOW))[:10],
-               "a (0.27 видео в сутки, архианомалия)", 1857.4, 50]  # 2500 / 47 / sqrt(2) = 37.61: the two long videos count;
-        # 123456 views / 47 / sqrt(2) = 1857.4; 45 likes on 900 views = 50 in a thousand
+               "a (0.27 видео в сутки, архианомалия)", 1857.4, 50, 5.3]  # 2500 / 47 / sqrt(2) = 37.61: the two long videos count;
+        # 123456 views / 47 / sqrt(2) = 1857.4; 45 likes on 900 views = 50 in a thousand; 900 views / 171 hours = 5.26 VPH
         self.assertEqual(self.sheet(NOW), [RUN_HEADER, [*young, "1, 2"], [*new, "1, 2"]])
         for number, rows in ((1, [young, new]), (2, [young, new]), (3, []), (4, [])):  # both are young: tabs 1 and 2
-            self.assertEqual([padded(r, 15) for r in self.tab(number)], [ANOMALY_HEADER, *rows], number)
-        self.assertEqual([padded(r, 15) for r in self.everything()], [ANOMALY_HEADER, young, new])  # every channel found
+            self.assertEqual([padded(r, 16) for r in self.tab(number)], [ANOMALY_HEADER, *rows], number)
+        self.assertEqual([padded(r, 16) for r in self.everything()], [ANOMALY_HEADER, young, new])  # every channel found
         with zipfile.ZipFile(self.folder / finder.TABLE) as z:
             sheet = ET.fromstring(z.read("xl/worksheets/sheet8.xml"))  # the phrases, suggestions, «Все каналы», four tabs, then the run
         link = sheet.find(".//m:c[@r='%s3']" % chr(65 + URL), NS)  # the url comes after the columns of Heat
@@ -2803,7 +2803,7 @@ class WorkbookTest(RunCase):
         fresh = [50, "*", url("C_Fresh"), 3000, 60, 1]  # 3000 subscribers / 60 days since it was created
         bought = [300, "*", url("C_Bought"), 9000, 30, 1]  # 9000 / 30 days since its first long video
         self.assertEqual([r[:6] for r in self.sheet(NOW)[1:]], [bought, fresh])
-        self.assertEqual([r[15] for r in self.sheet(NOW)[1:]], ["3, 4", "1, 2"])  # young and old never mix
+        self.assertEqual([r[16] for r in self.sheet(NOW)[1:]], ["3, 4", "1, 2"])  # young and old never mix
         self.assertEqual([[r[:6] for r in self.tab(n)[1:]] for n in (1, 2, 3, 4)], [[fresh], [fresh], [bought], [bought]])
 
     def test_a_channel_under_a_day_old_is_one_day_old_and_scores_its_subscribers(self):
@@ -4119,7 +4119,7 @@ class TabSheetTest(RunCase):
         finder.write_table(self.folder)
         self.assertEqual([self.urls(n) for n in (1, 2, 3, 4)], [
             [url("y30")], [url(c) for c in ("y30", "y31", "y269")], [url("o30")], [url(c) for c in ("o30", "o31", "o269")]])
-        self.assertEqual({r[2]: r[15] for r in self.sheet(NOW)[1:]},  # the run's own sheet has them all, and says where
+        self.assertEqual({r[2]: r[16] for r in self.sheet(NOW)[1:]},  # the run's own sheet has them all, and says where
                          {url("y30"): "1, 2", url("y31"): "2", url("y269"): "2", url("y270"): None,
                           url("o30"): "3, 4", url("o31"): "4", url("o269"): "4", url("o270"): None})
 
@@ -4189,7 +4189,7 @@ class OldChannelTest(RunCase):
         self.assertEqual((row["first_video_at"], row["videos"], row["oldest_at"], row["source"]),
                          (finder.stamp(datetime.fromisoformat(ago(400))), 2, finder.stamp(datetime.fromisoformat(ago(60))), "поиск"))
         old = [47.1, "*", url("C_O"), 4000, 60, 2, 10, "w_O", "2026-10-06", None, "поиск", finder.label(finder.stamp(NOW))[:10],
-               "t (0.067 видео в сутки, архианомалия)"]  # 4000 / 60 days / sqrt(2); w_O leads
+               "t (0.067 видео в сутки, архианомалия)", None, None, 0.7]  # 4000 / 60 days / sqrt(2); w_O leads; 10 views / 15 hours
         self.assertEqual([self.tab(n)[1:] for n in (3, 4)], [[old], [old]])
         self.assertEqual([r[2] for r in self.tab(1)[1:]], [url("C_Y")])  # young and old never mix
         self.assertEqual(self.funnel()["t"]["anomalies"], 2)
@@ -4333,10 +4333,10 @@ class PrepareTest(unittest.TestCase):
             book = dict(read_xlsx(folder / finder.TABLE))
             sheet = book[finder.label("2026-10-06T03:00:00+00:00")]
             # NULL source: the search; NULL videos: counted as 1, so the score stays subscribers per day; no tab fits
-            self.assertEqual(padded(core(padded(sheet[1], 16 + len(HEAT_HEADER))), 16), [142.9, "*", "https://x", 5000, 35, None, 7, "t", "p", None, "поиск", finder.label("2026-10-06T03:00:00+00:00")[:10], None, None, None, None])
+            self.assertEqual(padded(core(padded(sheet[1], 17 + len(HEAT_HEADER))), 17), [142.9, "*", "https://x", 5000, 35, None, 7, "t", "p", None, "поиск", finder.label("2026-10-06T03:00:00+00:00")[:10], None, None, None, None, None])  # "p" is no date: no VPH
             self.assertEqual([len(book[name]) for name in TAB_NAMES], [1, 1, 1, 1])  # the four tabs hold only a header
             self.assertEqual(len(book[ALL_NAME]), 2)  # «Все каналы» holds the channel all the same
-            self.assertEqual(padded(core(padded(book[ALL_NAME][1], 16 + len(HEAT_HEADER))), 16), padded(core(padded(sheet[1], 16 + len(HEAT_HEADER))), 16))
+            self.assertEqual(padded(core(padded(book[ALL_NAME][1], 17 + len(HEAT_HEADER))), 17), padded(core(padded(sheet[1], 17 + len(HEAT_HEADER))), 17))
 
 
 class FunnelTest(RunCase):
@@ -5194,10 +5194,10 @@ class SheetsPushTest(RunCase):
                           for key, name in zip([ALL_KEY, *TAB_KEYS], [ALL_NAME, *TAB_NAMES])])
         self.assertNotIn("Аномалии", [t["name"] for t in payload["sheets"]])  # the old single tab is gone
         young = with_heat([50, "*", '=HYPERLINK("%s")' % url("C_young"), 1800, 36, 1, 77, "v_young", "2026-09-25", "", "поиск", finder.label(finder.stamp(NOW))[:10],
-                          "a (0.27 видео в сутки, архианомалия)", "", ""], [0.25, "", 0.0428, "", 1.0])  # a first sight has no trend; the reach 77 / 1800 is far below the norm
+                          "a (0.27 видео в сутки, архианомалия)", "", "", 0.3], [0.25, "", 0.0428, "", 1.0])  # a first sight has no trend; the reach 77 / 1800 is far below the norm
         new = with_heat([37.6, "*", '=HYPERLINK("https://www.youtube.com/@newlofi")', 2500, 47, 2, 900, 'Rain, "Lofi" & Chill',
                          "2026-09-30", "", "поиск", finder.label(finder.stamp(NOW))[:10],
-                         "a (0.27 видео в сутки, архианомалия)", 1857.4, 50.0], [0.25, "", 0.36, "", 1.0])
+                         "a (0.27 видео в сутки, архианомалия)", 1857.4, 50.0, 5.3], [0.25, "", 0.36, "", 1.0])
         self.assertEqual([t["rows"][1:] for t in tabs], [[young, new], [young, new], [young, new], [], []])  # both are young: all channels, tabs 1 and 2
 
     def test_older_runs_stay_in_the_workbook_only_and_the_tabs_show_every_channels_latest(self):

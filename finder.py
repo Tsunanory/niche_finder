@@ -50,6 +50,8 @@ their long videos, in four tabs by age and by how many long videos they have, an
 - Views and likes: the last two columns. "Score по просмотрам" is the Score with the channel's total views in place of
   its subscribers, and "Лайков на 1000 просмотров" is the likes of its top video per 1000 views: both come from fields
   that channels.list and videos.list already return (no extra unit), stored in `snapshots`; older rows leave them empty.
+  "VPH" (the last column) is the top video's views per hour since it came out, as of its snapshot's run (owner,
+  2026-10-16): top views / hours from its date to the run, at least 1 hour; no date, no VPH.
 - Tabs: "Аномалии 1" young channels with at most 30 long videos, "Аномалии 2" young ones with under 270, "Аномалии 3"
   old ones with at most 30, "Аномалии 4" old ones with under 270; so a young channel with 30 videos is on 1 and 2.
   Each tab holds every channel's latest snapshot of all runs that fits it, as it was last seen (a channel that the newest
@@ -798,6 +800,14 @@ COLUMN_HELP = {
             "1000 × лайки топ-видео ÷ просмотры топ-видео. Округлено до 0,1. Пример: 20,4 значит 20 лайков на 1000 просмотров.",
             "Пусто, если лайки скрыты, или строка записана до того, как скрипт стал их хранить.",
         ),
+        "VPH": (
+            "Просмотры в час у топ-видео (views per hour) в среднем с его выхода. Как VPH у vidIQ, только не за последние "
+            "часы, а за всю жизнь видео.",
+            "Просмотры топ-видео ÷ часы от его выхода до проверки канала (не меньше 1 часа). Округлено до 0,1. "
+            "Пример: 900 просмотров за 171 час = 5,3. Те же данные, что в «Просмотры топ-видео» и «Дата топ-видео», "
+            "лишних запросов нет. Скорость прямо сейчас видна в «Просмотры за сутки» (÷ 24 = просмотры в час).",
+            "Пусто, если нет просмотров или даты выхода топ-видео (строки очень старых запусков).",
+        ),
     },
     "runs": {
         "Вкладки": (
@@ -1187,7 +1197,7 @@ COLUMN_FORMATS = {
         "Стабильность": "0.0####", "Ссылка на канал": "General", "Подписчики": "#,##0", "Возраст (дни)": "0",
         "Всего видео": "0", "Просмотры топ-видео": "#,##0", "Название топ-видео": "@", "Дата топ-видео": "@",
         "Белый список ЦА": "@", "Найден через": "General", "Дата добавления": "@", "Найден фразами": "@",
-        "Score по просмотрам": "#,##0.0", "Лайков на 1000 просмотров": "0.0"},
+        "Score по просмотрам": "#,##0.0", "Лайков на 1000 просмотров": "0.0", "VPH": "#,##0.0"},
     "phrases": {
         "Дата поиска": "@", "Фраза": "@", "Дата добавления": "@", "Поисков всего": "0", "Видео всего": "#,##0",
         "Видео с просмотрами": "#,##0", "Просмотров в среднем": "#,##0", "Просмотры к норме": "0.00", "key_score": "0.00",
@@ -2921,8 +2931,8 @@ HEAT_HEAD = ["Heat", "Разгон", "Охват", "Просмотры за су
 HEAT_WIDTHS = [8, 9, 9, 12, 12]
 ANOMALY_HEAD = ["Score", "*", *HEAT_HEAD, "Ссылка на канал", "Подписчики", "Возраст (дни)", "Всего видео",
                 "Просмотры топ-видео", "Название топ-видео", "Дата топ-видео", "Белый список ЦА", "Найден через",
-                "Дата добавления", "Найден фразами", "Score по просмотрам", "Лайков на 1000 просмотров"]
-ANOMALY_WIDTHS = [9, 3, *HEAT_WIDTHS, 45, 13, 14, 12, 20, 60, 15, 16, 45, 14, 50, 14, 14]
+                "Дата добавления", "Найден фразами", "Score по просмотрам", "Лайков на 1000 просмотров", "VPH"]
+ANOMALY_WIDTHS = [9, 3, *HEAT_WIDTHS, 45, 13, 14, 12, 20, 60, 15, 16, 45, 14, 50, 14, 14, 8]
 RUN_HEAD = [*ANOMALY_HEAD, "Вкладки"]  # a run's own sheet in the workbook: all its rows, and the tabs each fits (never in the Google Sheet)
 
 
@@ -2957,6 +2967,16 @@ def heat_cells(s: dict, run_time: datetime, trail: list) -> list:
     median = s.get("median_views")
     stable = median / views if views and median is not None else None
     return [None if x is None else float("%.3g" % x) for x in (heat, momentum, reach, pace, stable)]  # 3 digits, like the API's subscribers
+
+
+def vph(views: int | None, published: str | None, run_time: datetime) -> float | None:
+    """The top video's views per hour since it came out (`published`, ISO) until `run_time`, at least 1 hour; None
+    without views or without a readable date (a row of an old layout)."""
+    try:
+        hours = (run_time - datetime.fromisoformat(published)).total_seconds() / 3600
+    except (TypeError, ValueError):
+        return None
+    return None if views is None else round(views / max(1.0, hours), 1)
 
 
 def anomaly_row(s: dict) -> list:
@@ -3055,7 +3075,8 @@ def build_sheets(db: Path, white_order=(), *, now: datetime | None = None, phras
                 s["heat"] = heat_cells(s, run_time, trail[s["channel_id"]])
                 s["phrases"] = finds_cell(traced.get(s["channel_id"], []), s["run_at"])
                 s["reach"] = [None if s["channel_views"] is None else round(score(s["channel_views"], s["age"], s["videos"]), 1),
-                              round(1000 * s["top_likes"] / s["top_views"], 1) if s["top_likes"] is not None and s["top_views"] else None]
+                              round(1000 * s["top_likes"] / s["top_views"], 1) if s["top_likes"] is not None and s["top_views"] else None,
+                              vph(s["top_views"], s["top_published_at"], run_time)]
             return sorted(snapshots, key=lambda s: (priority.get(s["white"], len(priority)), -s["score"], -s["subs"]))
 
         runs = []

@@ -21,7 +21,7 @@ SAMPLE = {"Score": 47.0, "*": "", "Heat": 0.763, "Разгон": None, "Охва
           "Стабильность": 0.0171, "Ссылка на канал": "https://www.youtube.com/@x", "Подписчики": 4720, "Возраст (дни)": 41,
           "Всего видео": 6, "Просмотры топ-видео": 90071, "Название топ-видео": "Rain", "Дата топ-видео": "2026-09-24",
           "Белый список ЦА": "США", "Найден через": "поиск", "Дата добавления": "2026-10-10",
-          "Найден фразами": "a (1 видео в сутки)", "Score по просмотрам": 1046.6, "Лайков на 1000 просмотров": 0.5}
+          "Найден фразами": "a (1 видео в сутки)", "Score по просмотрам": 1046.6, "Лайков на 1000 просмотров": 0.5, "VPH": 5.3}
 CODE_HEADS = {**{key: finder.ANOMALY_HEAD for key, _ in finder.CHANNEL_TABS}, "phrases": finder.PHRASE_HEAD,
               "suggest": finder.SUGGEST_HEAD, "help": finder.HELP_HEAD}
 WAITING = "В поиске с"  # the auto-keys column: in the code, listed as pending, not yet approved by the owner
