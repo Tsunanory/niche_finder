@@ -3546,24 +3546,24 @@ def code_head(here: Path) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
-def code_update(here: Path = CODE_DIR) -> bool:
-    """Move the checkout `here` to origin/SYNC_BRANCH when it is a DETACHED checkout (as the cloud's are) and strictly
-    behind it; True when it moved. A branch checkout (a developer's), a HEAD that went its own way, a change of a tracked
-    file that the new code would overwrite (git refuses, and says so in the log), no git or no network: False, nothing
-    touched. Never raises."""
+def code_update(here: Path = CODE_DIR, to: str = "") -> bool:
+    """Move the checkout `here` to the commit `to` (by default origin/SYNC_BRANCH, fetched first) when it is a DETACHED
+    checkout (as the cloud's are) and strictly behind it; True when it moved. A branch checkout (a developer's), a HEAD
+    that went its own way, a change of a tracked file that the new code would overwrite (git refuses, and says so in the
+    log), a commit the clone lacks, no git or no network: False, nothing touched. Never raises."""
     try:
-        if git_in(here, "symbolic-ref", "-q", "HEAD").returncode == 0 or git_in(here, "fetch", "-q", "origin", SYNC_BRANCH).returncode:
+        if git_in(here, "symbolic-ref", "-q", "HEAD").returncode == 0 or (not to and git_in(here, "fetch", "-q", "origin", SYNC_BRANCH).returncode):
             return False
-        head, ahead = code_head(here), git_in(here, "rev-parse", "origin/" + SYNC_BRANCH).stdout.strip()
-        if not ahead or head == ahead or git_in(here, "merge-base", "--is-ancestor", "HEAD", "origin/" + SYNC_BRANCH).returncode:
+        head, ahead = code_head(here), git_in(here, "rev-parse", "-q", "--verify", (to or "origin/" + SYNC_BRANCH) + "^{commit}").stdout.strip()
+        if not ahead or head == ahead or git_in(here, "merge-base", "--is-ancestor", "HEAD", ahead).returncode:
             return False
-        done = git_in(here, "checkout", "-q", "--detach", "origin/" + SYNC_BRANCH)
+        done = git_in(here, "checkout", "-q", "--detach", ahead)
         if done.returncode:
-            log.warning("Новый код синхронизации не взят: git отказал (%s)", " ".join(done.stderr.split())[:160])
+            log.warning("Новый код в %s не взят: git отказал (%s)", here, " ".join(done.stderr.split())[:160])
             return False
     except (OSError, subprocess.SubprocessError):
         return False
-    log.info("Новый код синхронизации: %s -> %s (%s)", head[:7], ahead[:7], SYNC_BRANCH)
+    log.info("Новый код в %s: %s -> %s", here, head[:7], ahead[:7])
     return True
 
 
@@ -3589,12 +3589,28 @@ def new_code(here: Path, started: str) -> bool:
             return False
         if code_ready(here):
             return True
-        log.error("Новый код %s не запускается (import finder не прошёл): синхронизация остаётся на %s", now[:7], started[:7])
+        log.error("Новый код %s не запускается (import finder не прошёл): остаюсь на %s", now[:7], started[:7])
         if moved:
             git_in(here, "checkout", "-q", "--detach", before)
     except Exception as err:  # the look must never end the sync
         log.warning("Проверка нового кода не удалась (%s)", error_reason(err))
     return False
+
+
+def run_on_new_code() -> None:
+    """At the start of a run in its own checkout (BASE is the code's folder, as on the cloud): a detached checkout behind
+    origin/SYNC_BRANCH moves to it and the process starts over on it with the same command line (cloud/run_all.py), when
+    that code starts (new_code; code that does not is moved back). So a fix reaches the cloud's next run with nobody's
+    `git checkout`: the daily routine's own was refused to its agent 2026-10-17..19, the run stayed on e750173, which does
+    not start the sync, and the Sheet got none of those days' channels. A test or a checkout on FINDER_HOME (BASE is
+    elsewhere) and a branch checkout (a developer's) are never moved. A failed restart goes on with the old code."""
+    if BASE != CODE_DIR or not new_code(CODE_DIR, code_head(CODE_DIR)):
+        return
+    log.info("Прогон перезапускается на новом коде")
+    try:
+        os.execv(sys.executable, [sys.executable, *sys.argv])
+    except OSError as err:
+        log.error("Перезапуск на новом коде не удался (%s): прогон идёт на прежнем", err)
 
 
 def start_sync() -> None:
@@ -4146,6 +4162,10 @@ def sync_main(once: bool) -> None:
                 sync_cycle(BASE)
             except Exception as err:  # a fault outside the cycle's own guard (the state file, a full disk): the loop goes on
                 log.exception("Сбой синхронизации вне цикла (%s)", error_reason(err))
+            if started and not finder_running():
+                # between runs the run's checkout gets this sync's code (its own, or a no-op): the next run then starts on
+                # code that keeps itself new and starts the sync (main), even when the routine's agent may not run git
+                code_update(BASE, started)
             if started and not stop.is_set() and time.monotonic() - looked >= SYNC_UPDATE_EVERY:
                 looked = time.monotonic()
                 # a fix pushed since the start: restart on it, so that nobody has to restart the cloud by hand
@@ -4215,6 +4235,7 @@ def main(argv=()) -> None:
     try:
         if args.merge_db:
             sys.exit(0 if merge_db(Path(args.merge_db)) is not None else 1)
+        run_on_new_code()  # before the sync starts: it starts on the code the run runs
         env = read_env(BASE)
         API_KEY = env.get("YT_API_KEY", API_KEY)
         SHEETS_URL = env.get("SHEETS_WEBHOOK_URL", SHEETS_URL)

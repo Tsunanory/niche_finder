@@ -2099,11 +2099,50 @@ class CodeUpdateTest(unittest.TestCase):
         self.assertIn("не запускается", logs.records[-1].getMessage())
         self.assertEqual(self.git(self.box, "rev-parse", "HEAD"), started)
 
-    def run_loop(self, environ, *, execv=None, cycles=3):
-        """sync_main --sync with every look due; ends after `cycles` cycles. Returns (new_code mock, execv calls, log)."""
+    def test_a_commit_already_here_is_taken_without_the_network_and_never_backwards(self):
+        """The run's checkout follows the sync's commit between runs: both are worktrees of one clone, nothing to fetch."""
+        old = self.git(self.box, "rev-parse", "HEAD")
+        new = self.commit("X = 2\n")
+        self.git(self.box, "fetch", "-q", "origin")
+        self.git(self.box, "remote", "set-url", "origin", str(self.box.parent / "gone.git"))
+        with self.assertLogs("finder", level="INFO"):
+            self.assertTrue(finder.code_update(self.box, new))
+        self.assertEqual(self.git(self.box, "rev-parse", "HEAD"), new)
+        self.assertFalse(finder.code_update(self.box, old))
+        self.assertFalse(finder.code_update(self.box, "0" * 40))  # a commit this clone does not have
+        self.assertEqual(self.git(self.box, "rev-parse", "HEAD"), new)
+
+    def test_a_run_in_its_own_checkout_starts_over_on_new_code(self):
+        """2026-10-17..19: the cloud agent was refused the daily routine's `git checkout`, so the run stayed on e750173,
+        which does not start the sync, and the Sheet got none of the three days' channels."""
+        new = self.commit("X = 2\n")
+        execs = []
+        with mock.patch.object(finder, "CODE_DIR", self.box), mock.patch.object(finder, "BASE", self.box), \
+                mock.patch.object(finder.os, "execv", lambda *a: execs.append(a)), self.assertLogs("finder", level="INFO"):
+            finder.run_on_new_code()
+        self.assertEqual(self.git(self.box, "rev-parse", "HEAD"), new)
+        self.assertEqual(execs, [(sys.executable, [sys.executable, *sys.argv])])  # the same command: cloud/run_all.py
+
+    def test_a_run_on_another_data_folder_or_new_code_that_does_not_start_keeps_its_code(self):
+        before = self.git(self.box, "rev-parse", "HEAD")
+        self.commit("X = 2\n")
+        with mock.patch.object(finder, "CODE_DIR", self.box), mock.patch.object(finder.os, "execv") as execv:
+            finder.run_on_new_code()  # BASE is not the code's folder: a test, or a checkout on FINDER_HOME
+        self.assertEqual(self.git(self.box, "rev-parse", "HEAD"), before)
+        self.commit("raise ImportError('broken')\n")
+        with mock.patch.object(finder, "CODE_DIR", self.box), mock.patch.object(finder, "BASE", self.box), \
+                mock.patch.object(finder.os, "execv") as execv, self.assertLogs("finder", level="ERROR"):
+            finder.run_on_new_code()
+        execv.assert_not_called()
+        self.assertEqual(self.git(self.box, "rev-parse", "HEAD"), before)
+
+    def run_loop(self, environ, *, execv=None, cycles=3, running=False):
+        """sync_main --sync with every look due; ends after `cycles` cycles. Returns (new_code mock, execv calls, log);
+        self.moves gets the (checkout, commit) of every code_update of the run's checkout, self.folder the data folder."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        folder = Path(tmp.name)
+        folder = self.folder = Path(tmp.name)
+        self.moves = []
         (folder / ".env").write_text("SHEETS_WEBHOOK_URL=u\nSHEETS_WEBHOOK_TOKEN=t\n", encoding="utf-8")
         done, ticks = [], itertools.count()
 
@@ -2120,6 +2159,8 @@ class CodeUpdateTest(unittest.TestCase):
                 mock.patch.object(finder.time, "monotonic", lambda: next(ticks) * finder.SYNC_UPDATE_EVERY), \
                 mock.patch.object(finder, "code_head", return_value="abc1234"), \
                 mock.patch.object(finder, "new_code", return_value=True) as look, \
+                mock.patch.object(finder, "finder_running", return_value=running), \
+                mock.patch.object(finder, "code_update", lambda here, to="": self.moves.append((here, to)) and False), \
                 mock.patch.object(finder.os, "execv", side_effect=execv or (lambda *a: execs.append(a) or (_ for _ in ()).throw(SystemExit(0)))), \
                 self.assertLogs("finder", level="INFO") as logs, self.assertRaises(SystemExit):
             finder.main(["--sync"])
@@ -2136,7 +2177,14 @@ class CodeUpdateTest(unittest.TestCase):
     def test_without_the_flag_the_sync_never_looks_at_the_branch(self):
         look, execs, _ = self.run_loop({"FINDER_SYNC_UPDATE": ""})
         look.assert_not_called()
-        self.assertEqual(execs, [])
+        self.assertEqual((execs, self.moves), ([], []))
+
+    def test_between_runs_the_runs_checkout_follows_the_code_of_the_sync(self):
+        """So the next run starts on code that starts the sync by itself (main), whatever the routine's agent may do."""
+        self.run_loop({"FINDER_SYNC_UPDATE": "1"})
+        self.assertEqual(self.moves, [(self.folder, "abc1234")])
+        self.run_loop({"FINDER_SYNC_UPDATE": "1"}, running=True)  # a run is on: its code is never moved under it
+        self.assertEqual(self.moves, [])
 
     def test_a_restart_that_fails_keeps_the_old_sync_going(self):
         _, _, said = self.run_loop({"FINDER_SYNC_UPDATE": "1"}, execv=OSError("no python"), cycles=2)

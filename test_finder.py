@@ -4658,6 +4658,20 @@ class MainTest(unittest.TestCase):
         patcher = mock.patch.object(finder, "start_sync")  # a test run must not start a real sync process
         self.start_sync = patcher.start()
         self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(finder, "run_on_new_code")  # nor move a checkout and restart the test process
+        self.run_on_new_code = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_run_takes_new_code_before_it_starts_the_sync(self):
+        """A run on new code starts the sync of that code (finder.run_on_new_code restarts the process on it)."""
+        seen = []
+        self.run_on_new_code.side_effect = lambda: seen.append("code")
+        self.start_sync.side_effect = lambda: seen.append("sync")
+        stats = dict(NO_OP_STATS, keywords=1, quota_hit=False)
+        with mock.patch.object(finder, "run", side_effect=lambda *a, **k: seen.append("run") or stats), \
+                self.assertLogs("finder", level="INFO"):
+            finder.main()
+        self.assertEqual(seen, ["code", "sync", "run"])
 
     def main_exits(self, level="ERROR"):
         """Runs main() expecting exit code 1; returns the (level number, text) of what it logged."""
