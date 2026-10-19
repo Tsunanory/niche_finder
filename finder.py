@@ -3557,6 +3557,7 @@ def code_update(here: Path = CODE_DIR, to: str = "") -> bool:
         head, ahead = code_head(here), git_in(here, "rev-parse", "-q", "--verify", (to or "origin/" + SYNC_BRANCH) + "^{commit}").stdout.strip()
         if not ahead or head == ahead or git_in(here, "merge-base", "--is-ancestor", "HEAD", ahead).returncode:
             return False
+        git_in(here, "checkout", "-q", "--", WHITE_TAGS_FILE)  # cloud/run_all.py rewrites it at every start (again after a restart): its edit must not block a commit that changes the file
         done = git_in(here, "checkout", "-q", "--detach", ahead)
         if done.returncode:
             log.warning("Новый код в %s не взят: git отказал (%s)", here, " ".join(done.stderr.split())[:160])
@@ -3599,7 +3600,8 @@ def new_code(here: Path, started: str) -> bool:
 
 def run_on_new_code() -> None:
     """At the start of a run in its own checkout (BASE is the code's folder, as on the cloud): a detached checkout behind
-    origin/SYNC_BRANCH moves to it and the process starts over on it with the same command line (cloud/run_all.py), when
+    origin/SYNC_BRANCH moves to it and the process starts over on it with the very same command line (sys.orig_argv:
+    ensure_finder.py knows the run by "python3 …/run_all.py", and a second run would start beside a renamed one), when
     that code starts (new_code; code that does not is moved back). So a fix reaches the cloud's next run with nobody's
     `git checkout`: the daily routine's own was refused to its agent 2026-10-17..19, the run stayed on e750173, which does
     not start the sync, and the Sheet got none of those days' channels. A test or a checkout on FINDER_HOME (BASE is
@@ -3608,7 +3610,7 @@ def run_on_new_code() -> None:
         return
     log.info("Прогон перезапускается на новом коде")
     try:
-        os.execv(sys.executable, [sys.executable, *sys.argv])
+        os.execv(sys.executable, sys.orig_argv)
     except OSError as err:
         log.error("Перезапуск на новом коде не удался (%s): прогон идёт на прежнем", err)
 
@@ -4166,6 +4168,9 @@ def sync_main(once: bool) -> None:
                 # between runs the run's checkout gets this sync's code (its own, or a no-op): the next run then starts on
                 # code that keeps itself new and starts the sync (main), even when the routine's agent may not run git
                 code_update(BASE, started)
+            # ponytail: a sync the run started runs from the run's own checkout, so the look below may move it under the
+            # run; the run keeps its code in memory, only its end push reads the new sheet_columns.json (a new column
+            # stays empty in the Sheet until the next run). A checkout of the sync's own, if that ever matters.
             if started and not stop.is_set() and time.monotonic() - looked >= SYNC_UPDATE_EVERY:
                 looked = time.monotonic()
                 # a fix pushed since the start: restart on it, so that nobody has to restart the cloud by hand

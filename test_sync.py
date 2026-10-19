@@ -2062,6 +2062,22 @@ class CodeUpdateTest(unittest.TestCase):
             self.assertTrue(finder.code_update(self.box))
         self.assertEqual(self.git(self.box, "rev-parse", "HEAD"), new)
 
+    def test_the_runners_own_edit_of_the_white_tags_never_blocks_a_move(self):
+        """cloud/run_all.py rewrites the tracked tags_white.txt at every start: a commit that changes that file must still
+        reach the cloud (review of 2026-10-19), and the runner applies its edit again on the restart."""
+        (self.dev / "tags_white.txt").write_text("[A]\na\n[Japan]\nj\n", encoding="utf-8")
+        self.git(self.dev, "add", "tags_white.txt")
+        self.commit("X = 2\n")
+        self.git(self.box, "fetch", "-q", "origin"), self.git(self.box, "checkout", "-q", "--detach", "origin/v2-table")
+        (self.box / "tags_white.txt").write_text("[A]\na\n", encoding="utf-8")  # the runner dropped [Japan]
+        (self.dev / "tags_white.txt").write_text("[A]\na\n[B]\nb\n[Japan]\nj\n", encoding="utf-8")
+        self.git(self.dev, "add", "tags_white.txt")
+        new = self.commit("X = 3\n")
+        with self.assertLogs("finder", level="INFO"):
+            self.assertTrue(finder.code_update(self.box))
+        self.assertEqual(self.git(self.box, "rev-parse", "HEAD"), new)
+        self.assertIn("[B]", (self.box / "tags_white.txt").read_text(encoding="utf-8"))
+
     def test_a_branch_checkout_a_conflicting_change_or_a_side_branch_is_never_moved(self):
         self.commit("X = 2\n")
         branch = self.box.parent / "branch"
@@ -2121,7 +2137,7 @@ class CodeUpdateTest(unittest.TestCase):
                 mock.patch.object(finder.os, "execv", lambda *a: execs.append(a)), self.assertLogs("finder", level="INFO"):
             finder.run_on_new_code()
         self.assertEqual(self.git(self.box, "rev-parse", "HEAD"), new)
-        self.assertEqual(execs, [(sys.executable, [sys.executable, *sys.argv])])  # the same command: cloud/run_all.py
+        self.assertEqual(execs, [(sys.executable, sys.orig_argv)])  # the very command line: ensure_finder.py knows the run by "python3 …run_all.py"
 
     def test_a_run_on_another_data_folder_or_new_code_that_does_not_start_keeps_its_code(self):
         before = self.git(self.box, "rev-parse", "HEAD")
