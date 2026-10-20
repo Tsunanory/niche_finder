@@ -21,7 +21,7 @@ Two blocks in the one table (a Block column, rows numbered A1.. and B1..):
   `atoms_autoframes`) -> one anonymous watch-page read per video, at most the owner's daily number (`atoms_watch`) ->
   browser capture of frames/audio (`atoms_frames`, `atoms_audio`; only after the owner's informed yes) -> an experiment
   on the owner's own channel. Never a logged-in browser, never the API search, never stored media.
-- Blocker: owner decision, quota, access rule, none.
+- Blocker: owner decision, quota, access rule, `YT_STOP` (the stop file exists), none.
 
 ## Table 2 - relevance matrix: atom x niche family
 

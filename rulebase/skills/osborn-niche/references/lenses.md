@@ -21,7 +21,7 @@ Question tags: **(music)** needs a sound atom - for a non-music niche, rewrite i
 - Which atom differs most between this lane's hit portrait and the best other lane's (`compare/lanes-*.md`)?
 - Does another lane use chapters/tracklists (`tracks_per_video`, `track_count`) while this one does not?
 - Does another lane lean on premieres (`engagement.premiere_share`) - and is this lane's hit rate the same without them?
-- Which title template (`title.templates`) wins elsewhere, and is it a wrapper or a whole-channel identity?
+- Which title template (`title.templates`) wins elsewhere, and is it a wrapper or a whole-channel identity? (Templates that differ only by spacing are one template.)
 
 ## 3. Modify - "Change exactly one dimension of the typical hit video"
 Pick one lever at a time and state the direction, never a magnitude you did not measure:

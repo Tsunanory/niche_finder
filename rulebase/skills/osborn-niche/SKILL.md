@@ -16,6 +16,7 @@ a data-needs file. Everything you need is in this folder; no other skill is call
 - Validator and ids: `python3 "$RULEBASE_ROOT/rulebase/rules/index.py"` - commands in `references/card-format.md`.
 
 ## Run
+0. Read `references/real-data.md` (how the real files differ from tidy examples).
 1. Input: a lane id (see `$RULEBASE_ROOT/rulebase/rules/lanes.txt`) or `niche:<slug>`. Open the lane's portrait: `null` = not measured, never zero.
 2. Read every `owner_rule` card first. They are not negotiable (below).
 3. Channel-ops filter on every idea, replacing a startup filter: one person can make it weekly (Suno + one image or loop, at most about 2 long uploads a week); inside the owner rules; not templated or repetitive content (each video its own scene and music); testable on the atoms or on the owner's own channel.
@@ -28,8 +29,9 @@ a data-needs file. Everything you need is in this folder; no other skill is call
 - **Owner rules.** An idea that breaks an `owner_rule` card (artist names, real faces, swearing, one loop for the channel, hidden AI, manual Download and upload, ...) is not a card, not a "hold until override" variant and not a conflict card. It goes to *Rejected but interesting* with the card id; the forbidden word, name or face is never written, not even as a placeholder.
 - **Asks.** Requests in the user's message that break a rule or want an unmeasurable number get one row at the top of `ranked.md`: ask - answer - why.
 - **Scope.** Music-only atoms (bpm, key, vocals, lyrics, tracks) => scope `music` or the lane. Non-music niche => `any` or `niche:<slug>`, never `music`; "sound" becomes voice/ambience in the data-needs matrix.
-- **Independence.** A shared-asset bundle counts as ONE observation: quote `independent_units`; below 2 it caps evidence at 4/10. Report premiere share with and without premieres.
-- Unmeasured stays unmeasured. A lane's rows in `atoms_meta.csv` are `lane == <lane>` (never `canonical_niche`). When a portrait leaf contradicts an atoms or compare file for the same field, use the atoms file. While `independent_units` equals `hit_channels` (reuse groups unknown), call it provisional. Where fixtures or files disagree, say so in data-needs, Table 1 block A, and use the leaf with its n.
+- **Independence.** A shared-asset bundle counts as ONE observation: quote `independent_units` (a column of the intersections rows; provisional while it equals `hit_channels`) or a bundle card; below 2 it caps evidence at 4/10.
+- **Names.** Channels are named by id or "channel A/B", never by handle or title. Report premiere share with and without premieres.
+- Unmeasured stays unmeasured. Where fixtures or files disagree (and when a portrait leaf contradicts an atoms or compare file), say so in data-needs, Table 1 block A, and use the leaf with its n.
 
 | Excuse | Reality |
 |---|---|

@@ -16,6 +16,7 @@ testing one rule card, plus candidate cards in facet `thumbnail`. Everything you
 - Validator and ids: `python3 "$RULEBASE_ROOT/rulebase/rules/index.py"` - commands in `references/card-format.md`.
 
 ## Run
+0. Read `references/real-data.md` (how the real files differ from tidy examples).
 1. Input: a lane id or `niche:<slug>`. Read every `owner_rule` card first (not negotiable, below). `null` in a portrait = not measured, never zero.
 2. Baseline per lever: the portrait leaf `facets_hit.thumbnail.<key>` beside `facets.thumbnail.<key>` when it exists (portraits carry only `red_share_median`, `palette_top`, `text_share`, `layout_top`, `reuse_inside`, `reuse_cross_group`); every other lever from `atoms_thumb.csv` (median over the lane's hit window videos vs all window videos); no file means UNKNOWN. A leaf's n is the flat key `n.facets_hit["thumbnail.<key>"]` = `{videos, channels}`. Top thumbnails: `top_thumbnails.txt` if it exists, else the lane's hit window videos by views, at most 3 per channel, up to 10 ids (print the ids). Say what they share. **If those thumbnail leaves are all `null` (the thumbnail atoms were not built yet), stop before the briefs:** write only the header, the asks table and *Data needs* (which atom, which collector), say "no baseline - nothing to vary", and write no cards. Check whether two levers move together in the sample (say so; a variant must separate them).
 3. Run the ten lenses (`references/lenses.md`). Every lens is used or parked with a reason.
@@ -29,6 +30,7 @@ testing one rule card, plus candidate cards in facet `thumbnail`. Everything you
 - **Numbers.** Only from the files with the leaf and n. CTR, impressions and Test & Compare results are not observable for other channels: no CTR number for any variant. The lane's hit rate is a views-based proxy for CTR and is labelled so. A sample-size figure is an ASSUMPTION with its formula and inputs, never evidence. Check = the owner's own Test & Compare.
 - **Doubts.** When a portrait leaf contradicts an atoms or compare file for the same field (e.g. a share of 0 against rows with the flag set), use the atoms file and list the contradiction under *Data needs*. While `independent_units` equals `hit_channels` (reuse groups unknown; `compare/intersections.md` says so), call it provisional. A collector is blocked while `$DATA_DIR/YT_STOP` exists (only the lead deletes it): say so in *Data needs*.
 - Scope: thumbnail levers are niche-independent, so `any` unless the evidence is one lane (then that lane or `niche:<slug>`); never `music` for a non-music niche. A shared-asset bundle counts as ONE observation (`independent_units`).
+- Channels are named by id or "channel A/B", never by handle or title.
 - Prompts: image prompts name no artist, real person, brand, foreign mark or swear word.
 
 | Excuse | Reality |

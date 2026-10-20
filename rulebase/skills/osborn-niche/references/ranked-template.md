@@ -2,7 +2,7 @@
 
 ```
 # Осборн-ниша: <lane> (<date>)
-Inputs: <files read> | lane hits/window videos/channels, independent_units | validator: exit 0 (cards: N)
+Inputs: <files read> | lane hits / window videos / n_channels / n_hit_channels, independent_units (intersections rows or a bundle card; say provisional) | validator: exit 0 (cards: N)
 
 ## 1. Asks
 | Ask (from the user's message) | Answer | Why |
@@ -26,4 +26,7 @@ Ideas that several lenses reach (list the lenses). A single-lens idea stays in s
 
 ## 6. Lens log
 | Lens | Questions asked | Answered | UNKNOWN (-> data-needs row) |
+
+## 7. Lens answers
+One line per question: `A: ... [file/leaf, n]` or `UNKNOWN: needs <atom> (-> B<row>)`.
 ```
