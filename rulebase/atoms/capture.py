@@ -31,7 +31,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 DATA_DIR = Path(os.environ.get("RULEBASE_DATA", "/Users/tsunanory/Library/Application Support/Claude/side-session-notes/local_45b0899d-795b-48fd-99f0-72aedb2a3956/data"))
-ROOT = Path(os.environ.get("RULEBASE_ROOT", "/Users/tsunanory/Desktop/niche_finder"))  # inputs, read-only
+ROOT = Path("/Users/tsunanory/Desktop/niche_finder")  # inputs, read-only (RULEBASE_ROOT is the skills' code root, not this)
 OWNER_CHECKOUT = Path("/Users/tsunanory/Desktop/niche_finder")  # no output may land here (hard-coded: the env cannot lift it)
 AS_OF = datetime(2026, 10, 15, 13, 30, tzinfo=timezone.utc)
 
