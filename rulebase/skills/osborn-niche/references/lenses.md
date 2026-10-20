@@ -1,0 +1,72 @@
+# The ten lenses for channel rules
+
+One question per lens, then 3-6 niche questions. Every niche question is answered against the atoms:
+`A: <answer> [source, n]` or `UNKNOWN: needs <atom>` (that row goes to the data-needs table). Never fill a gap with a
+number. Leaf paths below are the portrait shape of the contract: `facets.<block>.<key>` (all videos of the lane) and
+`facets_hit.<block>.<key>` (hit videos only); `n.facets.<block>.<key>` holds the count behind each leaf; `null` = not
+measured. A lane portrait, `compare/intersections.csv` and `compare/lane-<lane>-hit.md` are the inputs.
+
+Read first: the owner_rule cards in `rulebase/rules/INDEX.md`. A lens answer that breaks one is not a card; it goes to
+"Rejected but interesting" with the rule it breaks.
+
+Question tags: **(music)** needs a sound atom - for a non-music niche, rewrite it to voice or ambience (see `data-needs.md`).
+
+## 1. Put to Other Uses - "Same ingredients, another job"
+- Which function tag (`axes.function`) has the lane's hit videos but a thin share - could the same tracks serve it?
+- Which hit-video atom (palette, layout, title template) would work as a seasonal wrapper in this lane?
+- Which rule from this lane would hold in a different niche family (voice/ASMR/narration, visual-only)? Mark it scope `any`.
+- What do viewers do while the video runs (`axes.function` top tags)? Which neighbouring activity has no channel yet?
+
+## 2. Adapt - "A proven pattern from elsewhere"
+- Which atom differs most between this lane's hit portrait and the best other lane's (`compare/lanes-*.md`)?
+- Does another lane use chapters/tracklists (`tracks_per_video`, `track_count`) while this one does not?
+- Does another lane lean on premieres (`engagement.premiere_share`) - and is this lane's hit rate the same without them?
+- Which title template (`title.templates`) wins elsewhere, and is it a wrapper or a whole-channel identity?
+
+## 3. Modify - "Change exactly one dimension of the typical hit video"
+Pick one lever at a time and state the direction, never a magnitude you did not measure:
+- loop length (`visual.loop_s_median`) **(visual)**, BPM band (`sound.bpm_range`) **(music)**, accent hue (`thumbnail.red_share_median`),
+  title length (`title.len_median`), duration (`length.duration_median_min`), upload hour (`cadence.hour_mode_utc`).
+- Compare `facets_hit` with `facets` for the lever: a gap means the hits differ on it, a flat leaf means no signal.
+
+## 4. Magnify - "More, bigger, louder"
+- A bigger accent (`thumbnail.red_share_median`, `text_share`), more tracks (`sound.tracks_per_video`), longer duration,
+  more motion (`visual.animated_share`, `cuts_per_min`).
+- More uploads is NOT available: the owner caps cadence (about 2 long uploads a week, and Suno download caps).
+
+## 5. Minify - "Smaller, plainer, cheaper"
+- No on-screen text (`thumbnail.text_share`), one still image (`visual.static_share`, `static_proxy_share`), fewer tracks, shorter videos.
+- Which minified version is cheapest to produce AND already common among hit videos?
+
+## 6. Substitute - "Swap one component"
+The lens the atoms were built for. Ask each pair, answer from the leaves:
+- vocal <-> instrumental (`sound.vocal_label`, `vocal_share`) **(music)**; animated <-> static (`visual.static_share`, `animated_share`,
+  and the proxy `static_proxy_share` - never merged); persona/mascot <-> none (`visual.persona_label`);
+  loop length; BPM; palette / red (`thumbnail.palette_top`, `red_share_median`); title template; season x function x mood wrap.
+- For each pair: which side do the hit videos favour, with what n, and is the gap inside one lane or pooled?
+
+## 7. Rearrange - "Change the order and the timing"
+- Strong track first (`atoms_watch.track_at_60s`, `track_at_peak1`, `peak_track_is_first`) when present.
+- Publish before the demand window (season tags), upload weekday/hour (`cadence`), thumbnail layout (`thumbnail.layout_top`).
+- Premiere vs normal upload (`premiere`): report both shares.
+
+## 8. Reverse - "Do what the lane never does"
+- The opposite mood or function (e.g. `playful_slow` in a dark lane; `study` in a `sleep` lane), the opposite thumbnail
+  emphasis (dark <-> light), an intro-less start (`engagement.heat_intro_drop_median`).
+- Keep only reversals the owner rules allow.
+
+## 9. Combine - "Cross the axes" (the Дудь principle: each element brings its own audience into one point)
+- Read `compare/intersections.csv`. Rows labelled `amplifies` become candidate cards with `tags` = the axis tags of the row
+  (`season`, `function`, `mood` tags from the fixed vocabulary), `osborn: combine`, evidence n = `hits/n_videos`, and the row's
+  `hit_channels` and `independent_units` written into the metric text.
+- A row with `independent_units` < 2 or a label other than `amplifies` is context, not support: state it in the card body.
+- Rows labelled `too_few` and combos with no row at all go to the data-needs table.
+
+## 10. Eliminate - "Delete it and it gets better"
+- On-screen text, persona, intro, accent colour, long title, tracklist.
+- Never eliminated: AI disclosure, human Suno Download, manual upload, rules in the owner_rule cards.
+
+## From questions to cards
+Each answered question with a testable direction becomes one candidate card (`status: hypothesis`, `confidence: low`,
+`osborn: <lens>`, a `test`). Several lenses pointing at the same lever become ONE fused concept (list the lenses in its
+body). Duplicates of an existing card are not written; link them with `conflicts` or skip.
