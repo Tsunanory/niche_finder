@@ -220,5 +220,47 @@ class TestLayout(unittest.TestCase):
         self.assertEqual(thumbs.layout(solid((10, 20, 30), 640, 360)), "")
 
 
+META = {"video_id": "vid1", "channel_id": "ch1", "fetched_at": "2026-10-20T12:00:00Z"}
+
+
+class TestRows(unittest.TestCase):
+    def test_measure_maxres_row_has_every_column(self):
+        r = thumbs.measure(jpeg(pattern(5, 1280, 720)), dict(META, url="https://i.ytimg.com/vi/vid1/maxresdefault.jpg"))
+        self.assertEqual(list(r), thumbs.THUMB_COLS)
+        self.assertEqual((r["thumb_res"], r["w"], r["h"]), ("maxres", 1280, 720))
+        self.assertEqual(len(r["phash"]), 16)
+        self.assertEqual(r["face_count"], "")
+        self.assertEqual((r["reuse_group"], r["reuse_prev_dist"]), ("", ""))
+        self.assertIn(r["layout"], ("center", "thirds", "full-bleed", "split"))
+
+    def test_measure_hq_is_cropped_before_measuring(self):
+        orig = pattern(6, 480, 270)
+        a = thumbs.measure(jpeg(orig, 95), dict(META, url="https://i.ytimg.com/vi/vid1/maxresdefault.jpg"))
+        b = thumbs.measure(jpeg(letterbox(orig), 95), dict(META, url="https://i.ytimg.com/vi/vid1/hqdefault.jpg"))
+        self.assertEqual((b["thumb_res"], b["w"], b["h"]), ("hq", 480, 360))
+        self.assertLessEqual(thumbs.hamming(a["phash"], b["phash"]), 8)
+        for k in ("red_share", "warm_share", "sat_mean", "val_mean", "contrast"):
+            self.assertAlmostEqual(a[k], b[k], delta=0.02, msg=k)
+
+    def test_autoframes_identical_is_static(self):
+        f = jpeg(letterbox(pattern(7, 480, 270)))
+        r = thumbs.autoframe_row([f, f, f], META)
+        self.assertEqual(list(r), thumbs.AUTO_COLS)
+        self.assertEqual((r["d12"], r["d23"], r["d13"], r["static_proxy"]), (0, 0, 0, 1))
+
+    def test_autoframes_one_changed_is_not_static(self):
+        f, g = jpeg(letterbox(pattern(7, 480, 270))), jpeg(letterbox(pattern(8, 480, 270)))
+        r = thumbs.autoframe_row([f, g, f], META)
+        self.assertEqual(r["static_proxy"], 0)
+        self.assertEqual(r["d13"], 0)
+        self.assertGreater(r["d12"], 4)
+        self.assertGreater(r["d23"], 4)
+
+    def test_autoframes_missing_frame_is_blank_not_zero(self):
+        f = jpeg(letterbox(pattern(7, 480, 270)))
+        r = thumbs.autoframe_row([f, None, f], META)
+        self.assertEqual((r["d12"], r["d23"], r["d13"], r["static_proxy"]), ("", "", "", ""))
+
+
 if __name__ == "__main__":
     unittest.main()

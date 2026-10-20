@@ -180,3 +180,37 @@ def layout(im):
     if max(L, R) >= 0.45:
         return "thirds"
     return "full-bleed"
+
+
+THUMB_COLS = ("video_id,channel_id,fetched_at,thumb_res,w,h,phash,palette,red_share,warm_share,sat_mean,val_mean,"
+              "contrast,has_text,text_share,face_count,layout,reuse_group,reuse_prev_dist").split(",")
+AUTO_COLS = "video_id,channel_id,fetched_at,d12,d23,d13,static_proxy".split(",")
+STATIC_DIST = 4   # all three auto-frame distances <= this -> static_proxy = 1 (contracts 4.5)
+
+
+def measure(data, meta):
+    """JPEG bytes -> one atoms_thumb row (reuse_* filled later by reuse()). meta: video_id, channel_id, fetched_at, url.
+    Raises OSError on undecodable bytes (the caller records a stub row)."""
+    raw = Image.open(io.BytesIO(data))
+    raw.load()
+    im = crop16x9(raw.convert("RGB"))
+    row = {"video_id": meta["video_id"], "channel_id": meta["channel_id"], "fetched_at": meta["fetched_at"],
+           "thumb_res": "maxres" if "maxresdefault" in meta["url"] else "hq", "w": raw.width, "h": raw.height,
+           "phash": phash(im)}
+    row.update(colour_atoms(im))
+    row.update(text_atoms(im))
+    row.update({"face_count": "", "layout": layout(im), "reuse_group": "", "reuse_prev_dist": ""})
+    return {k: row[k] for k in THUMB_COLS}
+
+
+def autoframe_row(frames, meta):
+    """frames: [hq1, hq2, hq3] JPEG bytes (None = missing/undecodable) -> atoms_autoframes row. PROXY: three frames only."""
+    row = {"video_id": meta["video_id"], "channel_id": meta["channel_id"], "fetched_at": meta["fetched_at"],
+           "d12": "", "d23": "", "d13": "", "static_proxy": ""}
+    try:
+        hs = [phash(crop16x9(Image.open(io.BytesIO(f)).convert("RGB"))) for f in frames]
+    except (OSError, TypeError):
+        return row
+    row.update(d12=hamming(hs[0], hs[1]), d23=hamming(hs[1], hs[2]), d13=hamming(hs[0], hs[2]))
+    row["static_proxy"] = int(max(row["d12"], row["d23"], row["d13"]) <= STATIC_DIST)
+    return row
