@@ -139,7 +139,9 @@ def reuse(rows):
     return out
 
 
-OCR_WIDTH, OCR_MIN_CONF, OCR_MIN_ALNUM = 640, 60.0, 2   # words under 2 letters/digits ("I", "|") are OCR noise on photos
+# Calibrated by eye on 15 real local thumbnails (docs/niche-evidence-2026-10-13, 8 TP / 0 FP / 2 FN vs 640px: 2 FP): 960 px wide, psm 12.
+# Stylised/cursive titles are missed, so text_share is a LOWER bound and has_text = 0 does not prove "no text".
+OCR_WIDTH, OCR_MIN_CONF, OCR_MIN_ALNUM, OCR_PSM = 960, 60.0, 2, "12"   # words under 2 letters/digits ("I", "|") are noise
 FLAT_EDGE = 0.5                                          # mean gradient (grey levels/px) below this = no layout
 
 
@@ -151,7 +153,7 @@ def text_atoms(im):
     buf = io.BytesIO()
     im.save(buf, "PNG")
     try:
-        r = subprocess.run(["tesseract", "stdin", "stdout", "--psm", "11", "tsv"], input=buf.getvalue(),
+        r = subprocess.run(["tesseract", "stdin", "stdout", "--psm", OCR_PSM, "tsv"], input=buf.getvalue(),
                            capture_output=True, timeout=30, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
     except (OSError, subprocess.TimeoutExpired):
         return {"has_text": "", "text_share": ""}
