@@ -44,7 +44,7 @@ comment; `evidence:` is the only block list with `source`, `n`, `metric` per ite
 
 Ids and validation (`CARDS` = the candidate-cards folder named at run time; default `$DATA_DIR/osborn/<lane>-cards`):
 - Next id: `python3 "$RULEBASE_ROOT/rulebase/rules/index.py" --rules "$CARDS" --base "$RULEBASE_ROOT/rulebase/rules" [--base <sibling candidate folder> ...] --next-id <facet>`.
-  It counts the candidate folder, the real rule base and every extra `--base` (pass the candidate folders of other lanes so parallel runs do not collide). Ids stay provisional: the lead renumbers at promotion. It returns the same id until the card file exists, so write each
+  It counts the candidate folder, the real rule base and every extra `--base` (pass the current candidate folders `$DATA_DIR/osborn/*-cards`, not scratch or old test copies, so parallel runs collide less; the validator still catches a clash only afterwards). Ids stay provisional: the lead renumbers at promotion. It returns the same id until the card file exists, so write each
   card file before asking for the next id.
 - Validate the batch: `python3 "$RULEBASE_ROOT/rulebase/rules/index.py" --rules "$CARDS" --base "$RULEBASE_ROOT/rulebase/rules" --no-write`
   (exit 0 = valid; otherwise it prints the failing file and why). `--base` lets `conflicts` name cards of the real rule base.

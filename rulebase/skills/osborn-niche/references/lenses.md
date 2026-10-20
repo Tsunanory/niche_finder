@@ -1,6 +1,6 @@
 # The ten lenses for channel rules
 
-One question per lens, then 3-6 niche questions (pick 3-6 from the bullets of a lens; do not repeat a lever across lenses). Every niche question is answered against the atoms:
+One question per lens, then 3-6 niche questions (pick 3-6 from the bullets of a lens; a lever that several lenses name is answered once and cross-referenced, e.g. `see Q10.2`). A question no atom can ever answer is marked `unmeasurable` and gets no data-needs row. Every niche question is answered against the atoms:
 `A: <answer> [source, n]` or `UNKNOWN: needs <atom>` (that row goes to the data-needs table). Never fill a gap with a
 number. Lane leaves are channel aggregates (medians / modes / means over channels), never plain video shares: see `real-data.md`. Leaf paths below are the portrait shape of the contract: `facets.<block>.<key>` (all videos of the lane) and
 `facets_hit.<block>.<key>` (hit videos only); `n.facets["<block>.<key>"]` (a flat dotted key) holds the count behind each leaf (in a lane object it is `{videos, channels}`: N of a video-level leaf is `videos`, `channels` is the number of independent sources; in a channel portrait a plain integer); `null` = not
@@ -62,7 +62,7 @@ The lens the atoms were built for. Ask each pair, answer from the leaves:
   row's `hit_channels`, `independent_units` and the other labels (`one_channel`, `two_channel` = few independent sources)
   written into the metric text.
 - A row without `amplifies`, or with `independent_units` < 2, is context, not support: state it in the card body.
-- **Leave one channel out before trusting an `amplifies` row.** Drop the channel with the most hits (and, separately, the weakest) and see whether the gap holds; a row whose untagged side is mostly one channel, or that covers almost every video of the lane, is channel mix, not support (context only, no card).
+- **Leave one channel out before trusting a gap** (an `amplifies` row, and any premiere, chapters, duration or tag gap used as support). Drop the channel with the most hits (and, separately, the weakest). The gap survives if it is still positive against the lane without that channel, the untagged side is not mostly one channel, and the within-channel arms agree. `intersections.csv` has no channel split: do this with your own recount. A row that fails is channel mix: context only, no card.
 - Combos with no row, or with too few videos, go to the data-needs table.
 
 ## 10. Eliminate - "Delete it and it gets better"

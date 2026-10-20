@@ -6,7 +6,7 @@ matrix judges every atom for the niche family you are in and for the others.
 
 ## Table 1 - questions -> atoms -> collector
 
-Two blocks in the one table (a Block column, rows numbered A1.. and B1..):
+Two blocks in the one table (rows numbered A1.. and B1..; the row id carries the block):
 - **A. Disagreements and doubts**: files that contradict each other or a card (channel / hit / video counts that do
   not match, a leaf whose n exceeds the coverage behind it), placeholder or constant columns, undefined labels. State
   which side you used and why (the leaf with its n).
@@ -17,6 +17,7 @@ Two blocks in the one table (a Block column, rows numbered A1.. and B1..):
 | B1 | does loop length separate hits? (modify) | `loop_s` | no - `atoms_frames.csv`, pilot only | S4 capture (needs the owner's informed yes) or the owner's own channel test | owner decision |
 
 - "Exists?" names the file and column and the count behind it, or `no`. A leaf that is `null` in the portrait is `no`.
+- An atom outside the contract (e.g. channel size, a demand measure) has no collector in this order: write "new collector (name it)" or "owner's own channel".
 - Cheapest collector, in this order: stored data already on disk (`atoms_meta`) -> public CDN thumbnails (`atoms_thumb`,
   `atoms_autoframes`) -> one anonymous watch-page read per video, at most the owner's daily number (`atoms_watch`) ->
   browser capture of frames/audio (`atoms_frames`, `atoms_audio`; only after the owner's informed yes) -> an experiment
