@@ -8,13 +8,18 @@ Public CDN i.ytimg.com only, anonymous, <= 2 req/s, one connection. Stops on 403
   python3 rulebase/atoms/thumbs.py wayback <video_id> [...]                            # Wayback CDX, no Pillow needed at call time
 Tests: uv run --with pillow --with numpy python -m unittest discover -s rulebase/atoms -p 'test_thumbs.py' -v
 """
+import csv
 import http.client
 import io
+import json
 import os
 import subprocess
+import sys
 import time
-from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 import numpy as np
 from PIL import Image
@@ -277,3 +282,196 @@ class Fetcher:
                 continue
             return None
         return None
+
+
+# ---------------------------------------------------------------- video list (contracts 2-3)
+AS_OF = datetime(2026, 10, 15, 13, 30, tzinfo=timezone.utc)
+ACCEPT = ("SgEckAFV-os", "XB-vj_VnfEA", "sDx0K-z6bHA", "CJMEJRYAFik", "tV2PAYcjgBQ")  # brief: LOSE CONTROL x3, OBSESSION / DON'T STOP
+# Contracts section 3, "Expected values": reproduced by the lead and two reviewers on 2026-10-20.
+EXPECTED = {"uploads": 12026, "eligible": 10924, "window": 4066, "hits": 633, "channels_with_window": 263, "lanes": 61,
+            "premiere_window": 435, "premiere_hits": 82, "target_window": 3636, "target_hits": 525,
+            "replicable_window": 2022, "replicable_hits": 294, "allcat_window": 4103, "allcat_hits": 648}
+
+
+def video_flags(u):
+    """One upload dict (jsonl shape) -> age_days (float), eligible, window, hit, premiere, window_anycat. Contracts 3."""
+    pub = datetime.fromisoformat(u["published"].replace("Z", "+00:00"))
+    age = (AS_OF - pub).total_seconds() / 86400
+    eligible = u["category"] == "10" and u["duration"] >= 1200
+    inwin = 7 <= age <= 30
+    return {"age_days": age, "eligible": int(eligible), "window": int(eligible and inwin),
+            "hit": int(u["views"] >= 10000) if eligible and inwin else "",
+            "premiere": int(u.get("live") is not None), "window_anycat": int(u["duration"] >= 1200 and inwin)}
+
+
+def load_videos():
+    """All uploads of the 272 classified channels with lane/target/origin + flags. Read-only on ROOT inputs."""
+    cls = {r["channel_id"]: r for r in csv.DictReader(
+        open(ROOT / "docs/niche-analysis-2026-10-16/data/classification-272.csv", encoding="utf-8"))}
+    vids = []
+    for line in open(ROOT / "analysis_inputs/uploads-2026-10-15.jsonl", encoding="utf-8"):
+        d = json.loads(line)
+        c = cls.get(d["channel_id"])
+        if c is None:
+            continue
+        for u in d["uploads"]:
+            v = {"video_id": u["id"], "channel_id": d["channel_id"], "published": u["published"], "url": u["thumb"], "views": u["views"],
+                 "lane": c["decision_group"], "target": c["target_status"], "origin": c["content_origin_label"]}
+            v.update(video_flags(u))
+            vids.append(v)
+    return vids, cls
+
+
+def expected_check(vids, cls):
+    """Print the section-3 expected values next to the computed ones. Returns True when all match."""
+    w = [v for v in vids if v["window"]]
+    got = {"uploads": len(vids), "eligible": sum(v["eligible"] for v in vids), "window": len(w),
+           "hits": sum(v["hit"] for v in w), "channels_with_window": len({v["channel_id"] for v in w}),
+           "lanes": len({c["decision_group"] for c in cls.values()}),
+           "premiere_window": sum(v["premiere"] for v in w), "premiere_hits": sum(v["premiere"] and v["hit"] for v in w),
+           "target_window": sum(v["target"] == "target" for v in w), "target_hits": sum(v["target"] == "target" and v["hit"] for v in w),
+           "replicable_window": sum(v["target"] == "target" and v["origin"] == "ai_original" for v in w),
+           "replicable_hits": sum(v["target"] == "target" and v["origin"] == "ai_original" and v["hit"] for v in w),
+           "allcat_window": sum(v["window_anycat"] for v in vids),
+           "allcat_hits": sum(v["window_anycat"] and v["views"] >= 10000 for v in vids)}
+    ok = True
+    for k, e in EXPECTED.items():
+        print("  %-22s got %6s  expected %6s  %s" % (k, got[k], e, "ok" if got[k] == e else "MISMATCH"))
+        ok &= got[k] == e
+    return ok
+
+
+def work_list(vids, accept=ACCEPT):
+    """Tier 1 acceptance ids, 2 window, 3 other eligible, 4 the rest; each tier by video_id. Auto-frames only for tiers 1-2."""
+    tier = lambda v: 1 if v["video_id"] in accept else 2 if v["window"] else 3 if v["eligible"] else 4
+    return sorted(({**v, "tier": tier(v)} for v in vids), key=lambda v: (v["tier"], v["video_id"]))
+
+
+# ---------------------------------------------------------------- state: CSVs, cache, history
+HISTORY_COLS = ["video_id", "fetched_at", "phash"]
+
+
+def read_csv(path):
+    path = Path(path)
+    if not path.exists():
+        return []
+    with open(path, newline="", encoding="utf-8") as fh:
+        return list(csv.DictReader(fh))
+
+
+def write_csv_atomic(path, cols, rows):
+    tmp = Path(str(path) + ".tmp")
+    with open(tmp, "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=cols, lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
+    os.replace(tmp, path)
+
+
+def thumb_changes(history):
+    """history rows in append order -> [{video_id, from, to, dist, fetched_at}] for every id whose phash differs from its previous one.
+    dist > REUSE_DIST means a different picture; <= REUSE_DIST is re-encoding noise."""
+    last, out = {}, []
+    for h in history:
+        prev = last.get(h["video_id"])
+        if prev and prev != h["phash"]:
+            out.append({"video_id": h["video_id"], "from": prev, "to": h["phash"], "dist": hamming(prev, h["phash"]),
+                        "fetched_at": h["fetched_at"]})
+        last[h["video_id"]] = h["phash"]
+    return out
+
+
+def _cache(vid, suffix=""):
+    return DATA_DIR / "thumbs" / ("%s%s.jpg" % (vid, suffix))
+
+
+def _get_image(fetcher, force, path, cache):
+    """-> (bytes|None, fetched_at|None). Cache first unless force; no fetcher = cache only."""
+    if cache.exists() and not force:
+        return cache.read_bytes(), datetime.fromtimestamp(cache.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if fetcher is None:
+        return None, None
+    data = fetcher.get(path)
+    if data is None:
+        return None, utcnow()
+    tmp = Path(str(cache) + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, cache)
+    return data, utcnow()
+
+
+def _measure_or_stub(data, meta):
+    try:
+        if data is None:
+            raise OSError("no image")
+        return measure(data, meta)
+    except OSError:
+        row = {k: "" for k in THUMB_COLS}
+        row.update(video_id=meta["video_id"], channel_id=meta["channel_id"], fetched_at=meta["fetched_at"])
+        return row
+
+
+def run_pipeline(items, fetcher, max_n, mode="run", workers=3, checkpoint=250):
+    """items: dicts video_id, channel_id, published, url, tier (already ordered). Resumable: state = the output CSVs.
+    mode run = only what is missing; refetch = download again (history + change report); rebuild = re-measure the cache, no network.
+    A 404 / undecodable image becomes a blank stub row (counted as a failure, not retried). 403/429 -> YT_STOP, stop, keep rows."""
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    (DATA_DIR / "thumbs").mkdir(exist_ok=True)
+    trows = {r["video_id"]: r for r in read_csv(DATA_DIR / "atoms_thumb.csv")}
+    arows = {r["video_id"]: r for r in read_csv(DATA_DIR / "atoms_autoframes.csv")}
+    hist = read_csv(DATA_DIR / "thumb_history.csv")
+    pub = {it["video_id"]: it["published"] for it in items}
+    st = {"processed": 0, "stopped": False, "changed": 0}
+    pending = []
+
+    def drain():
+        for fut, old in pending:
+            row = fut.result()
+            trows[row["video_id"]] = row
+            if row["phash"] and mode != "rebuild":
+                hist.append({"video_id": row["video_id"], "fetched_at": row["fetched_at"], "phash": row["phash"]})
+                if old and old.get("phash") and hamming(old["phash"], row["phash"]) > REUSE_DIST:
+                    st["changed"] += 1
+        pending.clear()
+
+    def finalize():
+        drain()
+        for vid, (g, d) in reuse([{**r, "published": pub.get(r["video_id"], "")} for r in trows.values()]).items():
+            trows[vid]["reuse_group"], trows[vid]["reuse_prev_dist"] = g, d
+        write_csv_atomic(DATA_DIR / "atoms_thumb.csv", THUMB_COLS, [trows[k] for k in sorted(trows)])
+        write_csv_atomic(DATA_DIR / "atoms_autoframes.csv", AUTO_COLS, [arows[k] for k in sorted(arows)])
+        write_csv_atomic(DATA_DIR / "thumb_history.csv", HISTORY_COLS, hist)
+
+    force = mode == "refetch"
+    pool = ThreadPoolExecutor(workers)
+    try:
+        for it in items:
+            vid = it["video_id"]
+            fetchable = urlparse(it["url"]).hostname == "i.ytimg.com"
+            need_t = vid not in trows if mode == "run" else True
+            need_a = it["tier"] <= 2 and (vid not in arows if mode == "run" else True)
+            if mode == "rebuild":
+                need_t = need_t and _cache(vid).exists()
+                need_a = need_a and all(_cache(vid, "_hq%d" % n).exists() for n in (1, 2, 3))
+            if not (need_t or need_a):
+                continue
+            if st["processed"] >= max_n:
+                break
+            st["processed"] += 1
+            if need_t:
+                data, when = _get_image(fetcher if fetchable else None, force, urlparse(it["url"]).path, _cache(vid))
+                meta = {"video_id": vid, "channel_id": it["channel_id"], "fetched_at": when or utcnow(), "url": it["url"]}
+                pending.append((pool.submit(_measure_or_stub, data, meta), trows.get(vid)))
+            if need_a:
+                frames = [_get_image(fetcher, force, "/vi/%s/hq%d.jpg" % (vid, n), _cache(vid, "_hq%d" % n))[0] for n in (1, 2, 3)]
+                arows[vid] = autoframe_row(frames, {"video_id": vid, "channel_id": it["channel_id"], "fetched_at": utcnow()})
+            if st["processed"] % checkpoint == 0:
+                finalize()
+                print("[%s] processed %d" % (utcnow(), st["processed"]), flush=True)
+    except Stop as e:
+        st["stopped"] = True
+        print("STOP:", e, flush=True)
+    finally:
+        pool.shutdown(wait=True)
+        finalize()
+    return st

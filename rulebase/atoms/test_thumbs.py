@@ -373,5 +373,162 @@ class TestFetcher(FetcherCase):
         self.assertGreaterEqual(thumbs.time.monotonic() - t0, 0.55)   # 3 gaps of 0.2 s
 
 
+def up(vid, ch, age, views=20000, cat="10", dur=1500, live=None, thumb=None):
+    pub = (thumbs.AS_OF - thumbs.timedelta(days=age)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"id": vid, "published": pub, "views": views, "category": cat, "duration": dur, "live": live,
+            "thumb": thumb or "https://i.ytimg.com/vi/%s/maxresdefault.jpg" % vid}
+
+
+class TestFlags(unittest.TestCase):
+    def test_window_edges(self):
+        f = lambda age, **k: thumbs.video_flags(up("v", "c", age, **k))
+        self.assertEqual(f(6.9)["window"], 0)
+        self.assertEqual(f(7.0)["window"], 1)
+        self.assertEqual(f(30.0)["window"], 1)
+        self.assertEqual(f(30.1)["window"], 0)
+
+    def test_hit_rule(self):
+        f = lambda age, **k: thumbs.video_flags(up("v", "c", age, **k))
+        self.assertEqual(f(10, views=10000)["hit"], 1)
+        self.assertEqual(f(10, views=9999)["hit"], 0)
+        self.assertEqual(f(3, views=500000)["hit"], "")    # outside the window: no verdict, never 0
+
+    def test_eligible_needs_category_10_and_20_min(self):
+        f = lambda **k: thumbs.video_flags(up("v", "c", 10, **k))
+        self.assertEqual(f(dur=1199)["eligible"], 0)
+        self.assertEqual(f(dur=1200)["eligible"], 1)
+        self.assertEqual(f(cat="22")["eligible"], 0)
+        self.assertEqual(f(cat="22")["window"], 0)         # window = eligible AND 7..30 days
+
+    def test_age_is_a_float_not_timedelta_days(self):
+        self.assertAlmostEqual(thumbs.video_flags(up("v", "c", 7.5))["age_days"], 7.5, places=3)
+
+    def test_future_upload_has_no_verdict(self):
+        r = thumbs.video_flags(up("v", "c", -0.5))
+        self.assertEqual((r["window"], r["hit"]), (0, ""))
+
+
+class TestWorkList(unittest.TestCase):
+    def test_order_acceptance_window_eligible_rest(self):
+        mk = lambda vid, window, eligible: {"video_id": vid, "window": window, "eligible": eligible}
+        vids = [mk("r2", 0, 0), mk("e1", 0, 1), mk("w2", 1, 1), mk("acc", 0, 0), mk("w1", 1, 1), mk("r1", 0, 0), mk("e0", 0, 1)]
+        out = thumbs.work_list(vids, accept=("acc",))
+        self.assertEqual([v["video_id"] for v in out], ["acc", "w1", "w2", "e0", "e1", "r1", "r2"])
+        self.assertEqual([v["tier"] for v in out], [1, 2, 2, 3, 3, 4, 4])
+
+
+def item(vid, ch, day, tier=2, res="maxresdefault"):
+    return {"video_id": vid, "channel_id": ch, "published": "2026-10-%02dT00:00:00Z" % day, "tier": tier,
+            "url": "https://i.ytimg.com/vi/%s/%s.jpg" % (vid, res)}
+
+
+class TestPipeline(FetcherCase):
+    """End to end against a local fake CDN. A and B share a cover (B = darker re-encode), C and D are unrelated."""
+
+    def routes(self, d_status=200):
+        base = pattern(1, 1280, 720)
+        dark = Image.open(io.BytesIO(jpeg(base.point(lambda v: int(v * 0.9)), q=70)))
+        still = jpeg(letterbox(pattern(9, 480, 270)))
+        r = {"/vi/A/maxresdefault.jpg": [(200, jpeg(base), {})], "/vi/B/maxresdefault.jpg": [(200, jpeg(dark), {})],
+             "/vi/C/maxresdefault.jpg": [(200, jpeg(pattern(2, 1280, 720)), {})],
+             "/vi/D/maxresdefault.jpg": [(d_status, jpeg(pattern(3, 1280, 720)), {})]}
+        for v in "ABC":
+            for n in (1, 2, 3):
+                r["/vi/%s/hq%d.jpg" % (v, n)] = [(200, still, {})]
+        return r
+
+    def items(self):
+        return [item("A", "c1", 1), item("B", "c2", 2), item("C", "c1", 3), item("D", "c3", 4, tier=3)]
+
+    def read(self, name):
+        return thumbs.read_csv(self.tmp / name)
+
+    def test_full_run_columns_reuse_autoframes_history(self):
+        cdn, f = self.cdn(self.routes())
+        out = thumbs.run_pipeline(self.items(), f, max_n=10)
+        self.assertFalse(out["stopped"])
+        rows = {r["video_id"]: r for r in self.read("atoms_thumb.csv")}
+        self.assertEqual((self.tmp / "atoms_thumb.csv").read_text().splitlines()[0].split(","), thumbs.THUMB_COLS)
+        self.assertEqual(sorted(rows), ["A", "B", "C", "D"])
+        self.assertEqual(rows["A"]["reuse_group"], "g1")
+        self.assertEqual(rows["B"]["reuse_group"], "g1")
+        self.assertEqual(rows["C"]["reuse_group"], "")
+        self.assertEqual(rows["A"]["reuse_prev_dist"], "")                    # first of c1
+        self.assertGreater(int(rows["C"]["reuse_prev_dist"]), 8)              # c1: A then C
+        auto = {r["video_id"]: r for r in self.read("atoms_autoframes.csv")}
+        self.assertEqual(sorted(auto), ["A", "B", "C"])                       # D is tier 3: no auto-frames
+        self.assertEqual(auto["A"]["static_proxy"], "1")
+        self.assertEqual((self.tmp / "atoms_autoframes.csv").read_text().splitlines()[0].split(","), thumbs.AUTO_COLS)
+        self.assertTrue((self.tmp / "thumbs" / "A.jpg").exists())
+        self.assertTrue((self.tmp / "thumbs" / "A_hq2.jpg").exists())
+        self.assertFalse((self.tmp / "thumbs" / "D_hq1.jpg").exists())
+        self.assertEqual(len(self.read("thumb_history.csv")), 4)
+
+    def test_resume_does_not_refetch(self):
+        cdn, f = self.cdn(self.routes())
+        thumbs.run_pipeline(self.items(), f, max_n=2)
+        self.assertEqual(sorted(r["video_id"] for r in self.read("atoms_thumb.csv")), ["A", "B"])
+        n = cdn.total()
+        thumbs.run_pipeline(self.items(), f, max_n=10)
+        self.assertEqual(len(self.read("atoms_thumb.csv")), 4)
+        self.assertEqual(cdn.hits["/vi/A/maxresdefault.jpg"], 1)
+        self.assertEqual(cdn.hits["/vi/B/hq3.jpg"], 1)
+        self.assertEqual(cdn.total() - n, 4 + 1)                              # C: thumb + 3 frames, D: thumb only
+        n = cdn.total()
+        thumbs.run_pipeline(self.items(), f, max_n=10)
+        self.assertEqual(cdn.total(), n)                                      # nothing left to do
+
+    def test_404_becomes_blank_stub_and_is_not_retried(self):
+        cdn, f = self.cdn(self.routes(d_status=404))
+        thumbs.run_pipeline(self.items(), f, max_n=10)
+        d = {r["video_id"]: r for r in self.read("atoms_thumb.csv")}["D"]
+        self.assertEqual(d["phash"], "")
+        self.assertEqual(d["red_share"], "")
+        self.assertNotEqual(d["fetched_at"], "")
+        hits = cdn.hits["/vi/D/maxresdefault.jpg"]
+        thumbs.run_pipeline(self.items(), f, max_n=10)
+        self.assertEqual(cdn.hits["/vi/D/maxresdefault.jpg"], hits)
+
+    def test_429_stops_and_keeps_finished_rows(self):
+        routes = self.routes()
+        routes["/vi/C/maxresdefault.jpg"] = [(429, b"", {})]
+        cdn, f = self.cdn(routes)
+        out = thumbs.run_pipeline(self.items(), f, max_n=10)
+        self.assertTrue(out["stopped"])
+        self.assertTrue((self.tmp / "YT_STOP").exists())
+        self.assertEqual(sorted(r["video_id"] for r in self.read("atoms_thumb.csv")), ["A", "B"])
+
+    def test_refetch_reports_a_changed_thumbnail(self):
+        routes = self.routes()
+        cdn, f = self.cdn(routes)
+        thumbs.run_pipeline(self.items(), f, max_n=10)
+        self.assertEqual(thumbs.thumb_changes(self.read("thumb_history.csv")), [])
+        cdn.routes["/vi/A/maxresdefault.jpg"] = [(200, jpeg(pattern(4, 1280, 720)), {})]
+        cdn.hits["/vi/A/maxresdefault.jpg"] = 0
+        out = thumbs.run_pipeline(self.items()[:1], f, max_n=10, mode="refetch")
+        ch = thumbs.thumb_changes(self.read("thumb_history.csv"))
+        self.assertEqual([c["video_id"] for c in ch], ["A"])
+        self.assertGreater(ch[0]["dist"], 8)
+        self.assertEqual(out["changed"], 1)
+
+    def test_rebuild_uses_the_cache_only(self):
+        cdn, f = self.cdn(self.routes())
+        thumbs.run_pipeline(self.items(), f, max_n=10)
+        before = {r["video_id"]: r["phash"] for r in self.read("atoms_thumb.csv")}
+        n, h = cdn.total(), len(self.read("thumb_history.csv"))
+        thumbs.run_pipeline(self.items(), None, max_n=10, mode="rebuild")
+        self.assertEqual(cdn.total(), n)
+        self.assertEqual({r["video_id"]: r["phash"] for r in self.read("atoms_thumb.csv")}, before)
+        self.assertEqual(len(self.read("thumb_history.csv")), h)
+
+
+class TestChanges(unittest.TestCase):
+    def test_same_phash_is_not_a_change_and_distance_is_reported(self):
+        h = [{"video_id": "x", "fetched_at": "t1", "phash": "0" * 16}, {"video_id": "x", "fetched_at": "t2", "phash": "0" * 16},
+             {"video_id": "y", "fetched_at": "t1", "phash": "0" * 16}, {"video_id": "y", "fetched_at": "t2", "phash": "%016x" % 0xff}]
+        ch = thumbs.thumb_changes(h)
+        self.assertEqual([(c["video_id"], c["dist"]) for c in ch], [("y", 8)])
+
+
 if __name__ == "__main__":
     unittest.main()
