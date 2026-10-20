@@ -167,6 +167,14 @@ class Batch(unittest.TestCase):
         self.assertEqual([f for f in os.listdir(self.tmp) if f.endswith(".json")], [])
 
 
+class MissingTool(unittest.TestCase):
+    def test_missing_tool_is_a_runtime_error_not_a_system_exit(self):
+        with mock.patch.object(aa.shutil, "which", return_value=None):
+            with self.assertRaises(RuntimeError) as cm:
+                aa.analyze_clips(["c0.webm"], tempfile.gettempdir(), 45)
+        self.assertIn("not found on PATH", str(cm.exception))
+
+
 class AnalyzeRb(unittest.TestCase):
     def test_extra_labels_shape(self):
         self.assertTrue(set(analyze_rb.EXTRA_LABELS) <= {"genre", "mood", "instruments"})

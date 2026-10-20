@@ -121,7 +121,7 @@ ANALYZE_RB = Path(__file__).with_name("analyze_rb.py")
 def _need(tool):
     exe = shutil.which(tool)
     if not exe:
-        raise SystemExit(f"{tool} not found on PATH")
+        raise RuntimeError(f"{tool} not found on PATH")
     return exe
 
 

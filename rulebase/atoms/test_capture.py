@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -83,6 +84,19 @@ class Sample(Tmp):
         self.assertEqual(by["n2"]["premiere"], 1)
         pairs = {h["video_id"]: (p["video_id"] if p else None) for h, p in capture.pair_rule(videos)}
         self.assertEqual(pairs, {"h1": "n1", "h2": "n2", "h3": "n1b", "h4": "n4", "h6": None})  # C3 not replicable
+
+    def test_stats_cover_every_gate_value(self):
+        jl, cl = self.write_inputs(self.channels())
+        videos = capture.load_videos(jl, cl)
+        st = capture.stats(videos, capture.pair_rule(videos))
+        self.assertEqual({k: st[k] for k in ("uploads", "eligible", "window", "hits", "premiere_window")},
+                         {"uploads": 16, "eligible": 14, "window": 12, "hits": 6, "premiere_window": 1})
+        # target = target_status 'target' (C1, C2); all categories = any category, duration >= 1200, 7-30 days
+        self.assertEqual((st["target_hits"], st["target_window"], st["allcat_hits"], st["allcat_window"]), (5, 10, 7, 13))
+        for k in ("target_hits", "target_window", "allcat_hits", "allcat_window"):
+            self.assertIn(k, capture.EXPECTED)
+        self.assertEqual((capture.EXPECTED["target_hits"], capture.EXPECTED["target_window"]), (525, 3636))
+        self.assertEqual((capture.EXPECTED["allcat_hits"], capture.EXPECTED["allcat_window"]), (648, 4103))
 
     def test_pilot_two_channels_and_one(self):
         ch = self.channels()
@@ -175,6 +189,34 @@ class Planning(unittest.TestCase):
     def test_probe_starts(self):
         self.assertEqual(capture.probe_starts(1200), [120, 600, 1020])
         self.assertEqual(capture.probe_starts(70), [7, 9, 9])  # clamped to duration - 61
+
+
+class DataDir(unittest.TestCase):
+    def test_default_is_the_notes_data_dir(self):
+        env = {k: v for k, v in os.environ.items() if k != "RULEBASE_DATA"}
+        out = subprocess.run([sys.executable, "-c", "import capture; print(capture.DATA_DIR)"], cwd=Path(__file__).parent, env=env,
+                             capture_output=True, text=True, check=True).stdout.strip()
+        self.assertTrue(out.endswith("side-session-notes/local_45b0899d-795b-48fd-99f0-72aedb2a3956/data"), out)
+        self.assertNotIn("analysis_inputs", out)
+
+    def test_refuses_data_dir_inside_the_owner_checkout(self):
+        for bad in ("/Users/tsunanory/Desktop/niche_finder/analysis_inputs/rulebase", "/Users/tsunanory/Desktop/niche_finder",
+                    "/Users/tsunanory/Desktop/niche_finder/.claude/worktrees/x/data"):
+            with mock.patch.object(capture, "DATA_DIR", Path(bad)):
+                with self.assertRaises(SystemExit) as cm:
+                    capture.check_data_dir()
+                self.assertEqual(cm.exception.code, 2, bad)
+        with mock.patch.object(capture, "DATA_DIR", Path(tempfile.gettempdir()) / "ok"):
+            capture.check_data_dir()  # outside: fine
+
+    def test_main_refuses_before_writing_anything(self):
+        with mock.patch.object(capture, "DATA_DIR", Path("/Users/tsunanory/Desktop/niche_finder/analysis_inputs/rulebase")):
+            with mock.patch.object(capture, "write_csv") as w:
+                for argv in (["sample"], ["run", "--go", "box"], ["summary"]):
+                    with self.assertRaises(SystemExit) as cm:
+                        capture.main(argv)
+                    self.assertEqual(cm.exception.code, 2, argv)
+                self.assertFalse(w.called)
 
 
 class Guards(Tmp):
@@ -488,6 +530,61 @@ class RunEndToEnd(Tmp):
         code, _ = self.run_cmd(args, fake)  # resume: a second run finds nothing to do
         self.assertEqual(code, 0)
         self.assertEqual(len((capture.DATA_DIR / "capture.log").read_text().splitlines()), 1)
+
+    def test_systemexit_from_the_analyzer_still_counts_toward_the_cap(self):
+        args = self.serve()
+
+        def dies(clips, tmp, clip_s=45):
+            raise SystemExit("uv not found on PATH")
+
+        with self.assertRaises(SystemExit):
+            self.run_cmd(args, dies)
+        self.assertEqual(capture.today_count(), 1)  # the visited page is in capture.log
+        self.assertEqual((capture.DATA_DIR / "capture.log").read_text().split()[1:3], ["vid123", "aborted"])
+        self.assertEqual(capture.done_ids(), set())  # and it is retried, not "done"
+        self.assertTrue((capture.DATA_DIR / "atoms_frames.csv").exists())
+
+    def wall_case(self, status, body):
+        """A local server that answers every GET with `status` and `body` (empty body = Chromium raises from goto)."""
+        class Wall429(SimpleHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Wall429)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        RunLoop.sample(self, ["vidA", "vidB"])
+        args = RunLoop.args(self, base_url=f"http://127.0.0.1:{srv.server_address[1]}")
+        called = []
+        code, said = self.run_cmd(args, lambda *a, **k: called.append(1))
+        self.assertEqual(code, 5, said)  # wall: exit code 5
+        stop = (capture.DATA_DIR / "YT_STOP").read_text().splitlines()
+        self.assertEqual(len(stop), 1, stop)
+        log = (capture.DATA_DIR / "capture.log").read_text().splitlines()
+        self.assertEqual(len(log), 1, log)  # vidB was never visited
+        self.assertEqual(log[0].split()[1], "vidA")
+        self.assertEqual(called, [])
+        return stop[0], log[0].split()[2]
+
+    def test_empty_body_429_is_a_wall(self):
+        stop, status = self.wall_case(429, b"")
+        self.assertTrue(stop.startswith("S4 ") and "vidA" in stop, stop)
+        self.assertEqual(status, "wall:goto-failed")
+
+    def test_empty_body_403_is_a_wall(self):
+        self.assertEqual(self.wall_case(403, b"")[1], "wall:goto-failed")
+
+    def test_429_with_a_body_is_a_wall(self):
+        stop, status = self.wall_case(429, b"<html>too many</html>")
+        self.assertTrue(stop.endswith(" 429"), stop)
+        self.assertEqual(status, "wall:429")
 
     def test_audio_failure_keeps_frames_and_leaks_nothing(self):
         args = self.serve()
