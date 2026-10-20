@@ -3,7 +3,12 @@ Run: uv run --with pillow --with numpy python -m unittest discover -s rulebase/a
 """
 import io
 import shutil
+import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -260,6 +265,112 @@ class TestRows(unittest.TestCase):
         f = jpeg(letterbox(pattern(7, 480, 270)))
         r = thumbs.autoframe_row([f, None, f], META)
         self.assertEqual((r["d12"], r["d23"], r["d13"], r["static_proxy"]), ("", "", "", ""))
+
+
+class FakeCdn:
+    """Local stand-in for i.ytimg.com. routes: path -> list of (status, body, headers) served in order (last one repeats)."""
+    def __init__(self, routes):
+        self.routes, self.hits = routes, {}
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                outer.hits[self.path] = outer.hits.get(self.path, 0) + 1
+                seq = outer.routes.get(self.path, [(404, b"", {})])
+                st, body, hd = seq[min(outer.hits[self.path], len(seq)) - 1]
+                self.send_response(st)
+                for k, v in hd.items():
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def total(self):
+        return sum(self.hits.values())
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class FetcherCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        p = mock.patch.object(thumbs, "DATA_DIR", self.tmp)
+        p.start()
+        self.addCleanup(p.stop)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def cdn(self, routes):
+        c = FakeCdn(routes)
+        self.addCleanup(c.close)
+        return c, thumbs.Fetcher(host="127.0.0.1", port=c.port, tls=False, gap=0)
+
+
+class TestFetcher(FetcherCase):
+    def test_200_body(self):
+        c, f = self.cdn({"/a": [(200, b"IMG", {})]})
+        self.assertEqual(f.get("/a"), b"IMG")
+
+    def test_404_is_none_and_not_a_stop(self):
+        c, f = self.cdn({})
+        self.assertIsNone(f.get("/missing"))
+        self.assertFalse((self.tmp / "YT_STOP").exists())
+
+    def test_retries_5xx_twice(self):
+        c, f = self.cdn({"/a": [(500, b"", {}), (503, b"", {}), (200, b"OK", {})]})
+        self.assertEqual(f.get("/a"), b"OK")
+        self.assertEqual(c.hits["/a"], 3)
+
+    def test_gives_up_after_three_5xx(self):
+        c, f = self.cdn({"/a": [(500, b"", {})]})
+        self.assertIsNone(f.get("/a"))
+        self.assertEqual(c.hits["/a"], 3)
+        self.assertFalse((self.tmp / "YT_STOP").exists())
+
+    def test_429_writes_yt_stop_and_raises(self):
+        c, f = self.cdn({"/a": [(429, b"", {})]})
+        with self.assertRaises(thumbs.Stop):
+            f.get("/a")
+        line = (self.tmp / "YT_STOP").read_text()
+        self.assertEqual(len(line.strip().splitlines()), 1)
+        self.assertIn("S2", line)
+        self.assertIn("429", line)
+        self.assertIn("/a", line)
+
+    def test_403_stops(self):
+        c, f = self.cdn({"/a": [(403, b"", {})]})
+        with self.assertRaises(thumbs.Stop):
+            f.get("/a")
+        self.assertTrue((self.tmp / "YT_STOP").exists())
+
+    def test_existing_yt_stop_blocks_before_any_request(self):
+        (self.tmp / "YT_STOP").write_text("lead 2026-10-20 x 429\n")
+        c, f = self.cdn({"/a": [(200, b"IMG", {})]})
+        with self.assertRaises(thumbs.Stop):
+            f.get("/a")
+        self.assertEqual(c.total(), 0)
+
+    def test_redirect_to_sorry_page_stops(self):
+        c, f = self.cdn({"/a": [(302, b"", {"Location": "https://www.google.com/sorry/index?continue=x"})]})
+        with self.assertRaises(thumbs.Stop):
+            f.get("/a")
+        self.assertIn("302", (self.tmp / "YT_STOP").read_text())
+
+    def test_rate_is_limited(self):
+        c, f = self.cdn({"/a": [(200, b"x", {})]})
+        f.gap = 0.2
+        t0 = thumbs.time.monotonic()
+        for _ in range(4):
+            f.get("/a")
+        self.assertGreaterEqual(thumbs.time.monotonic() - t0, 0.55)   # 3 gaps of 0.2 s
 
 
 if __name__ == "__main__":

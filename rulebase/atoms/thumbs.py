@@ -8,9 +8,12 @@ Public CDN i.ytimg.com only, anonymous, <= 2 req/s, one connection. Stops on 403
   python3 rulebase/atoms/thumbs.py wayback <video_id> [...]                            # Wayback CDX, no Pillow needed at call time
 Tests: uv run --with pillow --with numpy python -m unittest discover -s rulebase/atoms -p 'test_thumbs.py' -v
 """
+import http.client
 import io
 import os
 import subprocess
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -214,3 +217,63 @@ def autoframe_row(frames, meta):
     row.update(d12=hamming(hs[0], hs[1]), d23=hamming(hs[1], hs[2]), d13=hamming(hs[0], hs[2]))
     row["static_proxy"] = int(max(row["d12"], row["d23"], row["d13"]) <= STATIC_DIST)
     return row
+
+
+UA = "niche-finder-rulebase/1.0 (public thumbnails, <=2 req/s)"
+
+
+def utcnow():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Stop(Exception):
+    """YT_STOP exists or was just written: nobody touches YouTube/i.ytimg.com until the lead deletes the file."""
+
+
+class Fetcher:
+    """One keep-alive connection, >= gap seconds between request starts (0.5 s = 2 req/s), 5xx retried 2x.
+    403/429 (or a redirect to a sorry/consent page) writes DATA_DIR/YT_STOP and raises Stop. 404 and other 4xx -> None."""
+
+    def __init__(self, host="i.ytimg.com", port=443, tls=True, gap=0.5):
+        self.host, self.port, self.tls, self.gap = host, port, tls, gap
+        self.conn, self.last = None, 0.0
+
+    def _stop(self, path, status):
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        url = "%s://%s%s" % ("https" if self.tls else "http", self.host, path)
+        (DATA_DIR / "YT_STOP").write_text("S2 %s %s %s\n" % (utcnow(), url, status))
+        raise Stop("%s -> %s; wrote %s" % (url, status, DATA_DIR / "YT_STOP"))
+
+    def get(self, path):
+        for _ in range(3):
+            if (DATA_DIR / "YT_STOP").exists():
+                raise Stop("YT_STOP present")
+            wait = self.gap - (time.monotonic() - self.last)
+            if wait > 0:
+                time.sleep(wait)
+            self.last = time.monotonic()
+            try:
+                if self.conn is None:
+                    cls = http.client.HTTPSConnection if self.tls else http.client.HTTPConnection
+                    self.conn = cls(self.host, self.port, timeout=20)
+                self.conn.request("GET", path, headers={"User-Agent": UA})
+                r = self.conn.getresponse()
+                body = r.read()
+            except (OSError, http.client.HTTPException):
+                self.conn = None
+                time.sleep(self.gap * 4)
+                continue
+            if r.status == 200:
+                return body
+            if r.status in (403, 429):
+                self._stop(path, r.status)
+            if 300 <= r.status < 400:
+                loc = r.getheader("Location", "")
+                if "sorry" in loc or "consent" in loc:
+                    self._stop(path, r.status)
+                return None
+            if r.status >= 500:
+                time.sleep(self.gap * 4)
+                continue
+            return None
+        return None
