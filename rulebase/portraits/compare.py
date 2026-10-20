@@ -110,7 +110,7 @@ def fmt(val):
     if val is None:
         return "—"
     if isinstance(val, dict):
-        text = ", ".join(f"{k} {v:.2f}" for k, v in val.items()) or "{}"
+        text = ", ".join(f"{k if len(k) <= 48 else k[:47] + '…'} {v:.2f}" for k, v in val.items()) or "{}"
     elif isinstance(val, list):
         text = "[" + ", ".join(f"{x:.4g}" for x in val) + "]"
     elif isinstance(val, float):
@@ -425,6 +425,9 @@ def render_intersections(ctx, cap=30):
            "n ≥ 20, ≥ 2 units), `one_channel` (hits from one unit), `two_channel` (two units). Intervals are Wilson, 95 percent.", "",
            f"{len(rows)} combos: amplifies {len(amp)}, one_channel {len(by('one_channel'))}, "
            f"two_channel {len(by('two_channel'))}. Full list: intersections csv.", ""]
+    if "thumb" not in ctx["sources"]:
+        out.insert(2, "**Provisional:** atoms_thumb.csv is missing, so thumbnail reuse groups unknown: independent units "
+                      "= hit channels (an artwork cluster counts as several units). W2 re-runs with the thumbnail atoms.\n")
     top = top_ranked(rows)
     out += ["## Top 10 by (hit rate − baseline), combos with ≥ 3 independent units"]
     out += _rows_table(top) if top else ["", "No combo has ≥ 3 independent units."]

@@ -31,6 +31,8 @@ class TestFmt(unittest.TestCase):
     def test_pipes_in_titles_cannot_break_a_table_cell(self):
         cell = compare.fmt({"night jazz | cafe vol.#": 0.5, "x": 0.25})
         self.assertNotRegex(cell, r"(?<!\\)\|")  # every | is escaped
+        long = compare.fmt({"x" * 200: 0.5})
+        self.assertLess(len(long), 80)                      # long title templates are cut for the table
         self.assertEqual(compare.fmt(None), "—")
         self.assertEqual(compare.fmt([1.0, 2.5]), "[1, 2.5]")
 
@@ -280,6 +282,7 @@ class TestIntersections(Tmp):
         text, rows = compare.render_intersections(ctx)
         for title in ("## Top 10", "## amplifies", "## one_channel", "## two_channel"):
             self.assertIn(title, text)
+        self.assertIn("reuse groups unknown", text)        # no atoms_thumb.csv in this fixture -> units = hit channels
         for ln in window_lines(text):
             self.assertRegex(ln, r"\d+/\d+", ln)
         csv_text = compare.intersections_csv(rows)
