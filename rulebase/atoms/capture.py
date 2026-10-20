@@ -5,7 +5,7 @@ DORMANT functionality (owner decision 2026-10-20: real capture runs on a server 
   python3 rulebase/atoms/capture.py run --go <machine> [--max N]   # real capture: ONLY after the lead's "S4 pilot: <machine>"
   python3 rulebase/atoms/capture.py summary           # descriptive hit-vs-partner tables from the written atoms
 
-DATA_DIR comes from $RULEBASE_DATA (contract default analysis_inputs/rulebase; the lead currently uses the notes folder's data/).
+DATA_DIR = $RULEBASE_DATA, default the notes folder's data/ (contract §1); every subcommand refuses a DATA_DIR inside the owner's checkout.
 Rules baked in (master plan Global Constraints 3, 5, 6): no owner browser/profile/cookies; a fresh temp profile; YT_STOP is checked
 before every video and tripped on google.com/sorry, consent wall, 403, 429; <= 20 videos per UTC day; clips live in one temp dir
 that is removed in `finally`; frames stay in memory; the transcript is never printed, logged or saved.
@@ -30,15 +30,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
-DATA_DIR = Path(os.environ.get("RULEBASE_DATA", "/Users/tsunanory/Desktop/niche_finder/analysis_inputs/rulebase"))
+DATA_DIR = Path(os.environ.get("RULEBASE_DATA", "/Users/tsunanory/Library/Application Support/Claude/side-session-notes/local_45b0899d-795b-48fd-99f0-72aedb2a3956/data"))
 ROOT = Path(os.environ.get("RULEBASE_ROOT", "/Users/tsunanory/Desktop/niche_finder"))  # inputs, read-only
+OWNER_CHECKOUT = Path("/Users/tsunanory/Desktop/niche_finder")  # no output may land here (hard-coded: the env cannot lift it)
 AS_OF = datetime(2026, 10, 15, 13, 30, tzinfo=timezone.utc)
 
 PILOT_LANES = ["bedroom_dark_rnb", "quiet_instrumental_reading", "coffee_neosoul_chill_rnb", "night_cozy_instrumental_jazz",
                "cozy_indie_folk"]
 # 02-contracts.md §3 expected values (lead + two reviewers reproduced them 2026-10-20)
 EXPECTED = {"uploads": 12026, "eligible": 10924, "window": 4066, "hits": 633, "channels_with_window": 263, "lanes": 61,
-            "premiere_window": 435, "premiere_hits": 82, "replicable_window": 2022, "replicable_hits": 294, "partners": 208,
+            "premiere_window": 435, "premiere_hits": 82, "target_hits": 525, "target_window": 3636, "replicable_window": 2022,
+            "replicable_hits": 294, "allcat_hits": 648, "allcat_window": 4103, "partners": 208,
             "pairs.bedroom_dark_rnb": 24, "pairs.quiet_instrumental_reading": 19, "pairs.coffee_neosoul_chill_rnb": 3,
             "pairs.night_cozy_instrumental_jazz": 14, "pairs.cozy_indie_folk": 7}
 SAMPLE_COLS = ["lane", "pair", "role", "video_id", "channel_id", "age_days", "views", "premiere"]  # = S3 pilot_pairs.csv
@@ -68,8 +70,10 @@ def load_videos(jsonl, classification):
                 dur, views = u.get("duration") or 0, u.get("views") or 0
                 elig = u.get("category") == "10" and dur >= 1200
                 win = elig and 7 <= age <= 30
+                allcat = dur >= 1200 and 7 <= age <= 30  # §3 "all categories": any category
                 out.append({"video_id": u["id"], "channel_id": ch["channel_id"], "lane": c["decision_group"], "replicable": rep,
-                            "age_days": age, "views": views, "duration_s": dur, "eligible": elig, "window": win,
+                            "age_days": age, "views": views, "duration_s": dur, "eligible": elig, "window": win, "target": c["target_status"] == "target",
+                            "allcat": allcat,
                             "hit": (1 if views >= 10000 else 0) if win else "", "premiere": int(u.get("live") is not None)})
     return out
 
@@ -119,7 +123,9 @@ def stats(videos, pairs):
          "hits": sum(v["hit"] == 1 for v in win), "channels_with_window": len({v["channel_id"] for v in win}),
          "lanes": len({v["lane"] for v in videos}), "premiere_window": sum(v["premiere"] for v in win),
          "premiere_hits": sum(v["premiere"] for v in win if v["hit"] == 1), "replicable_window": len(rw),
-         "replicable_hits": sum(v["hit"] == 1 for v in rw), "partners": sum(1 for _, p in pairs if p)}
+         "replicable_hits": sum(v["hit"] == 1 for v in rw), "partners": sum(1 for _, p in pairs if p),
+         "target_window": sum(v["target"] for v in win), "target_hits": sum(v["target"] and v["hit"] == 1 for v in win),
+         "allcat_window": sum(v["allcat"] for v in videos), "allcat_hits": sum(v["allcat"] and v["views"] >= 10000 for v in videos)}
     for lane in PILOT_LANES:
         s["pairs." + lane] = sum(1 for h, p in pairs if p and h["lane"] == lane)
     return s
@@ -235,6 +241,14 @@ def check_stop():
     if p.exists():
         print(f"YT_STOP present, stopping: {p.read_text().strip()}", file=sys.stderr)
         raise SystemExit(4)
+
+
+def check_data_dir():
+    """Exit 2 if DATA_DIR is inside the owner's checkout: all output goes outside the repo (owner rule 2026-10-20)."""
+    d = DATA_DIR.resolve()
+    if d == OWNER_CHECKOUT or OWNER_CHECKOUT in d.parents:
+        print(f"refusing to run: DATA_DIR {d} is inside {OWNER_CHECKOUT}; set RULEBASE_DATA to a folder outside it", file=sys.stderr)
+        raise SystemExit(2)
 
 
 def trip_stop(url, status):
@@ -458,7 +472,15 @@ def process_video(page, row, analyze, url, check_signed_out=False, t_motion=None
     tmp = tempfile.mkdtemp(prefix="s4clips-")
     try:
         check_stop()
-        resp = page.goto(url, wait_until="domcontentloaded", timeout=60000)
+        try:
+            resp = page.goto(url, wait_until="domcontentloaded", timeout=60000)
+        except Exception as e:
+            # A 403/429 with an EMPTY body makes Chromium raise (ERR_HTTP_RESPONSE_CODE_FAILURE) before we see the status:
+            # that is a wall, and so is any other goto failure on the YouTube host (Global Constraint 3: stop, ask the lead).
+            if "ERR_HTTP_RESPONSE_CODE_FAILURE" in str(e) or (urlparse(url).hostname or "").endswith("youtube.com"):
+                trip_stop(url, "goto-failed")
+                raise Wall("goto-failed")
+            raise
         code = resp.status if resp else None
         why = wall_reason(page.url, code)
         if why:
@@ -526,22 +548,24 @@ def cmd_run(args, analyze=None):
     on_youtube = urlparse(args.base_url).hostname == "www.youtube.com"
     with browser_session() as (ctx, page):
         for i, row in enumerate(todo):
-            vid, t0 = row["video_id"], time.time()
+            check_stop()  # before the clock starts: a refused video is not a visited page
+            vid, t0, status, stop = row["video_id"], time.time(), "aborted", 0
             try:
                 status = process_video(page, row, analyze, f"{args.base_url}/watch?v={vid}", check_signed_out=on_youtube and i == 0,
                                        t_motion=args.motion_t, probe_s=args.probe_s, clip_s=args.clip_s, watch=watch.get(vid))
             except Wall as w:
-                log_line(vid, f"wall:{w}", time.time() - t0)
+                status, stop = f"wall:{w}", 5
                 print(f"STOP: wall ({w}); YT_STOP written. Only the lead removes it.", file=sys.stderr)
-                return 5
             except SignedInError:
-                log_line(vid, "not_signed_out", time.time() - t0)
+                status, stop = "not_signed_out", 3
                 print("STOP: the page is not signed out", file=sys.stderr)
-                return 3
             except Exception as e:  # ponytail: the class name only; a message could echo page text
                 status = "error:" + type(e).__name__
-            secs = time.time() - t0
-            log_line(vid, status, secs)
+            finally:  # every visited page is logged (cap + resume), even when a SystemExit/Ctrl-C leaves the loop
+                secs = time.time() - t0
+                log_line(vid, status, secs)
+            if stop:
+                return stop
             print(f"{vid} {status} {int(secs)}s")
             if i + 1 < len(todo):
                 time.sleep(random.uniform(args.sleep * 0.67, args.sleep * 1.33))
@@ -643,6 +667,7 @@ def main(argv=None):
     r.add_argument("--clip-s", type=int, default=CLIP_S, help="test knob")
     r.set_defaults(fn=cmd_run)
     a = ap.parse_args(argv)
+    check_data_dir()
     return a.fn(a)
 
 
