@@ -1,0 +1,139 @@
+S0 channel letters (id -> letter): {<id withheld>: 'A', <id withheld>: 'B', <id withheld>: 'C', <id withheld>: 'D', <id withheld>: 'E', <id withheld>: 'F'}
+S1 lane rows 251 | eligible 212 | window 82 | hits 32 | hit==views>=10000 in window: True | window age range 7.0067 29.7261
+S1 per channel (rows, eligible, window, hits, premiere rows, premiere window, persona=1 rows, chapter rows, track_count rows):
+  A 19 19 13 6 0 0 0 3 3
+  B 60 21 14 9 0 0 0 0 0
+  C 80 80 23 13 0 0 0 0 0
+  D 59 59 22 0 32 10 0 0 0
+  E 25 25 6 3 0 0 25 6 6
+  F 8 8 4 1 0 0 0 0 0
+S1b ineligible rows by channel: {'B': 39} | their age_days min/max: 21.8853 58.8957 | duration min/max (min): 60.7 81.7
+S1b channel B: eligible rows age max 20.885 | ineligible rows age min 21.8853 | ineligible B rows with views >= 10000: 12 of 39 | of those, age 7-30 d: 4 of 10
+S1c other channels: ineligible rows 0 | max age among their eligible rows: {'A': 32.6845, 'C': 79.9788, 'D': 62.8553, 'E': 66.9788, 'F': 15.8034}
+
+S2 premiere proxy (window): with premieres 32/82 | without 32/72 | premiere videos 0/10 | premiere window videos by channel {'D': 10} | premiere rows all 32 of 251 by channel {'D': 32} | eligible share 32 / 212
+S2b channel D window premiere vs not: 0/10 vs 0/12
+
+S3 upload hour (UTC, from published):
+  window hour 16: 21/36 by channel {'B': 13, 'C': 22, 'D': 1} | other hours: 11/46 by channel {'A': 13, 'B': 1, 'C': 1, 'D': 21, 'E': 6, 'F': 4}
+   A hour16 0/0 | other 6/13 | modal hours (all rows) [(13, 4), (14, 4)]
+   B hour16 9/13 | other 0/1 | modal hours (all rows) [(16, 53), (14, 3)]
+   C hour16 12/22 | other 1/1 | modal hours (all rows) [(16, 75), (17, 2)]
+   D hour16 0/1 | other 0/21 | modal hours (all rows) [(13, 18), (12, 15)]
+   E hour16 0/0 | other 3/6 | modal hours (all rows) [(14, 18), (15, 3)]
+   F hour16 0/0 | other 1/4 | modal hours (all rows) [(18, 6), (17, 2)]
+  excluding D: hour16 21/35 | other 11/25
+  weekday window hit/total: {'Mon': '4/10', 'Tue': '6/12', 'Wed': '6/16', 'Thu': '1/10', 'Fri': '7/12', 'Sat': '4/11', 'Sun': '4/11'}
+  rows per weekday (all rows), channels B C D: {'B': {'Wed': 9, 'Tue': 9, 'Mon': 9, 'Sun': 8, 'Sat': 9, 'Fri': 8, 'Thu': 8}, 'C': {'Wed': 12, 'Tue': 12, 'Mon': 12, 'Sun': 11, 'Sat': 11, 'Fri': 11, 'Thu': 11}, 'D': {'Wed': 9, 'Tue': 9, 'Mon': 9, 'Sun': 7, 'Sat': 9, 'Thu': 8, 'Fri': 8}}
+
+S4 duration (window), minutes:
+  [0,45) 0/5 by channel {'D': 5} hits by channel {}
+  [45,60) 0/20 by channel {'B': 2, 'D': 17, 'F': 1} hits by channel {}
+  [60,75) 23/37 by channel {'B': 12, 'C': 22, 'F': 3} hits by channel {'B': 9, 'C': 13, 'F': 1}
+  [75,120) 3/6 by channel {'C': 1, 'E': 5} hits by channel {'E': 3}
+  [120,1000000000.0) 6/14 by channel {'A': 13, 'E': 1} hits by channel {'A': 6}
+  under 60 min: 0/25 by channel {'B': 2, 'D': 22, 'F': 1} | 60 min and up: 32/57 by channel {'A': 13, 'B': 12, 'C': 23, 'E': 6, 'F': 3}
+  under 60 min outside D: 0/3 | D max duration (all rows): 49.6 D min: 44.4
+  120 min and up: 6/14 by channel {'A': 13, 'E': 1}
+   A hit durations [180.5, 181.5, 181.6, 181.7, 184.2, 186.1] | non-hit [183.8, 184.7, 186.6, 187.1, 187.8, 190.0, 191.7] | median window duration 184.68
+   B hit durations [60.5, 60.6, 60.9, 61.0, 61.3, 62.0, 63.3, 67.3, 69.3] | non-hit [57.9, 58.0, 60.7, 62.4, 62.6] | median window duration 61.17
+   C hit durations [62.4, 62.4, 62.4, 62.4, 63.4, 64.9, 65.3, 65.3, 67.5, 69.2, 69.5, 73.2, 74.2] | non-hit [63.2, 63.8, 64.2, 64.8, 66.2, 66.7, 67.0, 67.7, 68.2, 78.1] | median window duration 65.35
+   D hit durations [] | non-hit [44.4, 44.6, 44.9, 44.9, 44.9, 45.2, 45.2, 45.5, 45.7, 45.7, 46.0, 46.0, 46.1, 46.3, 46.4, 46.5, 46.6, 46.8, 47.0, 47.1, 47.4, 49.2] | median window duration 45.95
+   E hit durations [103.2, 107.4, 117.6] | non-hit [113.9, 115.6, 141.8] | median window duration 114.77
+   F hit durations [62.7] | non-hit [48.9, 65.2, 71.9] | median window duration 63.96
+
+S5 title length (window): per channel distinct values
+   A distinct title_len values [42, 46, 47, 48, 49, 50, 51, 54, 55, 57] | window 6/13 | distinct title_template (all rows) 19 of 19
+   B distinct title_len values [80] | window 9/14 | distinct title_template (all rows) 5 of 60
+   C distinct title_len values [54, 55] | window 13/23 | distinct title_template (all rows) 18 of 80
+   D distinct title_len values [49] | window 0/22 | distinct title_template (all rows) 1 of 59
+   E distinct title_len values [54, 55, 67, 79] | window 3/6 | distinct title_template (all rows) 22 of 25
+   F distinct title_len values [54, 55] | window 1/4 | distinct title_template (all rows) 1 of 8
+
+S6 mood / function (window):
+  dark 29/56 {'A': 9, 'B': 14, 'C': 23, 'E': 6, 'F': 4} | not dark 3/26 {'A': 4, 'D': 22} hits by channel {'A': 3}
+  not dark outside D 3/4 | dark outside D 29/56 | all outside D 32/60
+  sensual 5/12 {'A': 12} | not sensual 27/70 hits by channel {'A': 1, 'B': 9, 'C': 13, 'E': 3, 'F': 1} per {'A': 1, 'B': 14, 'C': 23, 'D': 22, 'E': 6, 'F': 4}
+  sensual rows all: 18 by channel {'A': 17, 'E': 1} | eligible: 18
+  romantic 28/72 | not romantic 4/10
+  function late_night 29/75 | not late_night 3/7 {'A': 7}
+  late_night x dark 29/53 | late_night x not dark 0/22 {'D': 22}
+  function morning_coffee rows: [('A', '1', '0', 1680, 'sensual')]
+  function empty rows by channel: {'A': 7, 'C': 13} | mood empty rows by channel {'A': 1, 'C': 9} | window empty-function 3/6
+  mood dark exactly when title has dark? rows with dark in mood: 127 | rows with 'dark' in title_template: 127 | both: 127
+  same for sensual: mood sensual 18 | 'sensual' in title_template 12
+  dark/romantic/sensual share of eligible rows (video-level): {'romantic': '187/212', 'dark': '114/212', 'sensual': '18/212'}
+  window dark share by channel: {'A': '9/13', 'B': '14/14', 'C': '23/23', 'D': '0/22', 'E': '6/6', 'F': '4/4'}
+
+S7 title template families (window):
+  per-video title (channel A style): 6/13 by channel {'A': 13}
+  per-video title + shared tail (channel E): 1/2 by channel {'E': 2}
+  prefix+dark romance vol: 16/31 by channel {'C': 23, 'E': 4, 'F': 4}
+  prefix+obsessive plain: 0/22 by channel {'D': 22}
+  prefix+obsessive+dark-vol: 9/14 by channel {'B': 14}
+  rows whose title_template carries the shared brand prefix, by channel: {'B': 60, 'C': 67, 'D': 59, 'E': 22, 'F': 8} of rows {'A': 19, 'B': 60, 'C': 80, 'D': 59, 'E': 25, 'F': 8}
+  window: prefix channels B C E F (excluding D) 26/47 | channel A 6/13 | D 0/22
+
+S8 plain-template views at similar age (rows with title_template == '<text withheld>'):
+  B: n=11 median views 729 min 225 max 27663 age 48.89-58.90 published 2026-08-17..2026-08-27 median duration 64.65 hour16 10 premiere 0 eligible 0 window 0
+  C: n=11 median views 21090 min 1142 max 524070 age 52.87-62.90 published 2026-08-13..2026-08-23 median duration 40.15 hour16 11 premiere 0 eligible 11 window 0
+  D: n=59 median views 665 min 78 max 18821 age 0.98-62.86 published 2026-08-13..2026-10-14 median duration 46.12 hour16 4 premiere 32 eligible 59 window 22
+  views >= 10000 among those:  {'B': 1, 'C': 6, 'D': 1}
+
+S9 age confound (window): median age hit 15.9 non-hit 16.95
+   median views hit 55526.0 non-hit 3797.5 | max views in lane 2618772
+   median likes/1k hit 5.784 vs non-hit 9.783 ; comments/1k hit 0.346 vs non-hit 0.272
+
+S10 cadence (rows per day span, assumes rows = all uploads; ASSUMPTION):
+  A: 19 rows / 33 days x 7 = 4.03 per week | 2026-09-12..2026-10-15 | window 6/13
+  B: 60 rows / 59 days x 7 = 7.12 per week | 2026-08-17..2026-10-14 | window 9/14
+  C: 80 rows / 80 days x 7 = 7.00 per week | 2026-07-27..2026-10-14 | window 13/23
+  D: 59 rows / 62 days x 7 = 6.66 per week | 2026-08-13..2026-10-14 | window 0/22
+  E: 25 rows / 64 days x 7 = 2.73 per week | 2026-08-09..2026-10-12 | window 3/6
+  F: 8 rows / 14 days x 7 = 4.00 per week | 2026-09-29..2026-10-13 | window 1/4
+
+S11 tracklist / chapters:
+  rows with track_count: 9 of 251 | eligible rows: 212 | by channel {'A': 3, 'E': 6} values Counter({('E', '30'): 5, ('A', '11'): 3, ('E', '36'): 1})
+  chapters window: 3/4 by channel {'A': 3, 'E': 1} | no chapters 29/78 | rows has_chapters=1: 9 | has_chapters=1 but no track_count: 0
+  window videos with track_count: [('A', '11', 181.5, 1), ('A', '11', 181.6, 1), ('A', '11', 184.2, 1), ('E', '36', 141.8, 0)]
+
+S12 persona_label (window): 3/6 by channel {'E': 6} | persona 0: 29/76 | rows persona=1: 25 channels: {'E': 25}
+   constant columns in the lane rows (distinct values): {'vocal_label': 1, 'season': 1, 'vocal_hint': 1, 'title_has_year': 1, 'target': 1, 'content_origin': 1, 'canonical_niche': 1}
+
+S13 leave-one-channel-out hit rate (window):
+  without A 26/69
+  without B 23/68
+  without C 19/59
+  without D 32/60
+  without E 29/76
+  without F 31/78
+  hit share of channels B and C: 22 of 32 | B+C window 22/37
+  hits by channel {'A': 6, 'B': 9, 'C': 13, 'E': 3, 'F': 1} | window by channel {'A': 13, 'B': 14, 'C': 23, 'D': 22, 'E': 6, 'F': 4}
+  B+C hit videos with 16 UTC: 21 of 22
+
+=== second pass: within-channel contrasts and arithmetic (added after the first read) ===
+S14 within channel A (the only channel with both dark and not-dark window titles): dark 3/9 | not dark 3/4 | sensual 5/12 | not sensual 1/1
+   channels with both dark and not-dark window videos: ['A'] | channels with both sensual and not: ['A']
+S15 chapters within channel: A chapters 3/3 no chapters 3/10 | E chapters 0/1 no chapters 3/5
+   A chapter rows published: ['2026-09-29', '2026-10-05', '2026-10-07'] | A all rows published span 2026-09-12 2026-10-15
+   the 9 track_count values: [11, 11, 11, 30, 30, 30, 30, 30, 36] | median of the 9 values: 30 | median of the two channel medians (A 11, E 30): 20.5
+S16 same-age plain-template videos (title_template == '<text withheld>'), published 2026-08-13..2026-08-27 only:
+  B: n=11 median views 729 min 225 max 27663 age 48.89-58.90 published 2026-08-17..2026-08-27 median duration 64.65 at 16 UTC 10 premiere rows 0 views>=10000 1
+  C: n=11 median views 21090 min 1142 max 524070 age 52.87-62.90 published 2026-08-13..2026-08-23 median duration 40.15 at 16 UTC 11 premiere rows 0 views>=10000 6
+  D: n=15 median views 753 min 208 max 18821 age 49.05-62.86 published 2026-08-13..2026-08-27 median duration 46.28 at 16 UTC 1 premiere rows 11 views>=10000 1
+S17 function late_night vs title words: late_night rows 230 | of them with 'after hours' or 'late night' or 'midnight' or 'late nights' in title_template: 230 | rows with those words but function != late_night: 0
+S18 arithmetic: B+C window 22/37 | all other channels 10/45 | window videos B+C+F with 60-75 min: 23/37
+   typo-variant template rows 'dark romanace': 6 {'B': 6} window: 0
+   median window views by channel: {'A': 9238, 'B': 19467.5, 'C': 13218, 'D': 361.5, 'E': 23862.5, 'F': 3416.5}
+   D vs the rest, five levers: D modal hour [(13, 18), (12, 15)] | D median duration (all rows) 46.12 | D title_len constant 49 | D premiere rows 32 of 59 | D dark-wording window videos 0 of 22 | the other five channels' window videos with 'dark' wording: 56 of 60
+   D window videos at hour 16: 0/1 | D window videos >= 60 min: 0
+S19 hits in window with 16 UTC and dark and >= 60 min (B,C,E,F,A recipe) counts: 21/33
+S20 eligible-flag effect if B's 10 ineligible rows aged 7-30 d were added to the window: B 13/24 | lane 36/92
+S16b matched publish range: D plain-template rows published 2026-08-13..2026-08-23 (same range as channel C):
+  D: n=11 median views 711 min 208 max 18821 age 53.06-62.86 median duration 46.28 at 16 UTC 1 premiere rows 8 views>=10000 1
+  C plain-template rows: durations min 36.4 max 43.6 | rows under 60 min 11 of 11 | rows under 60 min with views>=10000 6 | all C rows under 60 min 31 of 80, with views>=10000: 8
+  all lane rows under 60 min by channel: {'B': 3, 'C': 31, 'D': 59, 'F': 1} | with views >= 10000: {'C': 8, 'D': 1}
+  channel C rows with title_template != plain, age>30 d (outside window, older than window), views>=10000: 8 of 39
+S21 title style groups (window): per-video titles A+E 9/19 | fixed numbered templates B+C+F 23/41 | fixed plain template D 0/22 | distinct title_template per row (all rows): A 19/19 E 22/25
+S22 other-lane context rows quoted from compare/lanes-rnb.md are NOT recomputed (no atoms for them are read here).
+S23 eligible rows (video-level): function late_night 191 of 212 | morning_coffee 1 | function empty 20

@@ -1,0 +1,117 @@
+POPULATION replicable rows 5921 | window 2022 | hits 294 = 14.54 % (expected 2022 / 294 = 14.54 %)
+
+== A. LENGTH (R-length-0002, R-length-0003): duration bands, replicable window videos
+band 20-30 min: 8/58 = 13.8 % | channels 12 | channels with a hit 3
+band 30-45 min: 10/135 = 7.4 % | channels 19 | channels with a hit 5
+band 45-60 min: 9/181 = 5.0 % | channels 33 | channels with a hit 5
+band 60-90 min: 145/878 = 16.5 % | channels 74 | channels with a hit 36
+band 90-120 min: 55/229 = 24.0 % | channels 30 | channels with a hit 9
+band 120-inf min: 67/541 = 12.4 % | channels 39 | channels with a hit 21
+S-LEN-20-30 (course: 20-30 min best) 20-30 min vs longer (claim: tagged hit more): tagged 8/58 = 13.8 % [12 ch] vs untagged 286/1964 = 14.6 % [118 ch] | gap in the claimed direction -0.8 pp (raw -0.8) | median age 17.1 vs 18.2 d | within-channel (>=3 each side, claimed direction): 2 ch, +0 -0 0:2 | LOO min gap -3.9 pp, hit channels in tagged 3 | VERDICT REJECTED
+S-LEN-60-90 60-90 min vs other bands (claim: tagged hit more): tagged 145/878 = 16.5 % [74 ch] vs untagged 149/1144 = 13.0 % [95 ch] | gap in the claimed direction +3.5 pp (raw +3.5) | median age 18.8 vs 18.1 d | within-channel (>=3 each side, claimed direction): 23 ch, +6 -6 0:11 | LOO min gap +2.2 pp, hit channels in tagged 36 | VERDICT hypothesis
+S-LEN-30-60 30-60 min vs other bands (claim: tagged hit less): tagged 19/316 = 6.0 % [41 ch] vs untagged 275/1706 = 16.1 % [112 ch] | gap in the claimed direction +10.1 pp (raw -10.1) | median age 18.8 vs 18.1 d | within-channel (>=3 each side, claimed direction): 14 ch, +2 -2 0:10 | LOO min gap +9.4 pp, hit channels in tagged 10 | VERDICT hypothesis
+S-LEN-90-120 90-120 min vs other bands (claim: tagged hit more): tagged 55/229 = 24.0 % [30 ch] vs untagged 239/1793 = 13.3 % [119 ch] | gap in the claimed direction +10.7 pp (raw +10.7) | median age 17.6 vs 18.2 d | within-channel (>=3 each side, claimed direction): 16 ch, +4 -5 0:7 | LOO min gap +5.9 pp, hit channels in tagged 9 | VERDICT hypothesis
+
+== B. SEASON WORDS in the title (R-season-0001..0003)
+S-SEASON-autumn (claim: tagged hit more): tagged 25/130 = 19.2 % [20 ch] vs untagged 269/1892 = 14.2 % [120 ch] | gap in the claimed direction +5.0 pp (raw +5.0) | median age 15.7 vs 18.6 d | within-channel (>=3 each side, claimed direction): 8 ch, +3 -0 0:5 | LOO min gap +2.7 pp, hit channels in tagged 11 | VERDICT hypothesis
+S-SEASON-summer (claim: tagged hit more): tagged 0/8 = 0.0 % [3 ch] vs untagged 294/2014 = 14.6 % [121 ch] | gap in the claimed direction -14.6 pp (raw -14.6) | median age 16.0 vs 18.2 d | within-channel (>=3 each side, claimed direction): 2 ch, +0 -1 0:1 | LOO min gap -14.9 pp, hit channels in tagged 0 | VERDICT hypothesis (sample (tagged 8 videos/3 ch, untagged 2014/121 ch); LOO min gap -14.9 pp; only 2 channels with both sides)
+S-SEASON-christmas (claim: tagged hit less): tagged 2/46 = 4.3 % [8 ch] vs untagged 292/1976 = 14.8 % [117 ch] | gap in the claimed direction +10.4 pp (raw -10.4) | median age 16.1 vs 18.2 d | within-channel (>=3 each side, claimed direction): 1 ch, +0 -0 0:1 | LOO min gap +6.4 pp, hit channels in tagged 2 | VERDICT hypothesis (only 1 channels with both sides)
+S-SEASON-halloween (claim: tagged hit more): tagged 4/25 = 16.0 % [5 ch] vs untagged 290/1997 = 14.5 % [120 ch] | gap in the claimed direction +1.5 pp (raw +1.5) | median age 15.1 vs 18.2 d | within-channel (>=3 each side, claimed direction): 1 ch, +0 -0 0:1 | LOO min gap -14.5 pp, hit channels in tagged 1 | VERDICT hypothesis (sample (tagged 25 videos/5 ch, untagged 1997/120 ch); LOO min gap -14.5 pp; only 1 channels with both sides)
+S-SEASON-winter (claim: tagged hit more): tagged 0/14 = 0.0 % [8 ch] vs untagged 294/2008 = 14.6 % [121 ch] | gap in the claimed direction -14.6 pp (raw -14.6) | median age 21.1 vs 18.1 d | within-channel (>=3 each side, claimed direction): 2 ch, +0 -0 0:2 | LOO min gap -15.0 pp, hit channels in tagged 0 | VERDICT hypothesis (sample (tagged 14 videos/8 ch, untagged 2008/121 ch); LOO min gap -15.0 pp; only 2 channels with both sides)
+S-SEASON-spring (claim: tagged hit more): tagged 5/7 = 71.4 % [3 ch] vs untagged 289/2015 = 14.3 % [121 ch] | gap in the claimed direction +57.1 pp (raw +57.1) | median age 22.8 vs 18.1 d | within-channel (>=3 each side, claimed direction): 1 ch, +1 -0 0:0 | LOO min gap +36.1 pp, hit channels in tagged 2 | VERDICT hypothesis (sample (tagged 7 videos/3 ch, untagged 2015/121 ch); only 1 channels with both sides)
+wrapper vs seasonal channel (a channel is seasonal for a tag when >= 50 % of its stored rows carry the tag and it has >= 10 rows):
+  summer: tagged window videos on regular channels (wrapper) 0/4 = 0.0 % [2 ch] vs on seasonal channels 0/4 = 0.0 % [1 ch]
+  autumn: tagged window videos on regular channels (wrapper) 13/67 = 19.4 % [16 ch] vs on seasonal channels 12/63 = 19.0 % [4 ch]
+  christmas: tagged window videos on regular channels (wrapper) 1/12 = 8.3 % [5 ch] vs on seasonal channels 1/34 = 2.9 % [3 ch]
+
+== B2. NATURE-SOUND WORD in the title, quiet_instrumental_reading only (candidate from the quiet-reading run)
+S-TITLE-nature-word (bird*/water*/rain*) in quiet_instrumental_reading (claim: tagged hit more): tagged 24/59 = 40.7 % [4 ch] vs untagged 13/94 = 13.8 % [7 ch] | gap in the claimed direction +26.8 pp (raw +26.8) | median age 18.1 vs 16.1 d | within-channel (>=3 each side, claimed direction): 1 ch, +1 -0 0:0 | LOO min gap +10.5 pp, hit channels in tagged 3 | VERDICT hypothesis (sample (tagged 59 videos/4 ch, untagged 94/7 ch); only 1 channels with both sides)
+
+== C. TITLE CUES (R-title-0002 year, R-title-0003 hours)
+S-TITLE-year (claim: tagged hit more): tagged 40/371 = 10.8 % [39 ch] vs untagged 254/1651 = 15.4 % [107 ch] | gap in the claimed direction -4.6 pp (raw -4.6) | median age 18.1 vs 18.3 d | within-channel (>=3 each side, claimed direction): 11 ch, +4 -2 0:5 | LOO min gap -6.2 pp, hit channels in tagged 17 | VERDICT REJECTED
+S-TITLE-hours-count (claim: tagged hit less): tagged 9/105 = 8.6 % [13 ch] vs untagged 285/1917 = 14.9 % [120 ch] | gap in the claimed direction +6.3 pp (raw -6.3) | median age 20.0 vs 18.1 d | within-channel (>=3 each side, claimed direction): 8 ch, +1 -3 0:4 | LOO min gap +4.7 pp, hit channels in tagged 6 | VERDICT hypothesis
+
+== D. VOCAL (R-sound-0006): channel level, replicable channels with a window video
+vocal_label vocal: channels 50, with a window hit 32 (64.0 %) | window videos 147/892 = 16.5 %
+vocal_label instrumental: channels 56, with a window hit 31 (55.4 %) | window videos 129/930 = 13.9 %
+vocal_label mixed: channels 15, with a window hit 9 (60.0 %) | window videos 18/200 = 9.0 %
+  lane with >= 2 channels of each label: electronic_dance: vocal 0/26 = 0.0 % vs instrumental 6/106 = 5.7 %
+lanes with >= 2 channels of both labels: 1
+
+== E. TRACKS / TRACKLIST (R-sound-0007, description card)
+window videos with a track_count: 490 of 2022
+S-TRACKS-<=15 tracks vs more (claim: tagged hit more): tagged 18/204 = 8.8 % [23 ch] vs untagged 50/286 = 17.5 % [26 ch] | gap in the claimed direction -8.7 pp (raw -8.7) | median age 17.9 vs 17.1 d | within-channel (>=3 each side, claimed direction): 4 ch, +0 -2 0:2 | LOO min gap -12.0 pp, hit channels in tagged 6 | VERDICT REJECTED
+S-TRACKLIST-in-description (claim: tagged hit more): tagged 68/490 = 13.9 % [42 ch] vs untagged 226/1532 = 14.8 % [100 ch] | gap in the claimed direction -0.9 pp (raw -0.9) | median age 17.2 vs 18.8 d | within-channel (>=3 each side, claimed direction): 8 ch, +3 -3 0:2 | LOO min gap -2.4 pp, hit channels in tagged 17 | VERDICT REJECTED
+tracklist by lane (>= 8 videos on the tracklist side):
+  blues: tracklist 0/13 = 0.0 % vs none 13/100 = 13.0 % | within-channel 2 ch +0 -1
+  cozy_indie_folk: tracklist 6/29 = 20.7 % vs none 6/21 = 28.6 % | within-channel 0 ch +0 -0
+  electronic_dance: tracklist 0/20 = 0.0 % vs none 8/121 = 6.6 % | within-channel 0 ch +0 -0
+  gothic_darkwave: tracklist 1/10 = 10.0 % vs none 1/27 = 3.7 % | within-channel 0 ch +0 -0
+  guitar_instrumental_metal: tracklist 0/23 = 0.0 % vs none 2/23 = 8.7 % | within-channel 0 ch +0 -0
+  night_cozy_instrumental_jazz: tracklist 14/25 = 56.0 % vs none 13/57 = 22.8 % | within-channel 2 ch +1 -1
+  quiet_instrumental_reading: tracklist 6/65 = 9.2 % vs none 31/88 = 35.2 % | within-channel 1 ch +1 -0
+  relax_ambient: tracklist 0/24 = 0.0 % vs none 6/31 = 19.4 % | within-channel 0 ch +0 -0
+  rock_n_roll_50s: tracklist 0/23 = 0.0 % vs none 0/19 = 0.0 % | within-channel 0 ch +0 -0
+  sacred_chant_prayer: tracklist 2/23 = 8.7 % vs none 5/23 = 21.7 % | within-channel 0 ch +0 -0
+  vintage_country_instrumental: tracklist 6/11 = 54.5 % vs none 0/41 = 0.0 % | within-channel 0 ch +0 -0
+  world_meditative_trance: tracklist 3/13 = 23.1 % vs none 3/18 = 16.7 % | within-channel 0 ch +0 -0
+
+== F. PREMIERE PROXY (live metadata) pooled and inside channels (R-cadence-0002)
+S-PREMIERE all replicable lanes (claim: tagged hit more): tagged 55/278 = 19.8 % [19 ch] vs untagged 239/1744 = 13.7 % [113 ch] | gap in the claimed direction +6.1 pp (raw +6.1) | median age 18.2 vs 18.1 d | within-channel (>=3 each side, claimed direction): 4 ch, +1 -0 0:3 | LOO min gap +2.2 pp, hit channels in tagged 10 | VERDICT hypothesis
+  blues: premiere-proxy 1/22 = 4.5 % [1 ch] vs other 12/91 = 13.2 % | within-channel 0 ch +0 -0
+  electronic_dance: premiere-proxy 0/31 = 0.0 % [2 ch] vs other 8/110 = 7.3 % | within-channel 0 ch +0 -0
+  folk_oldtime_gospel: premiere-proxy 4/22 = 18.2 % [1 ch] vs other 0/22 = 0.0 % | within-channel 0 ch +0 -0
+  night_cozy_instrumental_jazz: premiere-proxy 25/57 = 43.9 % [3 ch] vs other 2/25 = 8.0 % | within-channel 0 ch +0 -0
+  quiet_instrumental_reading: premiere-proxy 9/46 = 19.6 % [2 ch] vs other 28/107 = 26.2 % | within-channel 0 ch +0 -0
+outside night_cozy_instrumental_jazz: premiere-proxy 30/221 = 13.6 % vs other 237/1719 = 13.8 %
+premiere share of channels: channels with any premiere-proxy window video 19 of 121
+
+== G. PERSONA LABEL (channel-level label)
+persona_label 1: channels 13, window 19/176 = 10.8 %, channels with a hit 9 | persona 0: channels 108, window 275/1846 = 14.9 %
+  bedroom_dark_rnb: persona 3/6 = 50.0 % [1 ch] vs none 29/76 = 38.2 % [5 ch]
+  blues: persona 1/33 = 3.0 % [2 ch] vs none 12/80 = 15.0 % [4 ch]
+  country_vocal_playlists: persona 1/12 = 8.3 % [1 ch] vs none 2/59 = 3.4 % [3 ch]
+  outlaw_country_rap: persona 1/23 = 4.3 % [1 ch] vs none 23/203 = 11.3 % [11 ch]
+  quiet_instrumental_reading: persona 5/8 = 62.5 % [1 ch] vs none 32/145 = 22.1 % [7 ch]
+  relax_ambient: persona 4/15 = 26.7 % [1 ch] vs none 2/40 = 5.0 % [5 ch]
+  vintage_scenes_1950s: persona 2/22 = 9.1 % [2 ch] vs none 1/38 = 2.6 % [3 ch]
+
+== H. FUNCTION / MOOD WORDS per lane: pooled gap vs leave-one-channel-out (Combine lens, all replicable lanes)
+lane x word cells with >= 10 videos on both sides: 33; pooled gap >= +5 pp: 16; of those keeping a positive gap when any one channel is left out AND >= 3 channels holding tagged hits: 5
+  bedroom_dark_rnb x dark: tagged 29/56, pooled gap +40.2 pp, LOO min -23.2 pp, hit channels 5 -> channel mix
+  cozy_indie_folk x calm: tagged 10/33, pooled gap +18.5 pp, LOO min +8.3 pp, hit channels 2 -> channel mix
+  cozy_indie_folk x relax: tagged 6/22, pooled gap +5.8 pp, LOO min -4.9 pp, hit channels 2 -> channel mix
+  night_cozy_instrumental_jazz x late_night: tagged 26/69, pooled gap +30.0 pp, LOO min +15.2 pp, hit channels 2 -> channel mix
+  night_cozy_instrumental_jazz x rain_cozy: tagged 17/40, pooled gap +18.7 pp, LOO min -1.4 pp, hit channels 2 -> channel mix
+  night_cozy_instrumental_jazz x sleep: tagged 26/57, pooled gap +41.6 pp, LOO min +25.6 pp, hit channels 2 -> channel mix
+  night_cozy_instrumental_jazz x study: tagged 10/24, pooled gap +12.4 pp, LOO min +5.3 pp, hit channels 3 -> survives
+  outlaw_country_rap x late_night: tagged 3/16, pooled gap +8.8 pp, LOO min +2.2 pp, hit channels 2 -> channel mix
+  quiet_instrumental_reading x calm: tagged 26/68, pooled gap +25.3 pp, LOO min +13.0 pp, hit channels 4 -> survives
+  quiet_instrumental_reading x morning_coffee: tagged 6/11, pooled gap +32.7 pp, LOO min +17.3 pp, hit channels 3 -> survives
+  quiet_instrumental_reading x rain_cozy: tagged 7/11, pooled gap +42.5 pp, LOO min +32.1 pp, hit channels 2 -> channel mix
+  quiet_instrumental_reading x reading: tagged 5/10, pooled gap +27.6 pp, LOO min -22.4 pp, hit channels 1 -> channel mix
+  quiet_instrumental_reading x relax: tagged 28/75, pooled gap +25.8 pp, LOO min +12.4 pp, hit channels 4 -> survives
+  quiet_instrumental_reading x sleep: tagged 12/36, pooled gap +12.0 pp, LOO min -2.4 pp, hit channels 4 -> channel mix
+  quiet_instrumental_reading x study: tagged 7/12, pooled gap +37.1 pp, LOO min +26.4 pp, hit channels 3 -> survives
+  quiet_instrumental_reading x work_focus: tagged 5/17, pooled gap +5.9 pp, LOO min -6.5 pp, hit channels 4 -> channel mix
+
+== I. CONCENTRATION: share of a lane's window hits that come from its two channels with most hits (replicable lanes with >= 3 channels and >= 5 window hits)
+  bedroom_dark_rnb: 6 ch, lane 32/82; top-2 channels carry 22/32; lane without them 10/45 = 22.2 %
+  blues: 6 ch, lane 13/113; top-2 channels carry 12/13; lane without them 1/68 = 1.5 %
+  cozy_indie_folk: 3 ch, lane 12/50; top-2 channels carry 12/12; lane without them 0/20 = 0.0 %
+  electronic_dance: 7 ch, lane 8/141; top-2 channels carry 7/8; lane without them 1/107 = 0.9 %
+  night_cozy_instrumental_jazz: 4 ch, lane 27/82; top-2 channels carry 26/27; lane without them 1/38 = 2.6 %
+  outlaw_country_rap: 12 ch, lane 24/226; top-2 channels carry 12/24; lane without them 12/180 = 6.7 %
+  quiet_instrumental_reading: 8 ch, lane 37/153; top-2 channels carry 24/37; lane without them 13/85 = 15.3 %
+  relax_ambient: 6 ch, lane 6/55; top-2 channels carry 5/6; lane without them 1/30 = 3.3 %
+  smooth_jazz_instrumental_rnb: 6 ch, lane 8/84; top-2 channels carry 6/8; lane without them 2/57 = 3.5 %
+  soaking_worship_instrumental: 4 ch, lane 5/64; top-2 channels carry 5/5; lane without them 0/44 = 0.0 %
+  vintage_country_instrumental: 3 ch, lane 6/52; top-2 channels carry 6/6; lane without them 0/20 = 0.0 %
+lanes 11; top-2 carry 137 of 178 hits; lanes where the top 2 carry >= 70 %: 8; lanes whose rate without the top 2 is at or below the baseline 14.54 %: 9
+
+== J. CADENCE (stored rows per week) and HABIT (replicable channels with >= 10 stored rows and a 14+ day span)
+channels 117 (ASSUMPTION: stored rows are all of a channel's uploads)
+channels with >= 5 window videos 108: Spearman rho(uploads per week, window hit rate) = -0.15 (rank ties broken by order)
+median uploads per week: channels with window hit rate >= 30 % 4.9 (n 21) vs < 10 % 6.6 (n 62); channels at or under 3 a week among the >= 30 % channels: 6
+median share of a channel's rows at its modal UTC hour 0.78; at its modal weekday 0.17
+S-HOUR video at its channel's modal UTC hour vs another hour (claim: tagged hit more): tagged 244/1527 = 16.0 % [109 ch] vs untagged 46/477 = 9.6 % [67 ch] | gap in the claimed direction +6.3 pp (raw +6.3) | median age 18.1 vs 18.7 d | within-channel (>=3 each side, claimed direction): 33 ch, +10 -8 0:15 | LOO min gap +5.5 pp, hit channels in tagged 59 | VERDICT hypothesis
