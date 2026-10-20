@@ -80,7 +80,7 @@ def flags(u):
     eligible = long_ and str(u.get("category")) == "10"
     window = eligible and 7 <= age <= 30
     any_win = long_ and 7 <= age <= 30   # private: "all categories" check of section 3, not a CSV column
-    return {"age_days": round(age, 4), "eligible": int(eligible), "window": int(window),
+    return {"age_days": age, "eligible": int(eligible), "window": int(window),
             "hit": int(views >= HIT) if window and views is not None else "",
             "vpd": round(views / age, 3) if age >= 1 and views is not None else "",
             "premiere": int(u.get("live") is not None),

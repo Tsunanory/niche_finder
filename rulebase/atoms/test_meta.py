@@ -168,6 +168,17 @@ class Build(unittest.TestCase):
         self.assertEqual((by["vidA4"]["eligible"], by["vidA4"]["hit"]), ("0", ""))
         self.assertEqual((by["vidB1"]["eligible"], by["vidB1"]["window"], by["vidB1"]["hit"], by["vidB1"]["vpd"]), ("1", "0", "", ""))
 
+    def test_age_days_is_not_rounded_so_a_just_under_5_day_gap_survives_the_csv(self):
+        # S3/S4/S9 rebuild the pair rule (|delta age| <= 5) from this column; rounding to 4 decimals turned 4.99997 into 5.0
+        cls = {"decision_group": "l", "canonical_niche": "c", "target_status": "t", "content_origin_label": "o"}
+        a = meta.row_for(up("vidP1", "2026-10-05T13:30:00Z"), "UCtestA", cls, {})            # exactly 10 days old
+        b = meta.row_for(up("vidP2", "2026-09-30T13:30:03Z"), "UCtestA", cls, {})            # 10 d + 431,997 s -> 14.99996528 d
+        meta.write_csv([a, b], self.out)
+        got = {r["video_id"]: float(r["age_days"]) for r in self.read()}
+        self.assertEqual(got["vidP2"], meta.age_days("2026-09-30T13:30:03Z"))                 # exact float round trip
+        self.assertLess(got["vidP2"] - got["vidP1"], 5.0)
+        self.assertGreater(got["vidP2"] - got["vidP1"], 4.9999)
+
     def test_axes_use_the_title_only(self):
         meta.write_csv(meta.load_rows(self.up, self.cls, self.lab), self.out)
         a2 = {r["video_id"]: r for r in self.read()}["vidA2"]   # description says "reading nook and study", title is "Jazz Mix"
