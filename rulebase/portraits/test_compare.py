@@ -28,6 +28,13 @@ class TestStats(unittest.TestCase):
 
 
 class TestFmt(unittest.TestCase):
+    def test_bpm_range_row_says_it_is_a_sampled_range(self):
+        import portrait as pt
+        cols = [{k: (None, "n=0") for k in pt.LEAF_KEYS}]
+        cols[0]["sound.bpm_range"] = ([90.0, 120.0], "n=2")
+        row = next(ln for ln in compare.facet_table(["g"], cols) if "bpm_range" in ln)
+        self.assertTrue(row.startswith("| sound.bpm_range (sampled range, n clips) † |"), row)
+
     def test_pipes_in_titles_cannot_break_a_table_cell(self):
         cell = compare.fmt({"night jazz | cafe vol.#": 0.5, "x": 0.25})
         self.assertNotRegex(cell, r"(?<!\\)\|")  # every | is escaped
@@ -274,6 +281,13 @@ class TestIntersections(Tmp):
         self.assertNotIn("amplifies", r["label"])
         self.assertEqual(r["lane"], "L1")
 
+    def test_baseline_and_best_single_carry_their_own_interval(self):
+        write_atoms(self.dir, self.amplify_world())
+        videos, sources = portrait.load_table(self.dir)
+        text, _ = compare.render_intersections(compare.make_ctx(videos, sources, "all"))
+        row = next(ln for ln in text.splitlines() if ln.startswith("| season=autumn × function=study"))
+        self.assertEqual(row.count("95 % CI"), 3, row)         # combo rate, baseline, best single tag
+
     def test_triples_enumerated(self):
         rows = self.rows(self.amplify_world())
         t = combo(rows, "lane=L1 × season=autumn × function=study")
@@ -341,7 +355,11 @@ class TestIntersections(Tmp):
             self.assertRegex(ln, r"\d+/\d+", ln)
         csv_text = compare.intersections_csv(rows)
         self.assertEqual(csv_text.splitlines()[0], "combo,lane,n_videos,hits,hit_rate,baseline,best_single_rate,"
-                         "lift_over_best_single,hit_channels,independent_units,label")
+                         "lift_over_best_single,hit_channels,independent_units,label,hit_rate_ci_lo,hit_rate_ci_hi")
+        r = combo(rows, "season=autumn × function=study")
+        self.assertAlmostEqual(r["hit_rate_ci_lo"], 0.246, places=3)  # Wilson of 12/30, checked by hand: 0.246-0.577
+        self.assertAlmostEqual(r["hit_rate_ci_hi"], 0.577, places=3)
+        self.assertEqual(len(csv_text.splitlines()[1].split(",")), 13)
 
 
 def write_uploads(path, titles):

@@ -169,7 +169,8 @@ def facet_table(headers, cols, skip=()):
             empty.append(key)
             continue
         mark = " †" if key in LEAF_SOURCE else ""
-        lines.append(f"| {key}{mark} | " + " | ".join(
+        label = "sound.bpm_range (sampled range, n clips)" if key == "sound.bpm_range" else key
+        lines.append(f"| {label}{mark} | " + " | ".join(
             f"{fmt(c[key][0])} ({c[key][1]})" if c[key][0] is not None else "—" for c in cols) + " |")
     if empty:
         lines += ["", f"No data in any column ({len(empty)} leaves): " + ", ".join(empty)]
@@ -344,7 +345,7 @@ def render_facet_cross(ctx, lane):
 # ------------------------------------------------------------------------------- mode 5: --intersections
 DIMS = ("lane", "season", "function", "mood")
 CSV_COLS = ("combo lane n_videos hits hit_rate baseline best_single_rate lift_over_best_single hit_channels "
-            "independent_units label").split()
+            "independent_units label hit_rate_ci_lo hit_rate_ci_hi").split()
 
 
 def channel_units(videos):
@@ -408,10 +409,12 @@ def intersections(vs, min_n=20, all_videos=None):
         units = len({find(c) for c in hch})
         label = [x for x, on in (("amplifies", lift > 1e-9 and n >= min_n and units >= 2),
                                  ("one_channel", units == 1), ("two_channel", units == 2)) if on]
+        lo, hi = wilson(hits, n)
         rows.append({"combo": " × ".join(f"{d}={t}" for d, t in key), "lane": lane, "n_videos": n, "hits": hits,
                      "hit_rate": portrait.r4(rate), "baseline": portrait.r4(base),
                      "best_single_rate": portrait.r4(best_rate), "lift_over_best_single": portrait.r4(lift),
                      "hit_channels": len(hch), "independent_units": units, "label": ";".join(label),
+                     "hit_rate_ci_lo": portrait.r4(lo), "hit_rate_ci_hi": portrait.r4(hi),
                      "_baseline_kn": (base_k, base_n), "_best": (f"{best[0]}={best[1]}", best_k, best_n),
                      "_raw_gap": rate - base})
     return sorted(rows, key=lambda r: r["combo"])
@@ -438,8 +441,8 @@ def _rows_table(rows):
     for r in rows:
         bk, bn = r["_baseline_kn"]
         name, k, n = r["_best"]
-        out.append(f"| {r['combo']} | {rate_cell(r['hits'], r['n_videos'])} | {100 * bk / bn:.1f} % ({bk}/{bn}) | "
-                   f"{name}: {100 * k / n:.1f} % ({k}/{n}) | {100 * r['lift_over_best_single']:+.1f} | "
+        out.append(f"| {r['combo']} | {rate_cell(r['hits'], r['n_videos'])} | {rate_cell(bk, bn)} | "
+                   f"{name}: {rate_cell(k, n)} | {100 * r['lift_over_best_single']:+.1f} | "
                    f"{r['hit_channels']} | {r['independent_units']} | {r['label'] or '—'} |")
     return out
 
@@ -474,7 +477,7 @@ def render_intersections(ctx, cap=30):
         for r in top:
             a = allrows[r["combo"]]
             bk, bn = a["_baseline_kn"]
-            out.append(f"| {r['combo']} | {rate_cell(a['hits'], a['n_videos'])} | {100 * bk / bn:.1f} % ({bk}/{bn}) | "
+            out.append(f"| {r['combo']} | {rate_cell(a['hits'], a['n_videos'])} | {rate_cell(bk, bn)} | "
                        f"{a['hit_channels']} | {a['independent_units']} |")
     return "\n".join(out) + "\n", rows
 
