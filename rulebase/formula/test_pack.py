@@ -332,6 +332,128 @@ class TestCli(Base):
         self.assertEqual(self.run_cli("--help").returncode, 0)
 
 
+GOOD_MD = """# Build sheet — lane_a
+> FIXTURE EXAMPLE — not real data
+
+Target: lane=lane_a
+
+## Owner rules
+- AI is disclosed [R-channel-0001]
+
+## Sound
+- Soft piano lead [R-sound-0001]
+- Tempo: NO RULE — gap
+- Median BPM 70 (n=90) [portrait.sound.bpm_median]
+
+## Ad-safety check
+- Cover: no sexualised pose, no moaning sounds [policy:advertiser-friendly]
+"""
+
+
+def good_jobs():
+    def job(kind, deps=(), ids=(), n=1):
+        return {"job": kind, "n": n, "prompt": f"{kind} prompt", "rule_ids": list(ids), "depends_on": list(deps)}
+    return {"lane": "lane_a", "tags": [], "jobs": [
+        job("suno_track", ids=["R-sound-0001"]), job("cover"), job("loop", ["cover:1"]), job("thumbnail"),
+        job("titles"), job("description", ["suno_track:1"]), job("montage_spec", ["loop:1", "suno_track:1"])]}
+
+
+class TestCheck(Base):
+    def setUp(self):
+        super().setUp()
+        self.put(id="R-channel-0001", facet="channel", status="owner_rule", statement="AI is disclosed")
+        self.put(id="R-sound-0001", statement="Soft piano")
+        self.pack_path = self.data / "pack.json"
+        self.write_pack()
+
+    def write_pack(self, **tags):
+        self.pack_path.write_text(json.dumps(self.build(**tags)))
+
+    def problems(self, md=GOOD_MD, js=None):
+        (self.data / "sheet.md").write_text(md)
+        (self.data / "sheet.json").write_text(json.dumps(js if js is not None else good_jobs()))
+        return pack.check_problems(self.data / "sheet.md", self.pack_path)
+
+    def test_good_sheet_passes(self):
+        self.assertEqual(self.problems(), [])
+
+    def test_uncited_line_is_flagged(self):
+        got = self.problems(GOOD_MD.replace("## Ad-safety", "- Free text without a citation\n\n## Ad-safety"))
+        self.assertEqual(len(got), 1)
+        self.assertIn("Free text", got[0])
+
+    def test_quote_lines_are_not_a_hiding_place_inside_sections(self):
+        got = self.problems(GOOD_MD.replace("## Ad-safety", "> an uncited remark\n\n## Ad-safety"))
+        self.assertEqual(len(got), 1)
+
+    def test_policy_cite_only_counts_in_the_adsafety_section(self):
+        got = self.problems(GOOD_MD.replace("## Ad-safety", "- Quiet [policy:advertiser-friendly]\n\n## Ad-safety"))
+        self.assertEqual(len(got), 1)
+
+    def test_invented_rule_id(self):
+        got = self.problems(GOOD_MD.replace("[R-sound-0001]", "[R-sound-0099]"))
+        self.assertTrue(any("R-sound-0099" in g for g in got))
+
+    def test_first_section_must_hold_every_owner_rule(self):
+        got = self.problems(GOOD_MD.replace("- AI is disclosed [R-channel-0001]", "- NO RULE — gap"))
+        self.assertTrue(any("R-channel-0001" in g for g in got))
+        got = self.problems(GOOD_MD.replace("## Owner rules", "## Sound notes"))
+        self.assertTrue(any("Owner rules" in g for g in got))
+
+    def test_adsafety_must_be_the_last_section(self):
+        got = self.problems(GOOD_MD + "\n## Gaps\n- NO RULE — gap\n")
+        self.assertTrue(any("last section" in g for g in got))
+
+    def test_sensual_target_needs_the_limited_ads_warning(self):
+        self.write_pack(mood="sensual")
+        self.assertTrue(any("limited-ads risk" in g for g in self.problems()))
+        warned = GOOD_MD + "- limited-ads risk — also test a calmer package [policy:advertiser-friendly]\n"
+        self.assertEqual(self.problems(warned), [])
+
+    def test_artist_reference_in_md_or_job_prompt(self):
+        got = self.problems(GOOD_MD.replace("Soft piano lead", "Soft piano lead in the style of Someone"))
+        self.assertTrue(any("artist" in g for g in got))
+        js = good_jobs()
+        js["jobs"][0]["prompt"] = "Piano, sounds like Someone"
+        self.assertTrue(any("artist" in g for g in self.problems(js=js)))
+
+    def test_job_shape_problems(self):
+        def bad(mutate):
+            js = good_jobs()
+            mutate(js)
+            return self.problems(js=js)
+        self.assertTrue(any("unknown job" in g for g in bad(lambda j: j["jobs"][1].update(job="mix"))))
+        self.assertTrue(any("depends_on" in g and "nowhere:1" in g
+                            for g in bad(lambda j: j["jobs"][2].update(depends_on=["nowhere:1"]))))
+        self.assertTrue(any("cycle" in g for g in bad(lambda j: j["jobs"][1].update(depends_on=["loop:1"]))))
+        self.assertTrue(any("R-sound-0042" in g for g in bad(lambda j: j["jobs"][0].update(rule_ids=["R-sound-0042"]))))
+        self.assertTrue(any("titles" in g for g in bad(lambda j: j["jobs"].pop(4))))
+        self.assertTrue(any("duplicate" in g for g in bad(lambda j: j["jobs"].append(dict(j["jobs"][1])))))
+        self.assertTrue(any("lane" in g for g in bad(lambda j: j.update(lane="lane_b"))))
+
+    def test_optional_loop_job_may_be_absent(self):
+        js = good_jobs()
+        js["jobs"] = [j for j in js["jobs"] if j["job"] != "loop"]
+        js["jobs"][-1]["depends_on"] = ["suno_track:1"]
+        self.assertEqual(self.problems(js=js), [])
+
+    def test_missing_json_is_a_problem(self):
+        (self.data / "sheet.md").write_text(GOOD_MD)
+        (self.data / "sheet.json").unlink(missing_ok=True)
+        self.assertTrue(any("sheet.json" in g for g in pack.check_problems(self.data / "sheet.md", self.pack_path)))
+
+    def test_cli_check_exit_codes(self):
+        self.problems()
+        env = dict(os.environ, RULEBASE_DATA=str(self.data))
+        run = lambda: subprocess.run([sys.executable, PACK, "--check", str(self.data / "sheet.md"), str(self.pack_path)],
+                                     capture_output=True, text=True, env=env)
+        self.assertEqual(run().returncode, 0)
+        (self.data / "sheet.md").write_text(GOOD_MD + "- uncited\n")
+        r = run()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("uncited", r.stderr)
+
+
 class TestBrokenCards(Base):
     def test_duplicate_id(self):
         self.put(id="R-sound-0001")

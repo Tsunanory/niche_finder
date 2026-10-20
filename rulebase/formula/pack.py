@@ -263,6 +263,99 @@ def build_pack(lane, channel, tags, rules_dir, data_dir):
         "gaps": gaps + pgaps,
     }
 
+# ---- sheet checker (§9) -------------------------------------------------------------------------------------
+JOBS = ("suno_track", "cover", "loop", "thumbnail", "titles", "description", "montage_spec")
+REQUIRED_JOBS = tuple(j for j in JOBS if j != "loop")  # a still-image video has no loop job
+RULE_ID = re.compile(r"R-[a-z]+-\d+")
+PORTRAIT_REF = re.compile(r"\bportrait\.[a-z_]+\.\w+")
+GAP = "NO RULE — gap"
+POLICY = "[policy:advertiser-friendly]"  # valid only inside the last section (the pre-publishing checklist)
+WARNING = "limited-ads risk — also test a calmer package"
+# ponytail: heuristic for "no artist names"; it catches the usual Suno phrasing, not a bare name.
+ARTIST = re.compile(r"(in the style of|sounds? like|reminiscent of|inspired by|feat\.|featuring)\s+[A-Z]")
+
+
+def _job_problems(sheet, pack_json, ids):
+    bad, keys = [], set()
+    if sheet.get("lane") != pack_json["target"]["lane"]:
+        bad.append(f"lane {sheet.get('lane')!r} differs from pack lane {pack_json['target']['lane']!r}")
+    jobs = sheet.get("jobs")
+    if not isinstance(jobs, list) or not jobs:
+        return bad + ["jobs must be a non-empty list"]
+    for j in jobs:
+        kind, n = j.get("job"), j.get("n")
+        key = f"{kind}:{n}"
+        if kind not in JOBS:
+            bad.append(f"unknown job kind {kind!r}")
+        if not isinstance(n, int) or n < 1:
+            bad.append(f"job {key}: n must be an integer >= 1")
+        if key in keys:
+            bad.append(f"duplicate job {key}")
+        keys.add(key)
+        if not isinstance(j.get("prompt"), str) or not j["prompt"].strip():
+            bad.append(f"job {key}: empty prompt")
+        elif ARTIST.search(j["prompt"]):
+            bad.append(f"job {key}: possible artist reference in prompt")
+        for field in ("rule_ids", "depends_on"):
+            if not isinstance(j.get(field), list) or not all(isinstance(x, str) for x in j[field]):
+                bad.append(f"job {key}: {field} must be a list of strings")
+        bad += [f"job {key}: unknown rule id {r}" for r in j.get("rule_ids") or [] if r not in ids]
+    deps = {f"{j.get('job')}:{j.get('n')}": [d for d in j.get("depends_on") or [] if isinstance(d, str)] for j in jobs}
+    dangling = [f"job {k}: depends_on {d!r} not found" for k, ds in deps.items() for d in ds if d not in deps]
+    bad += dangling
+    bad += [f"no {kind} job" for kind in REQUIRED_JOBS if not any(k.startswith(kind + ":") for k in deps)]
+    done = set()
+    while not dangling and len(done) < len(deps):  # Kahn: a pass that frees nothing means a cycle
+        ready = [k for k, ds in deps.items() if k not in done and set(ds) <= done]
+        if not ready:
+            bad.append("depends_on cycle")
+            break
+        done.update(ready)
+    return bad
+
+
+def check_problems(md_path, pack_path):
+    """Machine check of a finished build sheet against its pack JSON. [] = ok."""
+    md, pack_json = Path(md_path), json.loads(Path(pack_path).read_text(encoding="utf-8"))
+    ids = {r["id"] for r in pack_json["rules"]}
+    text = md.read_text(encoding="utf-8")
+    bad, sections, first_ids = [], [], set()
+    for n, line in enumerate(text.splitlines(), 1):
+        s = line.strip()
+        if s.startswith("## "):
+            sections.append(s[3:].strip().lower())
+            continue
+        if not s or s[0] == "#" or (not sections and (s[0] == ">" or s.startswith("Target:"))):
+            continue  # headings; title block (quote + Target line) only before the first '##' section
+        last_section = sections and sections[-1].startswith("ad-safety")
+        if not (RULE_ID.search(s) or PORTRAIT_REF.search(s) or GAP in s or (last_section and POLICY in s)):
+            bad.append(f"{md.name}:{n}: no rule id, portrait.<facet>.<key> or '{GAP}': {s[:70]}")
+        if ARTIST.search(s):
+            bad.append(f"{md.name}:{n}: possible artist reference")
+        for rid in RULE_ID.findall(s):
+            if rid not in ids:
+                bad.append(f"{md.name}:{n}: unknown rule id {rid}")
+            if len(sections) == 1:
+                first_ids.add(rid)
+    if not sections or not sections[0].startswith("owner rules"):
+        bad.append("first section must be 'Owner rules'")
+    else:
+        missing = sorted({o["id"] for o in pack_json["owner_rules"]} - first_ids)
+        if missing:
+            bad.append(f"owner rules missing from the first section: {', '.join(missing)}")
+    if not sections or not sections[-1].startswith("ad-safety"):
+        bad.append("last section must be 'Ad-safety check'")
+    tags = pack_json["target"]
+    if (tags.get("mood") == "sensual" or any("sensual" in r.get("tags", []) for r in pack_json["rules"])) \
+            and WARNING not in text:
+        bad.append(f"sensual lever in this sheet but the line '{WARNING}' is missing")
+    js = md.with_suffix(".json")
+    try:
+        sheet = json.loads(js.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return bad + [f"{js.name}: {e}"]
+    return bad + [f"{js.name}: {b}" for b in _job_problems(sheet, pack_json, ids)]
+
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -271,8 +364,15 @@ def main(argv=None):
     ap.add_argument("--season", choices=SEASON)
     ap.add_argument("--function", choices=FUNCTION)
     ap.add_argument("--mood", choices=MOOD)
+    ap.add_argument("--check", nargs=2, metavar=("SHEET.md", "PACK.json"),
+                    help="verify a finished build sheet (and the SHEET.json next to it) against the pack JSON")
     ap.add_argument("--rules", default=str(RULES_DIR), help="rule cards folder (default: rulebase/rules)")
     a = ap.parse_args(argv)
+    if a.check:
+        problems = check_problems(*a.check)
+        for line in problems:
+            print(f"pack.py: {line}", file=sys.stderr)
+        return 1 if problems else 0
     if not a.lane:
         ap.error("--lane is required")
     if a.channel and not re.fullmatch(r"[A-Za-z0-9_-]+", a.channel):
