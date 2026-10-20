@@ -36,12 +36,12 @@
     "rhyme_top": null
    },
    "visual": {
-    "static_share": 0.55,
+    "static_share": 0.35,
     "static_proxy_share": 0.7,
     "visual_kind_top": "subtle_loop",
     "loop_s_median": 30,
     "cuts_per_min": 0.0,
-    "animated_share": 0.45,
+    "animated_share": 0.65,
     "persona_label": 0
    },
    "thumbnail": {
@@ -116,12 +116,12 @@
     "rhyme_top": null
    },
    "visual": {
-    "static_share": 0.6,
+    "static_share": 0.3,
     "static_proxy_share": 0.72,
     "visual_kind_top": "subtle_loop",
     "loop_s_median": 30,
     "cuts_per_min": 0.0,
-    "animated_share": 0.4,
+    "animated_share": 0.7,
     "persona_label": 0
    },
    "thumbnail": {
@@ -529,12 +529,8 @@
     "bpm_n_clips": null,
     "key_top": null,
     "tracks_per_video": 11,
-    "lyric_themes": {
-     "love": 0.4,
-     "longing": 0.3,
-     "night": 0.2
-    },
-    "rhyme_top": "ABAB"
+    "lyric_themes": null,
+    "rhyme_top": null
    },
    "visual": {
     "static_share": null,
@@ -605,12 +601,8 @@
     "bpm_n_clips": null,
     "key_top": null,
     "tracks_per_video": 11,
-    "lyric_themes": {
-     "love": 0.4,
-     "longing": 0.3,
-     "night": 0.2
-    },
-    "rhyme_top": "ABAB"
+    "lyric_themes": null,
+    "rhyme_top": null
    },
    "visual": {
     "static_share": null,
@@ -703,12 +695,12 @@
      "channels": 5
     },
     "sound.lyric_themes": {
-     "videos": 60,
-     "channels": 5
+     "videos": 0,
+     "channels": 0
     },
     "sound.rhyme_top": {
-     "videos": 60,
-     "channels": 5
+     "videos": 0,
+     "channels": 0
     },
     "visual.static_share": {
      "videos": 0,
@@ -861,12 +853,12 @@
      "channels": 2
     },
     "sound.lyric_themes": {
-     "videos": 5,
-     "channels": 2
+     "videos": 0,
+     "channels": 0
     },
     "sound.rhyme_top": {
-     "videos": 5,
-     "channels": 2
+     "videos": 0,
+     "channels": 0
     },
     "visual.static_share": {
      "videos": 0,

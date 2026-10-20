@@ -32,12 +32,12 @@
    "rhyme_top": null
   },
   "visual": {
-   "static_share": 0.55,
+   "static_share": 0.35,
    "static_proxy_share": 0.7,
    "visual_kind_top": "subtle_loop",
    "loop_s_median": 30,
    "cuts_per_min": 0.0,
-   "animated_share": 0.45,
+   "animated_share": 0.65,
    "persona_label": 0
   },
   "thumbnail": {
@@ -112,12 +112,12 @@
    "rhyme_top": null
   },
   "visual": {
-   "static_share": 0.6,
+   "static_share": 0.3,
    "static_proxy_share": 0.72,
    "visual_kind_top": "subtle_loop",
    "loop_s_median": 30,
    "cuts_per_min": 0.0,
-   "animated_share": 0.4,
+   "animated_share": 0.7,
    "persona_label": 0
   },
   "thumbnail": {
