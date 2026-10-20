@@ -12,11 +12,15 @@ that is removed in `finally`; frames stay in memory; the transcript is never pri
       python rulebase/atoms/capture.py run --go <machine>
 """
 import argparse
+import base64
+import contextlib
 import csv
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -282,6 +286,159 @@ def merge_csv(path, cols, rows, key):
             old = list(csv.DictReader(f))
     new = {tuple(str(r[k]) for k in key) for r in rows}
     write_csv(path, cols, [r for r in old if tuple(r[k] for k in key) not in new] + rows)
+
+
+# ---------------------------------------------------------------- browser (fresh temp profile, anonymous)
+
+class SignedInError(Exception):
+    """The page is not a signed-out page: stop, never capture."""
+
+
+class AdError(Exception):
+    """An ad is showing in the player."""
+
+
+# In-page JS. READY_JS / CLIP_JS are ported from ~/.claude/skills/browser-use/youtube-audio/capture.js (read-only source):
+# ad wait + skip, captureStream + MediaRecorder in real time, error on an ad during the clip or < 80 % played.
+_PRE = r"""
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const once = (el, ev) => new Promise(r => el.addEventListener(ev, r, { once: true }));
+  const player = document.querySelector('#movie_player');
+  const isAd = () => !!player && player.classList.contains('ad-showing');
+  const video = () => document.querySelector('#movie_player video') || document.querySelector('video');
+"""
+_WAIT_ADS = r"""
+  let v = video();
+  if (!v) throw new Error('no <video> on page');
+  for (const t0 = Date.now(); isAd() || !(v.duration > 0); await sleep(500)) {
+    document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button')?.click();
+    if (v.paused) v.muted = true, v.play().catch(() => {});
+    if (Date.now() - t0 > MAXMS) throw new Error('ad / player did not finish loading');
+    v = video();
+  }
+"""
+READY_JS = "async (MAXMS) => {" + _PRE + _WAIT_ADS + "  v.pause(); return v.duration; }"
+CLIP_JS = "async ([start, secs]) => {\n  const MAXMS = 120000;" + _PRE + _WAIT_ADS + r"""
+  v.muted = true;   // muting the element does not silence captureStream
+  if (start < 0) start = v.duration + start;
+  v.pause();
+  v.currentTime = Math.max(0, Math.min(start, v.duration - secs - 1));
+  await once(v, 'seeked');
+  await v.play();
+  for (const t0 = Date.now(); v.readyState < 3; await sleep(100))
+    if (Date.now() - t0 > 30000) throw new Error('buffering > 30 s');
+  const tracks = v.captureStream().getAudioTracks();
+  if (!tracks.length) throw new Error('video has no audio track');
+  const rec = new MediaRecorder(new MediaStream(tracks), { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 160000 });
+  const chunks = [];
+  rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+  const stopped = once(rec, 'stop');
+  const from = v.currentTime;
+  rec.start(1000);
+  let ad = false;
+  for (const t0 = Date.now(); Date.now() - t0 < secs * 1000; await sleep(250)) ad ||= isAd();
+  rec.stop();
+  await stopped;
+  v.pause();
+  if (ad) throw new Error('ad during clip');
+  if (v.currentTime - from < secs * 0.8) throw new Error('playback stalled: ' + (v.currentTime - from).toFixed(1) + ' s of ' + secs + ' s');
+  const buf = new Uint8Array(await new Blob(chunks).arrayBuffer());
+  let s = '';
+  for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+  return btoa(s);
+}"""
+SEEK_JS = "async (t) => {" + _PRE + r"""
+  const v = video();
+  v.muted = true; v.pause();
+  if (Math.abs(v.currentTime - t) > 0.05) {
+    const done = once(v, 'seeked');
+    v.currentTime = t;
+    await Promise.race([done, sleep(15000)]);
+  }
+  for (const t0 = Date.now(); v.readyState < 2 && Date.now() - t0 < 20000; ) await sleep(100);
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  return isAd();
+}"""
+# Best-effort: hide player chrome so the moving progress bar / overlays do not count as motion (uncalibrated on real YouTube).
+HIDE_CSS = (".ytp-chrome-bottom,.ytp-chrome-top,.ytp-gradient-top,.ytp-gradient-bottom,.ytp-pause-overlay,.ytp-ce-element,"
+            ".ytp-cards-teaser,.ytp-paid-content-overlay,.ytp-watermark,.ytp-spinner{display:none !important}")
+
+
+@contextlib.contextmanager
+def browser_session():
+    """Fresh headless Chrome (installed binary, brand-new temp profile, never the owner's) -> (context, page). The profile
+    dir is removed on exit. Falls back to Playwright's own Chromium (needs `playwright install chromium`)."""
+    from playwright.sync_api import sync_playwright
+    profile = tempfile.mkdtemp(prefix="s4prof-")
+    try:
+        with sync_playwright() as p:
+            kw = dict(user_data_dir=profile, headless=True, viewport={"width": 1280, "height": 800},
+                      args=["--autoplay-policy=no-user-gesture-required", "--mute-audio"])
+            try:
+                ctx = p.chromium.launch_persistent_context(channel="chrome", **kw)
+            except Exception:
+                ctx = p.chromium.launch_persistent_context(**kw)
+            try:
+                yield ctx, (ctx.pages[0] if ctx.pages else ctx.new_page())
+            finally:
+                ctx.close()
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)
+
+
+def video_ready(page, timeout_s=120):
+    """Wait out pre-roll ads (clicks Skip) until a real video with a duration is there; -> duration in seconds."""
+    return page.evaluate(READY_JS, timeout_s * 1000)
+
+
+def record_clip(page, start, secs, dest):
+    """Record `secs` of audio from `start` in real time into the file `dest` (webm/opus). Raises on an ad or a stall."""
+    Path(dest).write_bytes(base64.b64decode(page.evaluate(CLIP_JS, [start, secs])))
+
+
+def shot_gray(page, t):
+    """Seek the paused video to t, screenshot the video element IN MEMORY -> (36, 64) gray frame. Raises AdError during ads."""
+    import frames
+    if page.evaluate(SEEK_JS, t):
+        raise AdError()
+    return frames.gray_from_png(page.locator("#movie_player video, video").first.screenshot(type="png"))
+
+
+def probe(page, start, seconds=PROBE_S):
+    """`seconds` frames at 1 frame/s starting at `start`; an ad is waited out and the frame retried (3 tries)."""
+    out = []
+    for t in range(start, start + seconds):
+        for _ in range(3):
+            try:
+                out.append(shot_gray(page, t))
+                break
+            except AdError:
+                video_ready(page)
+        else:
+            raise AdError(f"ad kept showing at {t} s")
+    return out
+
+
+def assert_signed_out(page, wait_ms=10000):
+    """The page must show a Sign-in button and no avatar, else stop (owner rule: never an account)."""
+    sign_in = page.locator("a, button").filter(has_text=re.compile(r"^\s*sign in\s*$", re.I))
+    avatar = page.locator("#avatar-btn, button[aria-label^='Account menu']")
+    try:
+        sign_in.first.wait_for(timeout=wait_ms)
+    except Exception:
+        raise SignedInError("no Sign-in button on the page")
+    if avatar.count():
+        raise SignedInError("an account avatar is on the page")
+
+
+def close_consent(page):
+    """Decline a cookie/consent dialog in the page (most privacy-preserving option). True if one was closed."""
+    btn = page.locator("button[aria-label*='Reject all'], button:has-text('Reject all')")
+    if not btn.count():
+        return False
+    btn.first.click()
+    page.wait_for_timeout(1000)
+    return True
 
 
 # ---------------------------------------------------------------- CLI

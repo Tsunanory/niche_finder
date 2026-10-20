@@ -6,13 +6,24 @@ import csv
 import io
 import json
 import os
+import re
 import shutil
+import subprocess
 import tempfile
+import threading
 import unittest
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
 import capture
+
+try:
+    import playwright  # noqa: F401
+    HAVE_BROWSER = Path("/Applications/Google Chrome.app").exists()
+except ImportError:
+    HAVE_BROWSER = False
 
 AS_OF = capture.AS_OF
 
@@ -187,6 +198,127 @@ class Writers(Tmp):
         self.assertEqual([(r["video_id"], r["v"]) for r in rows], [("b", "2"), ("a", "9")])
         self.assertEqual(p.read_text().splitlines()[0], "video_id,clip_reason,v")
         self.assertEqual([f for f in os.listdir(capture.DATA_DIR) if f.endswith(".tmp")], [])
+
+
+PAGE = """<!doctype html><title>fixture</title>
+<div id="movie_player"><video id="v" src="clip.webm" muted playsinline preload="auto" width="640" height="360"></video></div>"""
+
+
+def pcm_seconds(path):
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "f32le", "-ac", "1", "-ar", "16000", "-"],
+                         capture_output=True, check=True).stdout
+    return len(raw) / 4 / 16000
+
+
+class _Quiet(SimpleHTTPRequestHandler):
+    """Static handler WITH Range support: without it Chrome treats the file as unseekable and currentTime never moves."""
+
+    def log_message(self, *a):
+        pass
+
+    def end_headers(self):
+        self.send_header("Accept-Ranges", "bytes")
+        super().end_headers()
+
+    def do_GET(self):
+        m = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+        path = self.translate_path(self.path)
+        if not m or not os.path.isfile(path):
+            return super().do_GET()
+        size = os.path.getsize(path)
+        a, b = int(m.group(1) or 0), int(m.group(2) or size - 1)
+        b = min(b, size - 1)
+        with open(path, "rb") as f:
+            f.seek(a)
+            body = f.read(b - a + 1)
+        self.send_response(206)
+        self.send_header("Content-Type", self.guess_type(path))
+        self.send_header("Content-Range", f"bytes {a}-{b}/{size}")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@unittest.skipUnless(HAVE_BROWSER, "Playwright or the Chrome binary is not available")
+class SmokeTest(unittest.TestCase):
+    """Real headless Chrome (fresh temp profile) against a local page on 127.0.0.1: never YouTube."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="s4smoke-"))
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10", "-f", "lavfi",
+                        "-i", "sine=frequency=440:sample_rate=48000", "-t", "14", "-c:v", "libvpx-vp9", "-b:v", "200k",
+                        "-c:a", "libopus", str(cls.tmp / "clip.webm")], check=True)
+        (cls.tmp / "index.html").write_text(PAGE)
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(_Quiet, directory=str(cls.tmp)))
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.url = f"http://127.0.0.1:{cls.srv.server_address[1]}/index.html"
+        cls.profiles = []
+        real = tempfile.mkdtemp
+        with mock.patch.object(capture.tempfile, "mkdtemp", side_effect=lambda **k: cls.profiles.append(real(**k)) or cls.profiles[-1]):
+            cls.cm = capture.browser_session()
+            cls.ctx, cls.page = cls.cm.__enter__()
+        cls.page.goto(cls.url)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.cm.__exit__(None, None, None)
+        cls.srv.shutdown()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_clip_length_within_20_percent(self):
+        self.assertAlmostEqual(capture.video_ready(self.page), 14, delta=1)
+        dest = self.tmp / "out.webm"
+        capture.record_clip(self.page, 2, 5, dest)
+        sec = pcm_seconds(dest)
+        print(f"\nrecorded {sec:.2f} s for a 5 s request")
+        self.assertLessEqual(abs(sec - 5) / 5, 0.2)
+
+    def test_seek_screenshot_gives_distinct_frames(self):
+        import numpy as np
+        a, b, a2 = (capture.shot_gray(self.page, t) for t in (1, 7, 1))
+        self.assertEqual(a.shape, (36, 64))
+        d = lambda x, y: float(np.abs(x.astype(int) - y.astype(int)).mean())
+        print(f"\nframe diff t1 vs t7 = {d(a, b):.2f}, t1 vs t1 again = {d(a, a2):.2f}")
+        self.assertGreater(d(a, b), 1.0)
+        self.assertLess(d(a, a2), 0.5)
+
+    def test_assert_signed_out(self):
+        p = self.ctx.new_page()
+        try:
+            p.set_content('<a aria-label="Sign in" href="#">Sign in</a>')
+            capture.assert_signed_out(p)
+            p.set_content('<button id="avatar-btn">me</button>')
+            with self.assertRaises(capture.SignedInError):
+                capture.assert_signed_out(p)
+            p.set_content("<p>no masthead at all</p>")
+            with self.assertRaises(capture.SignedInError):
+                capture.assert_signed_out(p, wait_ms=300)
+        finally:
+            p.close()
+
+    def test_close_consent_declines(self):
+        p = self.ctx.new_page()
+        try:
+            p.set_content('<div role="dialog"><button aria-label="Reject all" onclick="this.parentNode.remove()">Reject all</button></div>')
+            self.assertTrue(capture.close_consent(p))
+            self.assertEqual(p.locator("[role=dialog]").count(), 0)
+            self.assertFalse(capture.close_consent(p))
+        finally:
+            p.close()
+
+
+@unittest.skipUnless(HAVE_BROWSER, "Playwright or the Chrome binary is not available")
+class SessionCleanup(unittest.TestCase):
+    def test_profile_is_gone_afterwards(self):
+        made = []
+        real = tempfile.mkdtemp
+        with mock.patch.object(capture.tempfile, "mkdtemp", side_effect=lambda **k: made.append(real(**k)) or made[-1]):
+            with capture.browser_session() as (ctx, page):
+                self.assertTrue(Path(made[0]).exists())
+                page.set_content("<p>x</p>")
+        self.assertEqual(len(made), 1)
+        self.assertFalse(Path(made[0]).exists())
 
 
 if __name__ == "__main__":
