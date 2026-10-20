@@ -33,11 +33,8 @@ def iso(age_days):
     return (AS_OF - timedelta(days=age_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def up(vid, age, views, dur=1500, cat="10", live=None, desc=""):
-    return {"id": vid, "published": iso(age), "duration": dur, "views": views, "category": cat, "live": live, "description": desc}
-
-
-CHAPTERS = "intro\n0:00 one\n3:10 two\n7:45 three\n1:02:03 four\n"
+def up(vid, age, views, dur=1500, cat="10", live=None):
+    return {"id": vid, "published": iso(age), "duration": dur, "views": views, "category": cat, "live": live}
 
 
 class Tmp(unittest.TestCase):
@@ -65,7 +62,7 @@ class Sample(Tmp):
     def channels(self):
         return {
             "C1": ("laneA", "target", "ai_original", [
-                up("h1", 10, 20000, desc=CHAPTERS), up("n1", 11, 100), up("n1b", 9, 100),  # n1, n1b both 1 day from h1: tie -> n1
+                up("h1", 10, 20000), up("n1", 11, 100), up("n1b", 9, 100),  # n1, n1b both 1 day from h1: tie -> n1
                 up("h2", 20, 15000), up("n2", 21, 500, live={"x": 1}),
                 up("h3", 8, 12000), up("n3", 29, 50), up("h6", 7.5, 13000),  # h6 has no partner within 5 days
                 up("short", 12, 99999, dur=600), up("cat", 12, 99999, cat="22"), up("young", 5, 99999), up("old", 40, 99999),
@@ -98,20 +95,36 @@ class Sample(Tmp):
                          [(1, "hit", "h0"), (1, "partner", "n0"), (2, "hit", "h1"), (2, "partner", "n1")])
         one = capture.pilot_rows([p for p in pairs if p[0]["channel_id"] == "C1"], lanes=["laneA"])
         self.assertEqual([r["video_id"] for r in one], ["h1", "n1", "h2", "n2"])  # one channel: next pair
-        self.assertEqual(rows[2]["chapter_starts_s"], "0;190;465;3723")
 
-    def test_chapter_starts(self):
-        self.assertEqual(capture.chapter_starts(CHAPTERS), [0, 190, 465, 3723])
-        self.assertEqual(capture.chapter_starts("0:00 a\n1:00 b"), [])  # only 2 lines
-        self.assertEqual(capture.chapter_starts("0:30 a\n1:00 b\n2:00 c"), [])  # first is not 0:00
-        self.assertEqual(capture.chapter_starts("see 0:00 here\n0:00 a\n1:00 b\n2:00 c")[0], 0)  # prose line is not a stamp
+    def test_read_chapters(self):
+        w = capture.DATA_DIR / "watch"
+        w.mkdir()
+        (w / "a.json").write_text(json.dumps({"chapters": [{"start_s": 465, "title": "x"}, {"start_s": 0, "title": "y"},
+                                                           {"start_s": 190, "title": "z"}, {"start_s": 190, "title": "dup"}]}))
+        (w / "b.json").write_text(json.dumps({"chapters": []}))
+        (w / "c.json").write_text("not json")
+        (w / "d.json").write_text(json.dumps({"chapters": [{"title": "no start"}]}))
+        self.assertEqual(capture.read_chapters("a"), [0, 190, 465])
+        for vid in ("b", "c", "d", "missing"):
+            self.assertEqual(capture.read_chapters(vid), [], vid)
+
+    def test_read_watch(self):
+        capture.write_csv(capture.DATA_DIR / "atoms_watch.csv", ["video_id", "heat_n", "heat_peak1_s", "heat_peak2_s"],
+                          [{"video_id": "a", "heat_n": 100, "heat_peak1_s": 900, "heat_peak2_s": ""},
+                           {"video_id": "b", "heat_n": 0, "heat_peak1_s": "", "heat_peak2_s": ""}])
+        w = capture.read_watch()
+        self.assertEqual(w["a"], {"heat_n": 100, "heat_peak1_s": 900, "heat_peak2_s": None})
+        self.assertEqual(capture.plan_clips(3600, w["a"], [])[1:], [("peak1", 900), ("mid", 1800)])  # one peak + the mid fallback
+        self.assertEqual(capture.plan_clips(3600, w["b"], [])[1][0], "pct25")  # heat_n 0 -> fallbacks
 
     def test_cmd_sample_writes_and_checks_s3_file(self):
         jl, cl = self.write_inputs(self.channels())
         args = argparse.Namespace(uploads=jl, classification=cl)
         with mock.patch.object(capture, "PILOT_LANES", ["laneA"]):
             capture.cmd_sample(args, expected=None)
-            out = list(csv.DictReader(io.StringIO((capture.DATA_DIR / "capture_sample.csv").read_text())))
+            text = (capture.DATA_DIR / "capture_sample.csv").read_text()
+            self.assertEqual(text.splitlines()[0], "lane,pair,role,video_id,channel_id,age_days,views,premiere")  # = pilot_pairs.csv
+            out = list(csv.DictReader(io.StringIO(text)))
             self.assertEqual([r["video_id"] for r in out], ["h1", "n1", "h4", "n4"])
             self.assertFalse((capture.DATA_DIR / "capture_sample.csv.tmp").exists())
             # S3 file equal -> ok; swapped partner -> exit 1 (file still written)
@@ -122,6 +135,8 @@ class Sample(Tmp):
                     for (pair, role, vid) in ids:
                         w.writerow(["laneA", pair, role, vid, "C1", 0, 0, 0])
             s3([(1, "hit", "h1"), (1, "partner", "n1"), (2, "hit", "h4"), (2, "partner", "n4")])
+            capture.cmd_sample(args, expected=None)
+            s3([("h1", "hit", "h1"), ("h1", "partner", "n1"), ("h4", "hit", "h4"), ("h4", "partner", "n4")])  # other pair numbering
             capture.cmd_sample(args, expected=None)
             s3([(1, "hit", "h1"), (1, "partner", "n1b"), (2, "hit", "h4"), (2, "partner", "n4")])
             with self.assertRaises(SystemExit) as cm:
@@ -355,16 +370,21 @@ class Summary(unittest.TestCase):
 MARK = "zxqmarker"
 
 
-class FakeAnalyzer:
-    """Stands in for audio_atoms.Analyzer: a 'transcript' full of marker words goes in, only features may come out."""
+class FakeAnalyze:
+    """Stands in for audio_atoms.analyze_clips: a 'transcript' full of marker words goes in, only features may come out."""
 
-    def analyze_clip(self, clip, tmp, clip_s=45):
+    def __init__(self, fail=False):
+        self.calls, self.fail = [], fail
+
+    def __call__(self, clips, tmp, clip_s=45):
         import audio_atoms
-        self.seen = getattr(self, "seen", 0) + 1
-        assert Path(clip).exists()
+        self.calls.append(len(clips))
+        if self.fail:
+            raise RuntimeError(MARK + " tool crashed")
+        assert all(Path(c).exists() for c in clips)
         segs = [{"text": f"{MARK}one {MARK}two love you baby darling kiss me tonight", "no_speech_prob": 0.1}]
         ac = {"bpm": 140.0, "key": "A minor", "key_confidence": 0.9, "genre": ["R&B"], "mood": ["sad"], "instruments": ["piano"]}
-        return ac, audio_atoms.lyric_features(segs, "en", clip_s)
+        return [(ac, audio_atoms.lyric_features(segs, "en", clip_s)) for _ in clips]
 
 
 class RunLoop(Tmp):
@@ -378,7 +398,7 @@ class RunLoop(Tmp):
     def sample(self, ids):
         capture.write_csv(capture.DATA_DIR / "capture_sample.csv", capture.SAMPLE_COLS,
                           [{"lane": "l", "pair": 1, "role": "hit", "video_id": i, "channel_id": "c", "age_days": 9, "views": 1,
-                            "premiere": 0, "duration_s": 14, "chapter_starts_s": ""} for i in ids])
+                            "premiere": 0} for i in ids])
 
     def run_mocked(self, args):
         calls = []
@@ -386,7 +406,7 @@ class RunLoop(Tmp):
         sessions.return_value.__enter__.return_value = (None, None)
         with mock.patch.object(capture, "browser_session", sessions), \
                 mock.patch.object(capture, "process_video", side_effect=lambda page, row, *a, **k: calls.append(row["video_id"]) or "ok"):
-            code = capture.cmd_run(args, analyzer=object())
+            code = capture.cmd_run(args, analyze=object())
         return code, calls, sessions.called
 
     def test_needs_go(self):
@@ -420,9 +440,7 @@ class RunLoop(Tmp):
 class RunEndToEnd(Tmp):
     """cmd_run with the REAL browser against the local fixture page and a fake analyzer: files, log, leaks, temp dirs."""
 
-    def test_end_to_end(self):
-        import io
-        from contextlib import redirect_stderr, redirect_stdout
+    def serve(self):
         src = Path(tempfile.mkdtemp(prefix="s4e2e-"))
         self.addCleanup(shutil.rmtree, src, ignore_errors=True)
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10", "-f", "lavfi", "-i",
@@ -434,13 +452,25 @@ class RunEndToEnd(Tmp):
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         RunLoop.sample(self, ["vid123"])
-        args = RunLoop.args(self, base_url=f"http://127.0.0.1:{srv.server_address[1]}")
-        before = {d for d in os.listdir(tempfile.gettempdir()) if d.startswith(("s4clips-", "s4prof-"))}
+        return RunLoop.args(self, base_url=f"http://127.0.0.1:{srv.server_address[1]}")
+
+    def run_cmd(self, args, analyze):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
         out, err = io.StringIO(), io.StringIO()
-        fake = FakeAnalyzer()
         with redirect_stdout(out), redirect_stderr(err):
-            code = capture.cmd_run(args, analyzer=fake)
-        self.assertEqual(code, 0, err.getvalue())
+            code = capture.cmd_run(args, analyze=analyze)
+        return code, out.getvalue() + err.getvalue()
+
+    def leftovers(self):
+        return {d for d in os.listdir(tempfile.gettempdir()) if d.startswith(("s4clips-", "s4prof-"))}
+
+    def test_end_to_end(self):
+        args = self.serve()
+        before = self.leftovers()
+        fake = FakeAnalyze()
+        code, said = self.run_cmd(args, fake)
+        self.assertEqual(code, 0, said)
         log = (capture.DATA_DIR / "capture.log").read_text().splitlines()
         self.assertEqual(len(log), 1)
         utc, vid, status, secs = log[0].split()
@@ -451,17 +481,24 @@ class RunEndToEnd(Tmp):
         self.assertIn(fr[0]["visual_kind"], ("still", "subtle_loop", "slideshow", "full_motion"))
         self.assertEqual([r["clip_reason"] for r in au], ["60s", "pct25", "mid"])
         self.assertEqual((au[0]["bpm"], au[0]["bpm_octave_flag"], au[0]["lyrics_theme"], au[0]["vocals"]), ("70.0", "1", "love", "1"))
-        self.assertEqual(fake.seen, 3)
+        self.assertEqual(fake.calls, [3])  # ONE batch for the whole video
         # no transcript word anywhere: CSVs, log, DATA_DIR files, stdout/stderr
-        blob = out.getvalue() + err.getvalue() + "".join(p.read_text() for p in capture.DATA_DIR.iterdir())
-        self.assertNotIn(MARK, blob)
-        # nothing left behind in the temp dir
-        after = {d for d in os.listdir(tempfile.gettempdir()) if d.startswith(("s4clips-", "s4prof-"))}
-        self.assertEqual(after - before, set())
-        # resume: a second run finds nothing to do
-        with redirect_stdout(io.StringIO()):
-            self.assertEqual(capture.cmd_run(args, analyzer=fake), 0)
+        self.assertNotIn(MARK, said + "".join(p.read_text() for p in capture.DATA_DIR.iterdir() if p.is_file()))
+        self.assertEqual(self.leftovers() - before, set())  # nothing left behind in the temp dir
+        code, _ = self.run_cmd(args, fake)  # resume: a second run finds nothing to do
+        self.assertEqual(code, 0)
         self.assertEqual(len((capture.DATA_DIR / "capture.log").read_text().splitlines()), 1)
+
+    def test_audio_failure_keeps_frames_and_leaks_nothing(self):
+        args = self.serve()
+        before = self.leftovers()
+        code, said = self.run_cmd(args, FakeAnalyze(fail=True))
+        self.assertEqual(code, 0)
+        self.assertEqual((capture.DATA_DIR / "capture.log").read_text().split()[2], "partial_audio")
+        self.assertTrue((capture.DATA_DIR / "atoms_frames.csv").exists())
+        self.assertFalse((capture.DATA_DIR / "atoms_audio.csv").exists())
+        self.assertNotIn(MARK, said + "".join(p.read_text() for p in capture.DATA_DIR.iterdir() if p.is_file()))
+        self.assertEqual(self.leftovers() - before, set())
 
 
 if __name__ == "__main__":

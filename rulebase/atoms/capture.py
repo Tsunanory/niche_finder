@@ -1,15 +1,16 @@
 """S4 capture: frame + audio atoms for the 20 pilot videos from a FRESH, never-logged-in headless browser.
+DORMANT functionality (owner decision 2026-10-20: real capture runs on a server later): built and proven offline only.
 
   python3 rulebase/atoms/capture.py sample            # build DATA_DIR/capture_sample.csv (offline, prints the §3 expected values)
   python3 rulebase/atoms/capture.py run --go <machine> [--max N]   # real capture: ONLY after the lead's "S4 pilot: <machine>"
   python3 rulebase/atoms/capture.py summary           # descriptive hit-vs-partner tables from the written atoms
 
+DATA_DIR comes from $RULEBASE_DATA (contract default analysis_inputs/rulebase; the lead currently uses the notes folder's data/).
 Rules baked in (master plan Global Constraints 3, 5, 6): no owner browser/profile/cookies; a fresh temp profile; YT_STOP is checked
 before every video and tripped on google.com/sorry, consent wall, 403, 429; <= 20 videos per UTC day; clips live in one temp dir
 that is removed in `finally`; frames stay in memory; the transcript is never printed, logged or saved.
-`run` needs the audio deps, so launch it with:
-  uv run --python 3.13 --with pillow --with numpy --with playwright --with librosa --with torch --with 'transformers>=5' \\
-      python rulebase/atoms/capture.py run --go <machine>
+`run` needs only Pillow/numpy/Playwright here; BPM/key/tags run in a `uv run` subprocess (analyze_rb.py), lyrics via the whisper CLI:
+  RULEBASE_DATA=<dir> uv run --with pillow --with numpy --with playwright python rulebase/atoms/capture.py run --go <machine>
 """
 import argparse
 import base64
@@ -40,7 +41,7 @@ EXPECTED = {"uploads": 12026, "eligible": 10924, "window": 4066, "hits": 633, "c
             "premiere_window": 435, "premiere_hits": 82, "replicable_window": 2022, "replicable_hits": 294, "partners": 208,
             "pairs.bedroom_dark_rnb": 24, "pairs.quiet_instrumental_reading": 19, "pairs.coffee_neosoul_chill_rnb": 3,
             "pairs.night_cozy_instrumental_jazz": 14, "pairs.cozy_indie_folk": 7}
-SAMPLE_COLS = ["lane", "pair", "role", "video_id", "channel_id", "age_days", "views", "premiere", "duration_s", "chapter_starts_s"]
+SAMPLE_COLS = ["lane", "pair", "role", "video_id", "channel_id", "age_days", "views", "premiere"]  # = S3 pilot_pairs.csv
 CLIP_S = 45
 PROBE_S = 60
 DAILY_CAP = 20  # videos per UTC day (brief); counted from capture.log
@@ -49,18 +50,6 @@ FRAMES_COLS = ["video_id", "channel_id", "fetched_at", "probes", "motion_mean", 
 
 
 # ---------------------------------------------------------------- sample (§3 rule), offline
-
-def chapter_starts(description):
-    """Start seconds of description timestamp lines (>= 3 lines starting m:ss / mm:ss / h:mm:ss, the first 0:00), else [].
-    Starts only: titles are raw text and are not stored."""
-    starts = []
-    for line in description.splitlines():
-        m = re.match(r"\s*(?:(\d+):)?(\d{1,2}):(\d{2})(?!\d)", line)
-        if m:
-            h, mi, s = int(m.group(1) or 0), int(m.group(2)), int(m.group(3))
-            starts.append(h * 3600 + mi * 60 + s)
-    return starts if len(starts) >= 3 and starts[0] == 0 else []
-
 
 def load_videos(jsonl, classification):
     """Every upload of the 272 classified channels with the §3 derived fields."""
@@ -81,8 +70,7 @@ def load_videos(jsonl, classification):
                 win = elig and 7 <= age <= 30
                 out.append({"video_id": u["id"], "channel_id": ch["channel_id"], "lane": c["decision_group"], "replicable": rep,
                             "age_days": age, "views": views, "duration_s": dur, "eligible": elig, "window": win,
-                            "hit": (1 if views >= 10000 else 0) if win else "", "premiere": int(u.get("live") is not None),
-                            "chapters": chapter_starts(u.get("description") or "")})
+                            "hit": (1 if views >= 10000 else 0) if win else "", "premiere": int(u.get("live") is not None)})
     return out
 
 
@@ -106,8 +94,7 @@ def pair_rule(videos):
 
 def _row(lane, pair, role, v):
     return {"lane": lane, "pair": pair, "role": role, "video_id": v["video_id"], "channel_id": v["channel_id"],
-            "age_days": round(v["age_days"], 4), "views": v["views"], "premiere": v["premiere"], "duration_s": v["duration_s"],
-            "chapter_starts_s": ";".join(map(str, v["chapters"]))}
+            "age_days": round(v["age_days"], 4), "views": v["views"], "premiere": v["premiere"]}
 
 
 def pilot_rows(pairs, lanes=None):
@@ -164,21 +151,16 @@ def cmd_sample(args, expected=EXPECTED):
         print("S3 pilot_pairs.csv not there yet: equality not checked")
         return
 
-    def groups(rs):
-        g = {}
-        for r in rs:
-            g.setdefault((r["lane"], str(r["pair"])), set()).add(r["video_id"])
-        return {frozenset(v) for v in g.values()}
-
     with open(s3, newline="", encoding="utf-8") as f:
         theirs = list(csv.DictReader(f))
-    mine, other = groups(rows), groups(theirs)
+    key = lambda rs: {(r["lane"], r["role"], r["video_id"]) for r in rs}
+    mine, other = key(rows), key(theirs)
     if mine == other:
-        print("pilot_pairs.csv (S3) equals capture_sample.csv: yes")
+        print("pilot_pairs.csv (S3) equals capture_sample.csv on (lane, role, video_id): yes")
         return
     print("pilot_pairs.csv (S3) differs from capture_sample.csv:", file=sys.stderr)
-    print("  only in capture_sample:", sorted(map(sorted, mine - other)), file=sys.stderr)
-    print("  only in S3 file       :", sorted(map(sorted, other - mine)), file=sys.stderr)
+    print("  only in capture_sample:", sorted(mine - other), file=sys.stderr)
+    print("  only in S3 file       :", sorted(other - mine), file=sys.stderr)
     sys.exit(1)
 
 
@@ -222,6 +204,15 @@ def read_watch():
     with open(p, newline="", encoding="utf-8") as f:
         return {r["video_id"]: {"heat_n": num(r, "heat_n") or 0, "heat_peak1_s": num(r, "heat_peak1_s"),
                                 "heat_peak2_s": num(r, "heat_peak2_s")} for r in csv.DictReader(f)}
+
+
+def read_chapters(video_id):
+    """Chapter start seconds from S3's watch/<id>.json (chapters[].start_s), sorted; [] when missing or unreadable."""
+    try:
+        j = json.loads((DATA_DIR / "watch" / f"{video_id}.json").read_text(encoding="utf-8"))
+        return sorted({int(c["start_s"]) for c in j.get("chapters") or []})
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
 
 
 # ---------------------------------------------------------------- guards, log, writers
@@ -457,8 +448,9 @@ class Wall(Exception):
     """google.com/sorry, consent wall, 403 or 429: YT_STOP is written and everything stops."""
 
 
-def process_video(page, row, analyzer, url, check_signed_out=False, t_motion=None, probe_s=PROBE_S, clip_s=CLIP_S, watch=None):
+def process_video(page, row, analyze, url, check_signed_out=False, t_motion=None, probe_s=PROBE_S, clip_s=CLIP_S, watch=None):
     """One video: frames (3 probes) + audio clips -> rows in atoms_frames.csv / atoms_audio.csv. -> status for the log.
+    `analyze(clips, tmp, clip_s) -> [(acoustic, lyric features)]` is audio_atoms.analyze_clips in real runs (one batch per video).
     Clips live in ONE temp dir removed in `finally`; frames stay in memory; no transcript leaves the analyzer."""
     import audio_atoms
     import frames
@@ -480,8 +472,10 @@ def process_video(page, row, analyzer, url, check_signed_out=False, t_motion=Non
         dur = video_ready(page)
         page.add_style_tag(content=HIDE_CSS)
         fr = frames.analyze([probe(page, s, probe_s) for s in probe_starts(dur, probe_s)], t_motion or frames.T_MOTION)
-        plan = plan_clips(dur, watch, [int(x) for x in row["chapter_starts_s"].split(";") if x], clip_s)
-        rows, failed = [], 0
+        merge_csv(DATA_DIR / "atoms_frames.csv", FRAMES_COLS,
+                  [{"video_id": vid, "channel_id": row["channel_id"], "fetched_at": started, **fr}], ("video_id",))
+        plan = plan_clips(dur, watch, read_chapters(vid), clip_s)
+        got, failed = [], 0
         for i, (reason, at) in enumerate(plan):
             clip = Path(tmp) / f"c{i}.webm"
             try:
@@ -492,22 +486,24 @@ def process_video(page, row, analyzer, url, check_signed_out=False, t_motion=Non
                     except Exception as e:
                         if "ad during clip" not in str(e) or attempt == 2:
                             raise
-                ac, lyr = analyzer.analyze_clip(clip, tmp, clip_s)
-                rows.append(audio_atoms.clip_row({"video_id": vid, "channel_id": row["channel_id"], "fetched_at": started,
-                                                  "clip_at_s": at, "clip_reason": reason}, ac, lyr))
+                got.append((reason, at, clip))
             except Exception:  # one bad clip must not lose the others; the log keeps only the count
                 failed += 1
-            finally:
-                clip.unlink(missing_ok=True)
-        merge_csv(DATA_DIR / "atoms_frames.csv", FRAMES_COLS,
-                  [{"video_id": vid, "channel_id": row["channel_id"], "fetched_at": started, **fr}], ("video_id",))
-        merge_csv(DATA_DIR / "atoms_audio.csv", audio_atoms.AUDIO_COLS, rows, ("video_id",))  # a re-run replaces the whole video
+        if got:
+            try:
+                results = analyze([c for _, _, c in got], tmp, clip_s)
+            except Exception:  # ponytail: class and text are not logged (stderr of the tools may echo audio-derived text)
+                return "partial_audio"  # the frames row is already written
+            merge_csv(DATA_DIR / "atoms_audio.csv", audio_atoms.AUDIO_COLS,
+                      [audio_atoms.clip_row({"video_id": vid, "channel_id": row["channel_id"], "fetched_at": started,
+                                             "clip_at_s": at, "clip_reason": reason}, ac, lyr)
+                       for (reason, at, _), (ac, lyr) in zip(got, results)], ("video_id",))  # a re-run replaces the whole video
         return "ok" if not failed else f"partial_{failed}of{len(plan)}"
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def cmd_run(args, analyzer=None):
+def cmd_run(args, analyze=None):
     """The real capture. Exit codes: 0 done / nothing to do / cap reached, 2 no --go, 3 not signed out, 4 YT_STOP, 5 wall."""
     if not args.go:
         print("waiting for owner: `run` needs --go <machine>, given only after the lead's message 'S4 pilot: <machine>'")
@@ -523,16 +519,16 @@ def cmd_run(args, analyzer=None):
     if not todo:
         print("nothing to do: every sampled video is already ok in capture.log")
         return 0
-    if analyzer is None:
+    if analyze is None:
         import audio_atoms
-        analyzer = audio_atoms.Analyzer(whisper_model=args.whisper_model, tags=not args.no_tags)  # loads models BEFORE any page
+        analyze = lambda clips, tmp, clip_s: audio_atoms.analyze_clips(clips, tmp, clip_s, args.whisper_model, not args.no_tags)
     watch = read_watch()
     on_youtube = urlparse(args.base_url).hostname == "www.youtube.com"
     with browser_session() as (ctx, page):
         for i, row in enumerate(todo):
             vid, t0 = row["video_id"], time.time()
             try:
-                status = process_video(page, row, analyzer, f"{args.base_url}/watch?v={vid}", check_signed_out=on_youtube and i == 0,
+                status = process_video(page, row, analyze, f"{args.base_url}/watch?v={vid}", check_signed_out=on_youtube and i == 0,
                                        t_motion=args.motion_t, probe_s=args.probe_s, clip_s=args.clip_s, watch=watch.get(vid))
             except Wall as w:
                 log_line(vid, f"wall:{w}", time.time() - t0)
