@@ -8,7 +8,17 @@ import math
 from collections import defaultdict
 
 import portrait
-from portrait import DATA_DIR
+from portrait import DATA_DIR, LEAF_KEYS, LEAF_SOURCE, leaves
+
+# contract §3 "Known limits", copied verbatim into the head of every compare file
+KNOWN_LIMITS = (
+    "survivor set (110 of 385 Sheet channels never fetched → no failing-channel control group); views are cumulative, "
+    "not the owner's keyword-relative VPH; 99.4 % of uploads are from 2026-07-01..10-15 (Jul 626, Aug 3,265, Sep 5,320, "
+    "Oct 2,800), so no prior-year or winter/spring curve; season words with data in titles: christmas 334, autumn 250, "
+    "summer 210, halloween 76, winter 17 — valentines, thanksgiving, st_patricks, mothers_day, memorial_day, july_4th, "
+    "labor_day, hanukkah = 0 (rules on them are hypotheses with no corpus n); 1–12 channels per lane except out_of_ta "
+    "(32) and electronic_dance (19); no lo-fi lane, no dance-R&B lane; tracklists only on 22.5 % of eligible videos "
+    "(9 of 212 in bedroom_dark_rnb).")
 
 
 def wilson(k, n, z=1.96):
@@ -46,3 +56,160 @@ def pair_rule(vs):
             pool[h["channel_id"]].remove(best)
         out.append((h, best))
     return out
+
+
+# ------------------------------------------------------------------------------------------- shared output parts
+def replicable(v):
+    return v["target"] == "target" and v["content_origin"] == "ai_original"
+
+
+def make_ctx(videos, sources, scope="all"):
+    """scope 'all' keeps every channel; 'replicable' keeps target + ai_original only (§3). `all` stays for the head."""
+    vs = [v for v in videos if scope == "all" or replicable(v)]
+    return {"all": videos, "vs": vs, "sources": sources, "scope": scope}
+
+
+def channels_of(vs):
+    by = defaultdict(list)
+    for v in vs:
+        by[v["channel_id"]].append(v)
+    return by
+
+
+def head(ctx, title, lane=None):
+    """Title, scope, corpus counts, sources with row count + mtime, provisional legend, Known limits, then '---'."""
+    pool = [v for v in ctx["all"] if lane is None or v["lane"] == lane]
+    chans = channels_of(pool)
+    n_rep = sum(replicable(vs[0]) for vs in chans.values())
+    win = [v for v in pool if v["window"] == 1]
+    where = f"Lane {lane}: " if lane else "Corpus: "
+    desc = {"all": "every channel", "replicable": "target + ai_original only"}[ctx["scope"]]
+    lines = [f"# {title}", "",
+             f"Scope: {ctx['scope']} ({desc}). {where}{len(chans)} channels in lane, {n_rep} replicable; " if lane
+             else f"Scope: {ctx['scope']} ({desc}). {where}{len(chans)} channels, {n_rep} replicable; ",
+             ]
+    lines[-1] += (f"window videos {len(win)}, hits {sum(v['hit'] == 1 for v in win)} "
+                  f"(all channels in this {'lane' if lane else 'corpus'}).")
+    lines += ["As of 2026-10-15T13:30:00Z. hit = 1 if a window video (eligible, age 7–30 d) has ≥ 10,000 views; "
+              "premiere = live-metadata proxy.", "", "Sources used:"]
+    lines += [f"- atoms_{k}.csv: {s['rows']:,} rows, mtime {s['mtime']}" for k, s in ctx["sources"].items()]
+    lines += ["", "† = leaf comes from a non-meta atom file: provisional until W2 re-runs. `—` = no source rows.",
+              "", f"Known limits: {KNOWN_LIMITS}", "", "---", ""]
+    return "\n".join(lines)
+
+
+def fmt(val):
+    if val is None:
+        return "—"
+    if isinstance(val, dict):
+        return ", ".join(f"{k} {v:.2f}" for k, v in val.items()) or "{}"
+    if isinstance(val, list):
+        return "[" + ", ".join(f"{x:.4g}" for x in val) + "]"
+    if isinstance(val, float):
+        return f"{val:.4g}"
+    return str(val)
+
+
+def cells_videos(videos):
+    """leaf -> (value, 'n=N')"""
+    return {k: (v, f"n={n}") for k, (v, n) in leaves(videos).items()}
+
+
+def cells_lane(lane):
+    """leaf -> (value, 'k ch / N v') from a portrait.build_lane object (eligible-video facets)."""
+    out = {}
+    for key in LEAF_KEYS:
+        b, k = key.split(".", 1)
+        out[key] = (lane["facets"][b][k],
+                    f"{lane['n']['channels']['facets'][key]} ch / {lane['n']['facets'][key]} v")
+    return out
+
+
+def facet_table(headers, cols):
+    """Markdown table: one row per leaf with data in at least one column; each cell value + its n."""
+    lines = ["| facet | " + " | ".join(headers) + " |", "|---|" + "---|" * len(headers)]
+    empty = []
+    for key in LEAF_KEYS:
+        if all(c[key][0] is None for c in cols):
+            empty.append(key)
+            continue
+        mark = " †" if key in LEAF_SOURCE else ""
+        lines.append(f"| {key}{mark} | " + " | ".join(
+            f"{fmt(c[key][0])} ({c[key][1]})" if c[key][0] is not None else "—" for c in cols) + " |")
+    if empty:
+        lines += ["", f"No data in any column ({len(empty)} leaves): " + ", ".join(empty)]
+    return lines
+
+
+def channel_table(chans):
+    """Per-channel hit table: chans = {cid: [videos]}"""
+    lines = ["| channel | replicable | window videos | hits | hit rate |", "|---|---|---|---|---|"]
+    for cid in sorted(chans):
+        w = [v for v in chans[cid] if v["window"] == 1]
+        h = sum(v["hit"] == 1 for v in w)
+        lines.append(f"| {cid} | {'yes' if replicable(chans[cid][0]) else 'no'} | {len(w)} | {h} | {rate_cell(h, len(w))} |")
+    return lines
+
+
+# ------------------------------------------------------------------------------------- mode 1: --split hit
+def render_split_hit(ctx, lane):
+    """Hit vs non-hit window videos of the lane's channels that have at least one hit, facet by facet; then the
+    same comparison on §3 age-matched pairs (same channel, |Δage| <= 5 d)."""
+    vs = [v for v in ctx["vs"] if v["lane"] == lane]
+    win = [v for v in vs if v["window"] == 1]
+    out = [head(ctx, f"Lane {lane}: hit vs non-hit window videos", lane)]
+    if not win:
+        return out[0] + f"Lane `{lane}` has no window videos in this scope: no hit verdict, nothing to compare.\n"
+    hits = [v for v in win if v["hit"] == 1]
+    out.append(f"Lane hit rate in this scope: {rate_cell(len(hits), len(win))}\n")
+    out += channel_table(channels_of(vs)) + [""]
+    if not hits:
+        return "\n".join(out) + "\nNo hit video in this lane/scope: nothing to compare.\n"
+    hit_ch = {v["channel_id"] for v in hits}
+    non = [v for v in win if v["hit"] == 0 and v["channel_id"] in hit_ch]
+    out += [f"## All window videos of the {len(hit_ch)} channel(s) that have a hit",
+            f"Hit videos {len(hits)} vs non-hit videos {len(non)}. Video-level facets; not age-matched.", ""]
+    out += facet_table(["hit", "non-hit"], [cells_videos(hits), cells_videos(non)]) + [""]
+    pairs = pair_rule(win)
+    done = [(h, p) for h, p in pairs if p]
+    out += [f"## Age-matched pairs (§3 pair rule: same channel, |Δage| ≤ 5 d, closest age)",
+            f"Matched pairs: {len(done)} (unpaired hits: {len(pairs) - len(done)}). "
+            f"Pair rule applied to all window hits of this scope."]
+    if done:
+        out += [""] + facet_table(["hit (paired)", "partner non-hit"],
+                                  [cells_videos([h for h, _ in done]), cells_videos([p for _, p in done])])
+    return "\n".join(out) + "\n"
+
+
+# ---------------------------------------------------------------------------------- mode 2: --split channel
+def render_split_channel(ctx, lane):
+    """Channels with >= 5 window videos: top third vs bottom third by hit rate; channel-level facets (lane aggregation
+    of the channels' eligible-video portraits)."""
+    vs = [v for v in ctx["vs"] if v["lane"] == lane]
+    chans = channels_of(vs)
+    stats = {}
+    for cid, cv in chans.items():
+        w = [v for v in cv if v["window"] == 1]
+        stats[cid] = (len(w), sum(v["hit"] == 1 for v in w))
+    qual = sorted((c for c in stats if stats[c][0] >= 5), key=lambda c: (-stats[c][1] / stats[c][0], -stats[c][0], c))
+    small = sorted(c for c in stats if stats[c][0] < 5)
+    out = [head(ctx, f"Lane {lane}: top vs bottom channels by hit rate", lane)]
+    if small:
+        out.append("Too few window videos (< 5), left out: " + ", ".join(f"{c} ({stats[c][0]})" for c in small) + "\n")
+    if len(qual) < 3:
+        return "\n".join(out) + (f"Lane `{lane}` has fewer than 3 channels with ≥ 5 window videos "
+                                  f"({len(qual)}): no thirds to compare.\n")
+    k = max(1, len(qual) // 3)
+    top, bottom = qual[:k], qual[::-1][:k]
+    out += ["| channel | window videos | hits | hit rate |", "|---|---|---|---|"]
+    out += [f"| {c} | {stats[c][0]} | {stats[c][1]} | {rate_cell(stats[c][1], stats[c][0])} |" for c in qual]
+    pooled = lambda g: rate_cell(sum(stats[c][1] for c in g), sum(stats[c][0] for c in g))
+    out += ["", f"Top third ({k} channels): {', '.join(top)} — pooled {pooled(top)}",
+            f"Bottom third ({k} channels): {', '.join(bottom)} — pooled {pooled(bottom)}"]
+    if stats[top[-1]][1] / stats[top[-1]][0] <= stats[bottom[-1]][1] / stats[bottom[-1]][0]:
+        out.append("Note: the best bottom channel has the same hit rate as the worst top channel (ties are broken by "
+                   "window size, then id).")
+    out.append("")
+    ports = lambda g: portrait.build_lane([portrait.build_channel(c, chans[c]) for c in g])
+    out += facet_table([f"top third", "bottom third"], [cells_lane(ports(top)), cells_lane(ports(bottom))])
+    return "\n".join(out) + "\n"

@@ -46,5 +46,82 @@ class TestPairRule(Tmp):
         self.assertEqual(got, [("h1", "n1"), ("h2", None)])
 
 
+def window_lines(text):
+    """Body lines (after the head's closing '---') that print a percent sign."""
+    body = text.split("\n---\n", 1)[1]
+    return [ln for ln in body.splitlines() if "%" in ln]
+
+
+class CompareBase(Tmp):
+    def ctx(self, meta, scope="all", **atoms):
+        write_atoms(self.dir, meta, **atoms)
+        videos, sources = portrait.load_table(self.dir)
+        return compare.make_ctx(videos, sources, scope)
+
+
+def hit_world():
+    meta = []
+    for i, age in enumerate((10, 11, 12), 1):
+        meta.append(mk(f"a_h{i}", "A", age=age, views=20000, title_len=50))
+    for i, age in enumerate((10.5, 11.5, 12.5), 1):
+        meta.append(mk(f"a_n{i}", "A", age=age, views=100, title_len=20))
+    meta.append(mk("b_h1", "B", age=10, views=20000, title_len=50))
+    for i, age in enumerate((10.5, 20, 21, 22, 23), 1):
+        meta.append(mk(f"b_n{i}", "B", age=age, views=100, title_len=20))
+    for i in range(1, 4):
+        meta.append(mk(f"c{i}", "C", age=10 + i, views=50, target="not_target", content_origin="human"))
+    return meta
+
+
+class TestSplitHit(CompareBase):
+    def test_split_hit_groups_and_pairs(self):
+        text = compare.render_split_hit(self.ctx(hit_world()), "L1")
+        self.assertIn("survivor set", text)                       # Known limits copied into the head
+        self.assertIn("Scope: all", text)
+        row = next(ln for ln in text.splitlines() if ln.startswith("| title.len_median"))
+        self.assertIn("50 (n=4)", row)                            # 4 hit videos
+        self.assertIn("20 (n=8)", row)                            # non-hit of channels A, B only (C has no hit)
+        self.assertIn("Matched pairs: 4", text)
+        self.assertIn("unpaired hits: 0", text)
+        for ln in window_lines(text):
+            self.assertRegex(ln, r"\d+/\d+", ln)                 # every printed rate carries k/n
+
+    def test_scope_replicable_drops_other_origins(self):
+        text = compare.render_split_hit(self.ctx(hit_world(), scope="replicable"), "L1")
+        self.assertIn("Scope: replicable", text)
+        self.assertIn("3 channels in lane, 2 replicable", text)
+
+    def test_unknown_lane_says_so(self):
+        text = compare.render_split_hit(self.ctx(hit_world()), "nope")
+        self.assertIn("no window videos", text)
+
+
+class TestSplitChannel(CompareBase):
+    def world(self, n_hits=range(6), extra_small=True):
+        meta = []
+        for i in n_hits:
+            for j in range(5):
+                meta.append(mk(f"c{i}_{j}", f"c{i}", age=10 + j, views=20000 if j < i else 100, title_len=10 + 10 * i))
+        if extra_small:
+            meta += [mk(f"s_{j}", "small", age=10 + j, views=20000) for j in range(3)]
+        return meta
+
+    def test_split_channel_thirds(self):
+        text = compare.render_split_channel(self.ctx(self.world()), "L1")
+        self.assertIn("Top third (2 channels): c5, c4", text)
+        self.assertIn("Bottom third (2 channels): c0, c1", text)
+        self.assertIn("small", text)                               # listed as too small, not silently dropped
+        row = next(ln for ln in text.splitlines() if ln.startswith("| title.len_median"))
+        self.assertIn("55 (2 ch / 10 v)", row)                     # top: channel medians 60 and 50 -> 55
+        self.assertIn("15 (2 ch / 10 v)", row)                     # bottom: 10 and 20 -> 15
+        for ln in window_lines(text):
+            self.assertRegex(ln, r"\d+/\d+", ln)
+
+    def test_fewer_than_three_channels(self):
+        text = compare.render_split_channel(self.ctx(self.world(n_hits=range(2), extra_small=False)), "L1")
+        self.assertIn("fewer than 3 channels", text)
+        self.assertNotIn("| title.len_median", text)
+
+
 if __name__ == "__main__":
     unittest.main()
