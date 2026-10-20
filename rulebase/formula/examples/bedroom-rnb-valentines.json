@@ -9,161 +9,150 @@
   {
    "id": "j01",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual intimate late-night Valentine's evening, warm electric piano + sub bass + brushed drum machine, soft breathy English vocal, close-mic slow groove, 72 BPM, A minor\nLyrics box: lyric brief for \"Candle Hours\": theme love, tender and romantic, non-explicit; rhyme ABAB; one verse and one hook; English; new lyrics only, never a copy of any song.\nExclude: explicit lyrics",
+   "prompt": "dark bedroom r&b, slow groove, sensual, intimate, felt piano, sub bass, soft pad, close-mic soft breathy vocal in English, warm spacious mix, 62 BPM\nLyrics box: working title First Candle. One verse and one hook, English. Theme: love, a quiet Valentine's evening for two by candlelight. Rhyme scheme ABAB. Romantic, tender wording only, no explicit or sexual description, no profanity. New lyrics only; never a transcript or copy of any song.",
    "rule_ids": [
     "R-sound-0003",
     "R-sound-0005",
     "R-sound-0007",
-    "R-season-0002",
-    "R-positioning-0002"
+    "R-sound-0001"
    ],
    "depends_on": []
   },
   {
    "id": "j02",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual intimate late-night Valentine's evening, felt piano + soft synth pad + sub bass, soft breathy English vocal, close-mic slow groove, 66 BPM, A minor\nLyrics box: lyric brief for \"Petals on Ivory\": theme love, tender and romantic, non-explicit; rhyme ABAB; one verse and one hook; English; new lyrics only, never a copy of any song.\nExclude: explicit lyrics",
+   "prompt": "dark bedroom r&b, slow groove, sensual, intimate, solo piano lead, sub bass, brushed drums, close-mic soft breathy vocal in English, warm spacious mix, 66 BPM\nLyrics box: working title Petals on the Keys. One verse and one hook, English. Theme: love, a quiet Valentine's evening for two by candlelight. Rhyme scheme ABAB. Romantic, tender wording only, no explicit or sexual description, no profanity. New lyrics only; never a transcript or copy of any song.",
    "rule_ids": [
     "R-sound-0003",
     "R-sound-0005",
     "R-sound-0007",
-    "R-season-0002",
-    "R-positioning-0002"
+    "R-sound-0001"
    ],
    "depends_on": []
   },
   {
    "id": "j03",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual intimate late-night Valentine's evening, clean muted guitar + sub bass + soft hi-hats, soft breathy English vocal, close-mic slow groove, 70 BPM, A minor\nLyrics box: lyric brief for \"Two Glasses\": theme love, tender and romantic, non-explicit; rhyme ABAB; one verse and one hook; English; new lyrics only, never a copy of any song.\nExclude: explicit lyrics",
+   "prompt": "dark bedroom r&b, slow groove, sensual, intimate, electric piano, sub bass, soft drum machine, close-mic soft breathy vocal in English, warm spacious mix, 64 BPM\nLyrics box: working title Warm Window. One verse and one hook, English. Theme: love, a quiet Valentine's evening for two by candlelight. Rhyme scheme ABAB. Romantic, tender wording only, no explicit or sexual description, no profanity. New lyrics only; never a transcript or copy of any song.",
    "rule_ids": [
     "R-sound-0003",
     "R-sound-0005",
     "R-sound-0007",
-    "R-season-0002",
-    "R-positioning-0002"
+    "R-sound-0001"
    ],
    "depends_on": []
   },
   {
    "id": "j04",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual intimate late-night Valentine's evening, electric piano + tape-warm pad + soft kick, soft breathy English vocal, close-mic slow groove, 64 BPM, A minor\nLyrics box: lyric brief for \"Slow Rain Window\": theme love, tender and romantic, non-explicit; rhyme ABAB; one verse and one hook; English; new lyrics only, never a copy of any song.\nExclude: explicit lyrics",
+   "prompt": "dark bedroom r&b, slow groove, sensual, intimate, muted guitar, sub bass, soft pad, close-mic soft breathy vocal in English, warm spacious mix, 70 BPM\nLyrics box: working title After Dinner Hush. One verse and one hook, English. Theme: love, a quiet Valentine's evening for two by candlelight. Rhyme scheme ABAB. Romantic, tender wording only, no explicit or sexual description, no profanity. New lyrics only; never a transcript or copy of any song.",
    "rule_ids": [
     "R-sound-0003",
     "R-sound-0005",
     "R-sound-0007",
-    "R-season-0002",
-    "R-positioning-0002"
+    "R-sound-0001"
    ],
    "depends_on": []
   },
   {
    "id": "j05",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual intimate late-night Valentine's evening, felt piano + mellow bass guitar + brushed drum machine, soft breathy English vocal, close-mic slow groove, 74 BPM, A minor\nLyrics box: lyric brief for \"Velvet Hour\": theme love, tender and romantic, non-explicit; rhyme ABAB; one verse and one hook; English; new lyrics only, never a copy of any song.\nExclude: explicit lyrics",
+   "prompt": "dark bedroom r&b, slow groove, sensual, intimate, soft pad, electric piano, sub bass, close-mic soft breathy vocal in English, warm spacious mix, 68 BPM\nLyrics box: working title Slow Light. One verse and one hook, English. Theme: love, a quiet Valentine's evening for two by candlelight. Rhyme scheme ABAB. Romantic, tender wording only, no explicit or sexual description, no profanity. New lyrics only; never a transcript or copy of any song.",
    "rule_ids": [
     "R-sound-0003",
     "R-sound-0005",
     "R-sound-0007",
-    "R-season-0002",
-    "R-positioning-0002"
+    "R-sound-0001"
    ],
    "depends_on": []
   },
   {
    "id": "j06",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual intimate late-night Valentine's evening, clean muted guitar + warm pad + light percussion, soft breathy English vocal, close-mic slow groove, 68 BPM, A minor\nLyrics box: lyric brief for \"Hold the Evening\": theme love, tender and romantic, non-explicit; rhyme ABAB; one verse and one hook; English; new lyrics only, never a copy of any song.\nExclude: explicit lyrics",
+   "prompt": "dark bedroom r&b, slow groove, sensual, intimate, piano, soft strings, brushed drums, close-mic soft breathy vocal in English, warm spacious mix, 72 BPM\nLyrics box: working title Rose Hour. One verse and one hook, English. Theme: love, a quiet Valentine's evening for two by candlelight. Rhyme scheme ABAB. Romantic, tender wording only, no explicit or sexual description, no profanity. New lyrics only; never a transcript or copy of any song.",
    "rule_ids": [
     "R-sound-0003",
     "R-sound-0005",
     "R-sound-0007",
-    "R-season-0002",
-    "R-positioning-0002"
+    "R-sound-0001"
    ],
    "depends_on": []
   },
   {
    "id": "j07",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual intimate late-night Valentine's evening, electric piano + sub bass + soft rimshot, soft breathy English vocal, close-mic slow groove, 62 BPM, A minor\nLyrics box: lyric brief for \"Low Light\": theme love, tender and romantic, non-explicit; rhyme ABAB; one verse and one hook; English; new lyrics only, never a copy of any song.\nExclude: explicit lyrics",
+   "prompt": "dark bedroom r&b, slow groove, sensual, intimate, electric piano, muted guitar, sub bass, close-mic soft breathy vocal in English, warm spacious mix, 63 BPM\nLyrics box: working title Dim Room Glow. One verse and one hook, English. Theme: love, a quiet Valentine's evening for two by candlelight. Rhyme scheme ABAB. Romantic, tender wording only, no explicit or sexual description, no profanity. New lyrics only; never a transcript or copy of any song.",
    "rule_ids": [
     "R-sound-0003",
     "R-sound-0005",
     "R-sound-0007",
-    "R-season-0002",
-    "R-positioning-0002"
+    "R-sound-0001"
    ],
    "depends_on": []
   },
   {
    "id": "j08",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual intimate late-night Valentine's evening, felt piano + low strings pad + sub bass, soft breathy English vocal, close-mic slow groove, 71 BPM, A minor\nLyrics box: lyric brief for \"Stay a While\": theme love, tender and romantic, non-explicit; rhyme ABAB; one verse and one hook; English; new lyrics only, never a copy of any song.\nExclude: explicit lyrics",
+   "prompt": "dark bedroom r&b, slow groove, sensual, intimate, piano, soft drum machine, soft pad, close-mic soft breathy vocal in English, warm spacious mix, 65 BPM\nLyrics box: working title Late Evening. One verse and one hook, English. Theme: love, a quiet Valentine's evening for two by candlelight. Rhyme scheme ABAB. Romantic, tender wording only, no explicit or sexual description, no profanity. New lyrics only; never a transcript or copy of any song.",
    "rule_ids": [
     "R-sound-0003",
     "R-sound-0005",
     "R-sound-0007",
-    "R-season-0002",
-    "R-positioning-0002"
+    "R-sound-0001"
    ],
    "depends_on": []
   },
   {
    "id": "j09",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual intimate late-night Valentine's evening, electric piano + clean muted guitar + soft drum machine, soft breathy English vocal, close-mic slow groove, 67 BPM, A minor\nLyrics box: lyric brief for \"Midnight Table\": theme love, tender and romantic, non-explicit; rhyme ABAB; one verse and one hook; English; new lyrics only, never a copy of any song.\nExclude: explicit lyrics",
+   "prompt": "dark bedroom r&b, slow groove, sensual, intimate, muted guitar, felt piano, sub bass, close-mic soft breathy vocal in English, warm spacious mix, 67 BPM\nLyrics box: working title Candle Low. One verse and one hook, English. Theme: love, a quiet Valentine's evening for two by candlelight. Rhyme scheme ABAB. Romantic, tender wording only, no explicit or sexual description, no profanity. New lyrics only; never a transcript or copy of any song.",
    "rule_ids": [
     "R-sound-0003",
     "R-sound-0005",
     "R-sound-0007",
-    "R-season-0002",
-    "R-positioning-0002"
+    "R-sound-0001"
    ],
    "depends_on": []
   },
   {
    "id": "j10",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual intimate late-night Valentine's evening, warm pad + felt piano + sub bass, soft breathy English vocal, close-mic slow groove, 75 BPM, A minor\nLyrics box: lyric brief for \"Quiet Promise\": theme love, tender and romantic, non-explicit; rhyme ABAB; one verse and one hook; English; new lyrics only, never a copy of any song.\nExclude: explicit lyrics",
+   "prompt": "dark bedroom r&b, slow groove, sensual, intimate, soft strings, electric piano, sub bass, close-mic soft breathy vocal in English, warm spacious mix, 69 BPM\nLyrics box: working title Soft Goodnight. One verse and one hook, English. Theme: love, a quiet Valentine's evening for two by candlelight. Rhyme scheme ABAB. Romantic, tender wording only, no explicit or sexual description, no profanity. New lyrics only; never a transcript or copy of any song.",
    "rule_ids": [
     "R-sound-0003",
     "R-sound-0005",
     "R-sound-0007",
-    "R-season-0002",
-    "R-positioning-0002"
+    "R-sound-0001"
    ],
    "depends_on": []
   },
   {
    "id": "j11",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual intimate late-night Valentine's evening, felt piano + soft strings + light brushes, soft breathy English vocal, close-mic slow groove, 65 BPM, A minor\nLyrics box: lyric brief for \"Last Candle\": theme love, tender and romantic, non-explicit; rhyme ABAB; one verse and one hook; English; new lyrics only, never a copy of any song.\nExclude: explicit lyrics",
+   "prompt": "dark bedroom r&b, slow groove, sensual, intimate, solo piano, soft pad, sub bass, close-mic soft breathy vocal in English, warm spacious mix, 61 BPM\nLyrics box: working title Last Candle. One verse and one hook, English. Theme: love, a quiet Valentine's evening for two by candlelight. Rhyme scheme ABAB. Romantic, tender wording only, no explicit or sexual description, no profanity. New lyrics only; never a transcript or copy of any song.",
    "rule_ids": [
     "R-sound-0003",
     "R-sound-0005",
     "R-sound-0007",
-    "R-season-0002",
-    "R-positioning-0002"
+    "R-sound-0001"
    ],
    "depends_on": []
   },
   {
    "id": "j12",
    "job": "cover",
-   "prompt": "16:9 stylised illustration, not photoreal, a candlelit table for two with rose petals scattered on a closed piano, a dim warm room lit by one candle, deep wine and rose red tones with a near-black plum background, objects: one candle, rose petals, a piano, no people, no characters, no text, no watermark, no brand or artist names",
+   "prompt": "16:9 stylised illustration, not photoreal, no people: a candlelit table for two with rose petals on a piano, dim warm room lit only by candlelight; objects: candles, rose petals, piano. No text, no watermark, no brand names.",
    "rule_ids": [
-    "R-visual-0001",
+    "R-visual-0005",
     "R-visual-0003",
-    "R-visual-0005"
+    "R-visual-0001"
    ],
    "depends_on": []
   },
   {
    "id": "j13",
    "job": "thumbnail",
-   "prompt": "Thumbnail brief: subject = rose petals on piano keys beside a single candle, closer crop on the objects only, no person and no body part; layout = center; palette = deep wine, rose red, near-black plum, red share median 0.22 (n=60 videos, 5 channels), proxy for CTR; test variant (hypothesis, proxy for CTR) = warmer red tint with red share >= 0.30; text = \"CANDLELIT TABLE\" (default, not a rule), no swearing; contrast = not specified (gap); keep the packaging non-explicit.\nvariants: «Осборн-превью»",
+   "prompt": "Thumbnail brief: subject is one scene, a candle flame and rose petals on piano keys, objects only, no people. Palette: red-dominant (hypothesis, proxy for CTR; card value >= 0.30 quoted as written). Sensual lever: warmer red tint and a closer crop, objects only and non-explicit. Text: Candlelit Table. No swearing. Layout and contrast: no rule, left to the variants.\nVariants: «Осборн-превью»",
    "rule_ids": [
     "R-thumbnail-0003",
     "R-thumbnail-0005",
@@ -176,7 +165,7 @@
   {
    "id": "j14",
    "job": "titles",
-   "prompt": "1. Candlelit Table for Two | Slow Dark R&B for Valentine's\n2. Rose Petals on the Piano | Slow Dark R&B for Two\n3. Valentine's Midnight | Slow Dark R&B for Two\n4. Candle Still Burning | Slow Dark R&B for a Date Evening\n5. Candle on the Piano | Slow Dark R&B for a Quiet Evening (calmer fallback)",
+   "prompt": "1. Candlelit table for two | late night slow dark r&b for Valentine's\n2. Rose petals on the piano | slow dark r&b for a Valentine's evening\n3. One last candle, still awake | late night slow r&b for two\n4. Quiet hour after dinner | slow dark r&b for two on Valentine's night\n5. Valentine's evening in | slow dark r&b for a calm night (calmer fallback)",
    "rule_ids": [
     "R-title-0001",
     "R-title-0002",
@@ -188,7 +177,7 @@
   {
    "id": "j15",
    "job": "description",
-   "prompt": "A slow dark R&B hour for a Valentine's date evening: 11 new tracks.\nChapters (planned times, recompute from the real files before upload):\n0:00 Candle Hours\n3:44 Petals on Ivory\n7:28 Two Glasses\n11:12 Slow Rain Window\n14:56 Velvet Hour\n18:40 Hold the Evening\n22:24 Low Light\n26:08 Stay a While\n29:52 Midnight Table\n33:36 Quiet Promise\n37:20 Last Candle\nMusic made with AI (Suno); visuals made with AI tools.",
+   "prompt": "Slow, dark R&B for a quiet Valentine's date evening, 11 tracks for two.\nChapters (planned times, recompute from the real files before upload):\n0:00 First Candle\n3:44 Petals on the Keys\n7:28 Warm Window\n11:12 After Dinner Hush\n14:56 Slow Light\n18:40 Rose Hour\n22:24 Dim Room Glow\n26:08 Late Evening\n29:52 Candle Low\n33:36 Soft Goodnight\n37:20 Last Candle\nMusic made with AI (Suno). Visuals made with AI tools.",
    "rule_ids": [
     "R-description-0001",
     "R-description-0002",
@@ -211,7 +200,7 @@
   {
    "id": "j16",
    "job": "montage_spec",
-   "prompt": "Order: j01 to j11 as listed, 11 tracks x 3:44 planned (41:04, target 41 min). Slow crossfades of 3-4 s between tracks, no hard cuts. Still cover (j12) for the whole video, no loop. Export 1920x1080 16:9, about -14 LUFS on the video mix only (default, not a rule); the original Suno files stay unmodified.",
+   "prompt": "Order: the 11 tracks j01 to j11 as listed. Visual: the still cover from j12, no loop. Crossfades: slow crossfades of 3-4 s between tracks, no hard cuts (card value <= 1 quoted as written). Duration: about 41 min target, 11 tracks of 224 s planned. Export: 1920x1080, about -14 LUFS on the video mix only; the original Suno files stay unmodified.",
    "rule_ids": [
     "R-edit-0001",
     "R-length-0002",
@@ -231,6 +220,18 @@
     "j11",
     "j12"
    ]
+  },
+  {
+   "id": "j17",
+   "job": "thumbnail",
+   "variant_of": "j13",
+   "prompt": "Calmer thumbnail brief: plain object scene, a candle and rose petals on a piano, no red tint lever, no close crop, no people. Text: Candlelit Table. No swearing.\nVariants: «Осборн-превью»",
+   "rule_ids": [
+    "R-thumbnail-0006",
+    "R-positioning-0002",
+    "R-title-0001"
+   ],
+   "depends_on": []
   }
  ]
 }
