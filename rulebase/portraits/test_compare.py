@@ -126,6 +126,13 @@ class TestSplitHit(CompareBase):
         self.assertIn("REFERENCE, NOT REPLICABLE", text)
         self.assertIn("3 channels in lane, 2 replicable", text)
 
+    def test_channel_level_leaves_are_not_compared_video_by_video(self):
+        text = compare.render_split_hit(self.ctx(hit_world()), "L1")
+        for leaf in ("cadence.uploads_per_week", "sound.vocal_label", "visual.persona_label"):
+            self.assertNotIn(f"| {leaf}", text)               # pooled video sets make these track group size
+        self.assertIn("Channel-level leaves", text)             # and the file says why they are missing
+        self.assertIn("| cadence.weekday_mode", text)           # video-level leaves stay
+
     def test_unknown_lane_says_so(self):
         text = compare.render_split_hit(self.ctx(hit_world()), "nope")
         self.assertIn("no window videos", text)
@@ -151,6 +158,11 @@ class TestSplitChannel(CompareBase):
         self.assertIn("15 (2 ch / 10 v)", row)                     # bottom: 10 and 20 -> 15
         for ln in window_lines(text):
             self.assertRegex(ln, r"\d+/\d+", ln)
+
+    def test_channel_level_leaves_stay_in_the_channel_split(self):
+        text = compare.render_split_channel(self.ctx(self.world()), "L1")
+        self.assertIn("| visual.persona_label", text)
+        self.assertNotIn("Channel-level leaves", text)
 
     def test_fewer_than_three_channels(self):
         text = compare.render_split_channel(self.ctx(self.world(n_hits=range(2), extra_small=False)), "L1")

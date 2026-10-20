@@ -138,11 +138,19 @@ def cells_lane(lane, block="facets"):
     return out
 
 
-def facet_table(headers, cols):
+# channel-level leaves: on a pooled set of videos they track group size / the biggest channel, not a property of the videos
+CHANNEL_LEVEL = {"cadence.uploads_per_week", "sound.vocal_label", "visual.persona_label"}
+CHANNEL_LEVEL_NOTE = ("Channel-level leaves (cadence.uploads_per_week, sound.vocal_label, visual.persona_label) are left "
+                      "out of video-level tables: pooled over videos they only reflect group size. See the channel split.")
+
+
+def facet_table(headers, cols, skip=()):
     """Markdown table: one row per leaf with data in at least one column; each cell value + its n."""
     lines = ["| facet | " + " | ".join(headers) + " |", "|---|" + "---|" * len(headers)]
     empty = []
     for key in LEAF_KEYS:
+        if key in skip:
+            continue
         if all(c[key][0] is None for c in cols):
             empty.append(key)
             continue
@@ -181,8 +189,9 @@ def render_split_hit(ctx, lane):
     hit_ch = {v["channel_id"] for v in hits}
     non = [v for v in win if v["hit"] == 0 and v["channel_id"] in hit_ch]
     out += [f"## All window videos of the {len(hit_ch)} channel(s) that have a hit",
-            f"Hit videos {len(hits)} vs non-hit videos {len(non)}. Video-level facets; not age-matched.", ""]
-    out += facet_table(["hit", "non-hit"], [cells_videos(hits), cells_videos(non)]) + [""]
+            f"Hit videos {len(hits)} vs non-hit videos {len(non)}. Video-level facets; not age-matched. "
+            + CHANNEL_LEVEL_NOTE, ""]
+    out += facet_table(["hit", "non-hit"], [cells_videos(hits), cells_videos(non)], CHANNEL_LEVEL) + [""]
     pairs = pair_rule(win)
     done = [(h, p) for h, p in pairs if p]
     out += [f"## Age-matched pairs (§3 pair rule: same channel, |Δage| ≤ 5 d, closest age)",
@@ -190,7 +199,7 @@ def render_split_hit(ctx, lane):
             f"Pair rule applied to all window hits of this scope."]
     if done:
         out += [""] + facet_table(["hit (paired)", "partner non-hit"],
-                                  [cells_videos([h for h, _ in done]), cells_videos([p for _, p in done])])
+                                  [cells_videos([h for h, _ in done]), cells_videos([p for _, p in done])], CHANNEL_LEVEL)
     return "\n".join(out) + "\n"
 
 
