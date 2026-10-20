@@ -5,7 +5,7 @@ Public CDN i.ytimg.com only, anonymous, <= 2 req/s, one connection. Stops on 403
   uv run --with pillow --with numpy python rulebase/atoms/thumbs.py run --max 100      # resumable
   uv run --with pillow --with numpy python rulebase/atoms/thumbs.py rebuild            # re-measure cached images, no network
   uv run --with pillow --with numpy python rulebase/atoms/thumbs.py report
-  python3 rulebase/atoms/thumbs.py wayback -- <video_id> [...]                         # Wayback CDX counts (ids may start with "-"; ~1 min per id)
+  python3 rulebase/atoms/thumbs.py wayback -- <video_id> [...]                         # Wayback CDX counts (ids may start with "-")
 Tests: uv run --with pillow --with numpy python -m unittest discover -s rulebase/atoms -p 'test_thumbs.py' -v
 """
 import argparse
@@ -27,7 +27,7 @@ from urllib.parse import urlparse
 import numpy as np
 from PIL import Image
 
-DATA_DIR = Path(os.environ.get("RULEBASE_DATA", "/Users/tsunanory/Desktop/niche_finder/analysis_inputs/rulebase"))
+DATA_DIR = Path(os.environ.get("RULEBASE_DATA", "/Users/tsunanory/Library/Application Support/Claude/side-session-notes/local_45b0899d-795b-48fd-99f0-72aedb2a3956/data"))
 ROOT = Path("/Users/tsunanory/Desktop/niche_finder")
 
 # Frozen measurement constants (see S2-plan.md "Measurement definitions").
@@ -496,26 +496,52 @@ def parse_cdx(text):
     return len(rows) - 1, max(len(v) for v in seen.values())
 
 
-def cmd_wayback(a):
-    """One public archive.org CDX request per id, 1 s apart; counts only - nothing is downloaded. Not YouTube, so YT_STOP does not apply."""
+def cdx_url(vid, name):
+    return "http://web.archive.org/cdx/search/cdx?url=i.ytimg.com/vi/%s/%s&output=json&filter=statuscode:200" % (vid, name)
+
+
+def _cdx(url):
+    """CDX json text, or None after one retry on 5xx / timeout. 429 is re-raised (caller stops)."""
     import urllib.error
     import urllib.request
-    n = c1 = c2 = 0
-    for vid in a.ids:
-        url = "http://web.archive.org/cdx/search/cdx?url=i.ytimg.com/vi/%s/*&output=json&filter=statuscode:200" % vid
+    for _ in range(2):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=180) as r:
-                caps, digs = parse_cdx(r.read().decode("utf-8", "replace"))
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=120) as r:
+                return r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            if e.code == 429:
+                raise
+            if e.code < 500:
+                return None
+        except OSError:
+            pass
+        time.sleep(5)
+    return None
+
+
+def cmd_wayback(a):
+    """Two exact-URL public archive.org CDX queries per id (maxresdefault.jpg, hqdefault.jpg), 1 s apart; counts only, nothing is
+    downloaded. Exact URLs because the brief's /vi/<id>/* prefix query takes ~60 s and often returns 504. Not YouTube: YT_STOP does not apply."""
+    import urllib.error
+    n = c1 = c2 = err = 0
+    for vid in a.ids:
+        try:
+            texts = []
+            for name in ("maxresdefault.jpg", "hqdefault.jpg"):
+                texts.append(_cdx(cdx_url(vid, name)))
+                time.sleep(1.0)
         except urllib.error.HTTPError as e:
             print("%s HTTP %s - stopping" % (vid, e.code))
             return 2
-        except OSError as e:
-            print("%s error %s - stopping" % (vid, e))
-            return 2
+        if all(t is None for t in texts):
+            err += 1
+            print("%s error (archive.org did not answer)" % vid, flush=True)
+            continue
+        parsed = [parse_cdx(t) for t in texts if t]
+        caps, digs = sum(p[0] for p in parsed), max(p[1] for p in parsed)
         n, c1, c2 = n + 1, c1 + (caps > 0), c2 + (digs > 1)
         print("%s captures=%d distinct_images_max=%d" % (vid, caps, digs), flush=True)
-        time.sleep(1.0)
-    print("videos %d | with >=1 capture %d | with >=2 distinct images under one URL %d" % (n, c1, c2))
+    print("answered %d (errors %d) | with >=1 capture %d | with >=2 distinct images under one URL %d" % (n, err, c1, c2))
     return 0
 
 
