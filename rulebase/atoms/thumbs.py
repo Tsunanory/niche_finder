@@ -8,7 +8,9 @@ Public CDN i.ytimg.com only, anonymous, <= 2 req/s, one connection. Stops on 403
   python3 rulebase/atoms/thumbs.py wayback <video_id> [...]                            # Wayback CDX, no Pillow needed at call time
 Tests: uv run --with pillow --with numpy python -m unittest discover -s rulebase/atoms -p 'test_thumbs.py' -v
 """
+import io
 import os
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -124,3 +126,57 @@ def reuse(rows):
         out[r["video_id"]] = (group.get(r["video_id"], ""), hamming(prev, r["phash"]) if prev else "")
         last[r["channel_id"]] = r["phash"]
     return out
+
+
+OCR_WIDTH, OCR_MIN_CONF, OCR_MIN_ALNUM = 640, 60.0, 2   # words under 2 letters/digits ("I", "|") are OCR noise on photos
+FLAT_EDGE = 0.5                                          # mean gradient (grey levels/px) below this = no layout
+
+
+def text_atoms(im):
+    """has_text / text_share from tesseract word boxes (conf >= 60). Any tesseract problem -> blanks (never 0)."""
+    im = im.convert("RGB")
+    if im.width > OCR_WIDTH:
+        im = im.resize((OCR_WIDTH, round(im.height * OCR_WIDTH / im.width)), Image.LANCZOS)
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    try:
+        r = subprocess.run(["tesseract", "stdin", "stdout", "--psm", "11", "tsv"], input=buf.getvalue(),
+                           capture_output=True, timeout=30, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
+    except (OSError, subprocess.TimeoutExpired):
+        return {"has_text": "", "text_share": ""}
+    if r.returncode:
+        return {"has_text": "", "text_share": ""}
+    area, words = 0, 0
+    for line in r.stdout.decode("utf-8", "replace").splitlines()[1:]:
+        f = line.split("\t")
+        if len(f) < 12 or f[0] != "5":
+            continue
+        try:
+            conf, w, h = float(f[10]), int(f[8]), int(f[9])
+        except ValueError:
+            continue
+        if conf >= OCR_MIN_CONF and sum(c.isalnum() for c in f[11]) >= OCR_MIN_ALNUM:
+            words += 1
+            area += w * h
+    return {"has_text": int(words > 0), "text_share": round(min(1.0, area / (im.width * im.height)), 4)}
+
+
+def layout(im):
+    """center | thirds | full-bleed | split from where gradient (edge) mass sits across vertical thirds L/C/R of the frame.
+    split: L>=.33, R>=.33, C<=.25 (two blobs, empty middle); center: C>=.45; thirds: max(L,R)>=.45; else full-bleed.
+    Flat image (mean gradient < FLAT_EDGE) -> "". Heuristic thresholds, labelled as such in the report."""
+    g = np.asarray(im.convert("L").resize((160, 90), Image.BOX), dtype=np.float64)
+    gy, gx = np.gradient(g)
+    mag = np.hypot(gx, gy)
+    if mag.mean() < FLAT_EDGE:
+        return ""
+    col = mag.sum(axis=0)
+    lo, hi = len(col) // 3, 2 * len(col) // 3
+    L, C, R = (col[:lo].sum() / col.sum(), col[lo:hi].sum() / col.sum(), col[hi:].sum() / col.sum())
+    if L >= 0.33 and R >= 0.33 and C <= 0.25:
+        return "split"
+    if C >= 0.45:
+        return "center"
+    if max(L, R) >= 0.45:
+        return "thirds"
+    return "full-bleed"

@@ -166,5 +166,59 @@ class TestPhashReuse(unittest.TestCase):
         self.assertEqual(out["a1"][0], "g2")   # 2 members
 
 
+def canvas(draw_fn, bg=(0, 0, 0), w=640, h=360):
+    im = Image.new("RGB", (w, h), bg)
+    draw_fn(ImageDraw.Draw(im), w, h)
+    return im
+
+
+def box_at(cx, w_frac=0.14):
+    """White outlined box (lots of edges) centred at x = cx * width."""
+    def f(d, w, h):
+        half = int(w * w_frac / 2)
+        d.rectangle((int(cx * w) - half, h // 4, int(cx * w) + half, 3 * h // 4), outline=(255, 255, 255), width=6)
+    return f
+
+
+@unittest.skipUnless(shutil.which("tesseract"), "tesseract not installed")
+class TestText(unittest.TestCase):
+    def test_big_text_is_found(self):
+        def f(d, w, h):
+            d.text((30, 120), "LOSE CONTROL", fill=(0, 0, 0), font=ImageFont.load_default(size=70))
+        a = thumbs.text_atoms(canvas(f, bg=(255, 255, 255)))
+        self.assertEqual(a["has_text"], 1)
+        self.assertTrue(0.02 < a["text_share"] < 0.6, a)
+
+    def test_plain_gradient_has_no_text(self):
+        g = np.tile(np.linspace(0, 255, 640, dtype=np.uint8), (360, 1))
+        a = thumbs.text_atoms(Image.fromarray(g).convert("RGB"))
+        self.assertEqual((a["has_text"], a["text_share"]), (0, 0))
+
+
+class TestLayout(unittest.TestCase):
+    def test_centre_box(self):
+        self.assertEqual(thumbs.layout(canvas(box_at(0.5))), "center")
+
+    def test_left_third_box(self):
+        self.assertEqual(thumbs.layout(canvas(box_at(1 / 6))), "thirds")
+
+    def test_right_third_box(self):
+        self.assertEqual(thumbs.layout(canvas(box_at(5 / 6))), "thirds")
+
+    def test_two_boxes_split(self):
+        def f(d, w, h):
+            box_at(1 / 6)(d, w, h)
+            box_at(5 / 6)(d, w, h)
+        self.assertEqual(thumbs.layout(canvas(f)), "split")
+
+    def test_detail_everywhere_is_full_bleed(self):
+        rng = np.random.default_rng(0)
+        im = Image.fromarray(rng.integers(0, 256, (360, 640, 3), dtype=np.uint8))
+        self.assertEqual(thumbs.layout(im), "full-bleed")
+
+    def test_flat_colour_has_no_layout(self):
+        self.assertEqual(thumbs.layout(solid((10, 20, 30), 640, 360)), "")
+
+
 if __name__ == "__main__":
     unittest.main()
