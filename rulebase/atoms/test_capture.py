@@ -221,6 +221,89 @@ class DataDir(unittest.TestCase):
                 self.assertFalse(w.called)
 
 
+YT = "https://www.youtube.com"
+
+
+class Collector(Tmp):
+    """Owner rule 2026-10-21: no YouTube access from this Mac or any home-network device; only a remote collector may run."""
+
+    def host(self, name, remote="1"):
+        env = {k: v for k, v in os.environ.items() if k != capture.REMOTE_ENV}
+        if remote is not None:
+            env[capture.REMOTE_ENV] = remote
+        p1 = mock.patch.dict(os.environ, env, clear=True)
+        p2 = mock.patch.object(capture.socket, "gethostname", return_value=name)
+        p1.start(), p2.start()
+        self.addCleanup(p1.stop), self.addCleanup(p2.stop)
+
+    def test_needs_the_env_flag(self):
+        for flag in (None, "", "0", "true", "yes", "11"):
+            self.host("collector-01", remote=flag)
+            self.assertIn(capture.REMOTE_ENV, capture.collector_refusal(YT) or "", flag)
+
+    def test_denied_and_home_network_hosts(self):
+        for name in ("MacBookAir.lan", "macbookair.LAN", "tsunanory", "TSUNANORY", "Ivans-Mac-mini.local", "ivans-mac-mini.LOCAL",
+                     "bee", "Bee", "ivans-mac-mini", "macbookair", "someone-else.lan", "printer.local", "bee.lan", ""):
+            self.host(name)
+            self.assertIsNotNone(capture.collector_refusal(YT), name)
+
+    def test_remote_hosts_pass(self):
+        for name in ("collector-01", "vps-12345.example.com", "bee-server", "ip-10-0-0-5.ec2.internal"):
+            self.host(name)
+            self.assertIsNone(capture.collector_refusal(YT), name)
+
+    def test_loopback_is_always_allowed_for_offline_tests(self):
+        self.host("MacBookAir.lan", remote=None)
+        for url in ("http://127.0.0.1:8000/watch?v=a", "http://localhost:1/x", "http://[::1]:5/"):
+            self.assertIsNone(capture.collector_refusal(url), url)
+
+    def test_run_refuses_with_exit_3_before_any_browser_or_file(self):
+        RunLoop.sample(self, ["a"])
+        self.host("MacBookAir.lan", remote=None)
+        args = RunLoop.args(self, base_url=YT)
+        err = io.StringIO()
+        with mock.patch.object(capture, "browser_session") as b, mock.patch("sys.stderr", err):
+            with self.assertRaises(SystemExit) as cm:
+                capture.cmd_run(args, analyze=object())
+        self.assertEqual(cm.exception.code, 3)
+        self.assertFalse(b.called)
+        self.assertIn("remote collector", err.getvalue())
+        self.assertFalse((capture.DATA_DIR / "capture.log").exists())
+        self.assertFalse((capture.DATA_DIR / "YT_STOP").exists())
+
+    def test_run_still_needs_go_on_a_remote_collector(self):
+        RunLoop.sample(self, ["a"])
+        self.host("collector-01")
+        with mock.patch.object(capture, "browser_session") as b:
+            self.assertEqual(capture.cmd_run(RunLoop.args(self, base_url=YT, go=None), analyze=object()), 2)
+        self.assertFalse(b.called)
+
+    def test_run_proceeds_on_a_remote_collector_with_go(self):
+        RunLoop.sample(self, ["a"])
+        self.host("collector-01")
+        sessions = mock.MagicMock()
+        sessions.return_value.__enter__.return_value = (None, None)
+        with mock.patch.object(capture, "browser_session", sessions), mock.patch.object(capture, "process_video", return_value="ok") as pv:
+            self.assertEqual(capture.cmd_run(RunLoop.args(self, base_url=YT), analyze=object()), 0)
+        self.assertEqual(pv.call_args[0][3], f"{YT}/watch?v=a")
+
+    def test_process_video_cannot_be_used_to_bypass_the_gate(self):
+        self.host("MacBookAir.lan", remote=None)
+        page = mock.MagicMock()
+        with self.assertRaises(SystemExit) as cm:
+            capture.process_video(page, {"video_id": "a", "channel_id": "c"}, object(), f"{YT}/watch?v=a")
+        self.assertEqual(cm.exception.code, 3)
+        self.assertFalse(page.goto.called)
+
+    def test_main_run_refuses_from_the_command_line(self):
+        self.host("MacBookAir.lan", remote=None)
+        with mock.patch.object(capture, "browser_session") as b:
+            with self.assertRaises(SystemExit) as cm:
+                capture.main(["run", "--go", "box"])
+        self.assertEqual(cm.exception.code, 3)
+        self.assertFalse(b.called)
+
+
 class Guards(Tmp):
     def test_wall_reason(self):
         for url, status, want in [("https://www.google.com/sorry/index?x=1", 200, "sorry"), ("https://consent.youtube.com/m?x", 200, "consent"),
