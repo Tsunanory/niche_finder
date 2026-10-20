@@ -3,7 +3,7 @@ id: R-title-0004
 facet: title
 scope: music
 tags: [thanksgiving]
-statement: "Name the evening, not the holiday: 'A Quiet Thanksgiving Evening'"
+statement: "Lead with the evening or moment and name the holiday once: 'A Quiet Evening Before Thanksgiving'"
 lever: [none]
 direction: set
 value: "name the evening"
