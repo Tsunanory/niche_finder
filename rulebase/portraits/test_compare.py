@@ -1,7 +1,11 @@
 """Tests for compare.py — synthetic fixtures only (helpers come from test_portrait)."""
 import json
+import os
 import re
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 
 import compare
 from test_portrait import Tmp, mk, write_atoms
@@ -325,6 +329,39 @@ class TestKeywords(CompareBase):
         self.assertNotIn("workout", text)           # the gym channel is a singleton: no group section
         for ln in window_lines(text):
             self.assertRegex(ln, r"\d+/\d+", ln)
+
+
+class TestCli(CompareBase):
+    def run_cli(self, *args, uploads=None):
+        cmd = [sys.executable, str(Path(compare.__file__)), "--no-check", *args]
+        if uploads:
+            cmd += ["--uploads", str(uploads)]
+        out = subprocess.run(cmd, env={**os.environ, "RULEBASE_DATA": str(self.dir)}, capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return out
+
+    def test_cli_writes_the_section5_file_names(self):
+        meta = hit_world()
+        write_atoms(self.dir, meta)
+        out = self.dir / "compare"
+        self.run_cli("--lane", "L1", "--split", "hit")
+        self.run_cli("--lane", "L1", "--split", "channel", "--scope", "replicable")
+        self.run_cli("--lane", "L1", "--facet-cross")
+        self.run_cli("--lanes", "L1,L9", "--name", "two")
+        self.run_cli("--intersections")
+        self.run_cli("--intersections", "--scope", "replicable")
+        up = self.dir / "u.jsonl"
+        write_uploads(up, {"A": [(v["video_id"], "Rainy Night Jazz Cafe") for v in map(dict, meta) if v["channel_id"] == "A"]})
+        self.run_cli("--keywords", uploads=up)
+        self.assertEqual(sorted(os.listdir(out)), sorted([
+            "lane-L1-hit.md", "lane-L1-channel-replicable.md", "facet-cross-L1.md", "lanes-two.md", "intersections.md",
+            "intersections.csv", "intersections-replicable.md", "intersections-replicable.csv", "keywords.md"]))
+        self.assertIn("Known limits", (out / "lane-L1-hit.md").read_text())
+
+    def test_cli_needs_exactly_one_mode(self):
+        out = subprocess.run([sys.executable, str(Path(compare.__file__)), "--no-check"], capture_output=True, text=True,
+                             env={**os.environ, "RULEBASE_DATA": str(self.dir)})
+        self.assertNotEqual(out.returncode, 0)
 
 
 if __name__ == "__main__":

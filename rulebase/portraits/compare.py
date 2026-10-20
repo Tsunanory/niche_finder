@@ -4,11 +4,13 @@
     python3 rulebase/portraits/compare.py --lane L --split hit|channel [--scope all|replicable]
     python3 rulebase/portraits/compare.py --keywords | --lanes a,b,c | --intersections | --facet-cross --lane L
 """
+import argparse
 import csv
 import io
 import json
 import math
 import re
+import sys
 from collections import Counter, defaultdict
 from itertools import combinations, product
 
@@ -527,3 +529,61 @@ def render_keywords(ctx, uploads_path, thr=0.3, max_groups=25, facet_min=3):
     if len(multi) > max_groups:
         out.append(f"{len(multi) - max_groups} more groups not shown (smallest).")
     return "\n".join(out) + "\n"
+
+
+# ------------------------------------------------------------------------------------------------------ CLI
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Portrait comparisons (contract §5); choose exactly one mode")
+    ap.add_argument("--lane", help="lane id (decision_group) for --split and --facet-cross")
+    ap.add_argument("--split", choices=["hit", "channel"], help="hit vs non-hit videos, or top vs bottom third of channels")
+    ap.add_argument("--keywords", action="store_true", help="group channels across lanes by title-token overlap")
+    ap.add_argument("--lanes", help="comma-separated lane ids, one column per lane")
+    ap.add_argument("--name", help="file name part for --lanes (default: the lane ids joined by +)")
+    ap.add_argument("--intersections", action="store_true", help="lane × season × function × mood pairs and triples")
+    ap.add_argument("--facet-cross", action="store_true", help="2×2 hit tables of binary flags (needs --lane)")
+    ap.add_argument("--scope", choices=["all", "replicable"], default="all",
+                    help="replicable = target + ai_original only (file names get a -replicable suffix)")
+    ap.add_argument("--uploads", default=str(DATA_DIR.parent / "uploads-2026-10-15.jsonl"),
+                    help="uploads jsonl, read-only, only for --keywords titles")
+    ap.add_argument("--no-check", action="store_true", help="skip the §3 expected-values check (synthetic data only)")
+    a = ap.parse_args(argv)
+    if sum([bool(a.split), a.keywords, bool(a.lanes), a.intersections, a.facet_cross]) != 1:
+        ap.error("choose exactly one of --split, --keywords, --lanes, --intersections, --facet-cross")
+    if (a.split or a.facet_cross) and not a.lane:
+        ap.error("--lane is required for --split and --facet-cross")
+    videos, sources = portrait.load_table(DATA_DIR)
+    print(f"DATA_DIR {DATA_DIR}")
+    portrait.print_sources(sources)
+    if not a.no_check:
+        try:
+            portrait.check_expected(videos)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 3
+    ctx = make_ctx(videos, sources, a.scope)
+    suf = "-replicable" if a.scope == "replicable" else ""
+    out = DATA_DIR / "compare"
+    files = {}
+    if a.split == "hit":
+        files[f"lane-{a.lane}-hit{suf}.md"] = render_split_hit(ctx, a.lane)
+    elif a.split == "channel":
+        files[f"lane-{a.lane}-channel{suf}.md"] = render_split_channel(ctx, a.lane)
+    elif a.keywords:
+        files[f"keywords{suf}.md"] = render_keywords(ctx, a.uploads)
+    elif a.lanes:
+        lanes = [x for x in a.lanes.split(",") if x]
+        files[f"lanes-{a.name or '+'.join(lanes)}{suf}.md"] = render_lanes(ctx, lanes)
+    elif a.intersections:
+        text, rows = render_intersections(ctx)
+        files[f"intersections{suf}.md"] = text
+        files[f"intersections{suf}.csv"] = intersections_csv(rows)
+    else:
+        files[f"facet-cross-{a.lane}{suf}.md"] = render_facet_cross(ctx, a.lane)
+    for name, text in files.items():
+        portrait.atomic_write(out / name, text)
+        print(f"wrote {out / name}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
