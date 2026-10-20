@@ -1,0 +1,105 @@
+RULE re-applied to 12026 rows (window = eligible and 7 <= age_days <= 30; hit = views >= 10000): rows that disagree with the stored window/hit columns: 0
+BASELINE replicable corpus: window 2022 hits 294 = 14.5 % (294/2022; 95 % CI 13.1-16.1); premiere-proxy 278 (hits 55); premiere-free 1744 (hits 239) = 13.7 % (239/1744; 95 % CI 12.2-15.4)
+LANE REPLICABLE: uploads 281 eligible 245 window 82 hits 27 = 32.9 % (27/82; 95 % CI 23.7-43.7)
+LANE REPLICABLE premiere-proxy: 57 of 82 window videos, hits 25/57 = 43.9 % (25/57; 95 % CI 31.8-56.7)
+LANE REPLICABLE premiere-free: window 25 hits 2/25 = 8.0 % (2/25; 95 % CI 2.2-25.0); replicable premiere-free baseline 13.7 % (239/1744; 95 % CI 12.2-15.4)
+LANE ALL channels (reference, not replicable): window 103 hits 27; premiere-proxy 57 (hits 25); premiere-free 46 (hits 2)
+  content_origin ai_original (reference, not replicable unless ai_original): channels 5, window 82, hits 27
+  content_origin style_of_artists (reference, not replicable unless ai_original): channels 1, window 4, hits 0
+  content_origin unknown (reference, not replicable unless ai_original): channels 2, window 17, hits 0
+CHANNEL A (id-A): window 21 hits 15; premiere-proxy 20 (hits 14); premiere-free 1 (hits 1); with tracklist 9 (hits 5), without 12 (hits 10); publish hours UTC 08,15; eligible 46 of which premiere-proxy 45
+CHANNEL B (id-B): window 23 hits 11; premiere-proxy 23 (hits 11); premiere-free 0 (hits 0); with tracklist 15 (hits 9), without 8 (hits 2); publish hours UTC 00; eligible 69 of which premiere-proxy 69
+CHANNEL C (id-C): window 23 hits 1; premiere-proxy 0 (hits 0); premiere-free 23 (hits 1); with tracklist 0 (hits 0), without 23 (hits 1); publish hours UTC 18; eligible 83 of which premiere-proxy 0
+CHANNEL D (id-D): window 15 hits 0; premiere-proxy 14 (hits 0); premiere-free 1 (hits 0); with tracklist 1 (hits 0), without 14 (hits 0); publish hours UTC 08,15; eligible 46 of which premiere-proxy 45
+CHANNEL E (id-E): window 0 hits 0; premiere-proxy 0 (hits 0); premiere-free 0 (hits 0); with tracklist 0 (hits 0), without 0 (hits 0); publish hours UTC -; eligible 1 of which premiere-proxy 0
+LEAVE-OUT all channels: window 82 hits 27 = 32.9 % (27/82; 95 % CI 23.7-43.7); premiere-free 25 hits 2
+LEAVE-OUT without A: window 61 hits 12 = 19.7 % (12/61; 95 % CI 11.6-31.3); premiere-free 24 hits 1
+LEAVE-OUT without B: window 59 hits 16 = 27.1 % (16/59; 95 % CI 17.4-39.6); premiere-free 25 hits 2
+LEAVE-OUT without A and B: window 38 hits 1 = 2.6 % (1/38; 95 % CI 0.5-13.5); premiere-free 24 hits 1
+HITS A+B: 26 of 27; baseline for comparison 14.5 % (294/2022; 95 % CI 13.1-16.1)
+PREMIERE outside the lane (replicable): premiere-proxy hits 30/221 = 13.6 % (30/221; 95 % CI 9.7-18.7) vs premiere-free hits 237/1719 = 13.8 % (237/1719; 95 % CI 12.2-15.5)
+PREMIERE inside the lane (replicable): premiere-proxy hits 25/57 vs premiere-free hits 2/25; premiere-free videos outside channel C: 2
+PREMIERE by lane (replicable lanes with >= 3 premiere-proxy window videos): lane | window | premiere-proxy n | its hits | others n | its hits | channels with a premiere-proxy video
+  night_cozy_instrumental_jazz | 82 | 57 | 25 | 25 | 2 | 3
+  quiet_instrumental_reading | 153 | 46 | 9 | 107 | 28 | 2
+  electronic_dance | 141 | 31 | 0 | 110 | 8 | 2
+  folk_oldtime_gospel | 44 | 22 | 4 | 22 | 0 | 1
+  blues | 113 | 22 | 1 | 91 | 12 | 1
+  world_meditative_trance | 31 | 18 | 3 | 13 | 3 | 1
+  mediterranean_flamenco_guitar | 31 | 18 | 1 | 13 | 3 | 1
+  violin_house | 18 | 16 | 8 | 2 | 2 | 1
+  vintage_country_instrumental | 52 | 14 | 0 | 38 | 6 | 1
+  smooth_jazz_instrumental_rnb | 84 | 11 | 0 | 73 | 8 | 1
+  bedroom_dark_rnb | 82 | 10 | 0 | 72 | 32 | 1
+  vintage_scenes_1950s | 60 | 5 | 0 | 55 | 3 | 1
+  relax_ambient | 55 | 4 | 3 | 51 | 3 | 1
+  gothic_industrial_metal | 42 | 3 | 1 | 39 | 1 | 1
+FUNCTION tags in lane window videos: tag | tagged n hits | premiere-free tagged n hits | untagged n hits | premiere-free untagged n hits | per channel tagged n/hits (untagged n/hits)
+  relax | 80 27 = 33.8 % | 24 2 | 2 0 = 0.0 % | 1 0 | A 21/15 (0/0); B 23/11 (0/0); C 22/1 (1/0); D 14/0 (1/0); E 0/0 (0/0)
+    leave-out without A: tagged 59 hits 12 = 20.3 %; untagged 2 hits 0 = 0.0 %
+    leave-out without B: tagged 57 hits 16 = 28.1 %; untagged 2 hits 0 = 0.0 %
+    leave-out without A and B: tagged 36 hits 1 = 2.8 %; untagged 2 hits 0 = 0.0 %
+  late_night | 69 26 = 37.7 % | 12 1 | 13 1 = 7.7 % | 13 1 | A 21/15 (0/0); B 23/11 (0/0); C 10/0 (13/1); D 15/0 (0/0); E 0/0 (0/0)
+    leave-out without A: tagged 48 hits 11 = 22.9 %; untagged 13 hits 1 = 7.7 %
+    leave-out without B: tagged 46 hits 15 = 32.6 %; untagged 13 hits 1 = 7.7 %
+    leave-out without A and B: tagged 25 hits 0 = 0.0 %; untagged 13 hits 1 = 7.7 %
+  sleep | 57 26 = 45.6 % | 3 1 | 25 1 = 4.0 % | 22 1 | A 20/15 (1/0); B 23/11 (0/0); C 1/0 (22/1); D 13/0 (2/0); E 0/0 (0/0)
+    leave-out without A: tagged 37 hits 11 = 29.7 %; untagged 24 hits 1 = 4.2 %
+    leave-out without B: tagged 34 hits 15 = 44.1 %; untagged 25 hits 1 = 4.0 %
+    leave-out without A and B: tagged 14 hits 0 = 0.0 %; untagged 24 hits 1 = 4.2 %
+  rain_cozy | 40 17 = 42.5 % | 1 0 | 42 10 = 23.8 % | 24 2 | A 8/6 (13/9); B 23/11 (0/0); C 1/0 (22/1); D 8/0 (7/0); E 0/0 (0/0)
+    leave-out without A: tagged 32 hits 11 = 34.4 %; untagged 29 hits 1 = 3.4 %
+    leave-out without B: tagged 17 hits 6 = 35.3 %; untagged 42 hits 10 = 23.8 %
+    leave-out without A and B: tagged 9 hits 0 = 0.0 %; untagged 29 hits 1 = 3.4 %
+  study | 24 10 = 41.7 % | 8 1 | 58 17 = 29.3 % | 17 1 | A 7/6 (14/9); B 7/3 (16/8); C 7/1 (16/0); D 3/0 (12/0); E 0/0 (0/0)
+    leave-out without A: tagged 17 hits 4 = 23.5 %; untagged 44 hits 8 = 18.2 %
+    leave-out without B: tagged 17 hits 7 = 41.2 %; untagged 42 hits 9 = 21.4 %
+    leave-out without A and B: tagged 10 hits 1 = 10.0 %; untagged 28 hits 0 = 0.0 %
+  work_focus | 20 5 = 25.0 % | 11 1 | 62 22 = 35.5 % | 14 1 | A 1/1 (20/14); B 8/3 (15/8); C 11/1 (12/0); D 0/0 (15/0); E 0/0 (0/0)
+    leave-out without A: tagged 19 hits 4 = 21.1 %; untagged 42 hits 8 = 19.0 %
+    leave-out without B: tagged 12 hits 2 = 16.7 %; untagged 47 hits 14 = 29.8 %
+    leave-out without A and B: tagged 11 hits 1 = 9.1 %; untagged 27 hits 0 = 0.0 %
+REVERSE of sleep (no sleep tag): window 25 hits 1; of these from channel C 22
+FUNCTION tags with no lane window video (replicable): baby_sleep, cleaning, date_night, driving, gaming, party, spa_massage, workout
+SEASON-tagged lane window videos (replicable, atoms_meta.season non-empty): 0 of 82
+PAIRS age-matched (rule above): 14 pairs (lane-hit.md prints 14), unpaired hits 13; pairs by channel: A 5, B 8, C 1, D 0, E 0
+  pairs with tag study: hit side 6/14, partner side 2/14
+    study by channel A: hit side 3/5, partner side 1/5
+    study by channel B: hit side 2/8, partner side 1/8
+    study by channel C: hit side 1/1, partner side 0/1
+  pairs with tag rain_cozy: hit side 10/14, partner side 11/14
+  pairs with tag sleep: hit side 13/14, partner side 12/14
+  pairs with tag work_focus: hit side 4/14, partner side 5/14
+  pairs with tag late_night: hit side 13/14, partner side 14/14
+  pairs with tracklist: hit side 11/14, partner side 9/14
+TRACKLIST pooled (replicable window): with 25 (hits 14), without 57 (hits 13); tracklist videos that are premiere-proxy: 25 of 25
+DURATION channel A: 105-135 min 21/15
+TITLE LENGTH channel A: min 79 median 89 max 96 chars (window videos)
+DURATION channel B: <75 min 13/5; 75-105 min 10/6
+TITLE LENGTH channel B: min 79 median 84 max 94 chars (window videos)
+DURATION channel C: 105-135 min 23/1
+TITLE LENGTH channel C: min 78 median 91 max 99 chars (window videos)
+DURATION channel D: <75 min 1/0; 75-105 min 4/0; 105-135 min 6/0; >=135 min 4/0
+TITLE LENGTH channel D: min 80 median 86 max 96 chars (window videos)
+TITLE TEMPLATE distinct values in lane window videos: 78 of 82 videos; among hit videos: 27 of 27
+PREMIERE share of eligible videos per channel: A 45/46, B 69/69, C 0/83, D 45/46, E 0/1; median over the 5 channels 0.9783; pooled over eligible videos 159/245
+MOOD happy share of eligible videos per channel: A 0/46, B 0/69, C 0/83, D 0/46, E 1/1; mean over the 5 channels 0.2000 (lane leaf axes.mood.happy is 0.2)
+DURATION median minutes of eligible videos per channel: A 122.0917, B 60.1333, C 125.8667, D 94.8917, E 21.6000; median over channels 94.8917 (lane leaf 94.8917)
+FUNCTION tags absent from the lane, counted in the replicable window videos of ALL lanes: tag | videos | hits | lanes
+  baby_sleep | 0 | 0 | 0
+  cleaning | 0 | 0 | 0
+  date_night | 4 | 0 | 2
+  driving | 73 | 6 | 11
+  gaming | 2 | 0 | 1
+  party | 31 | 6 | 6
+  spa_massage | 5 | 1 | 1
+  workout | 23 | 4 | 3
+ELIGIBILITY lane replicable uploads 281: not eligible 36, of which duration under 1200 s 36
+MOOD tags in lane window videos (replicable): calm 10 videos, hits 2; dreamy 3 videos, hits 1; no mood tag 70 videos, hits 24
+LEAVE-OUT weakest channel D: window 67 hits 27 = 40.3 % (27/67; 95 % CI 29.4-52.3); premiere-free 24 hits 2
+  without weakest channel D, tag relax: tagged 66 hits 27 = 40.9 %; untagged 1 hits 0 = 0.0 %
+  without weakest channel D, tag late_night: tagged 54 hits 26 = 48.1 %; untagged 13 hits 1 = 7.7 %
+  without weakest channel D, tag sleep: tagged 44 hits 26 = 59.1 %; untagged 23 hits 1 = 4.3 %
+  without weakest channel D, tag rain_cozy: tagged 32 hits 17 = 53.1 %; untagged 35 hits 10 = 28.6 %
+  without weakest channel D, tag study: tagged 21 hits 10 = 47.6 %; untagged 46 hits 17 = 37.0 %
+  without weakest channel D, tag work_focus: tagged 20 hits 5 = 25.0 %; untagged 47 hits 22 = 46.8 %
