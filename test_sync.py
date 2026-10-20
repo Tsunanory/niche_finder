@@ -42,18 +42,20 @@ def url(letter):
     return "https://www.youtube.com/channel/" + cid(letter)
 
 
-def add_snapshot(con, at, letter, *, link=None, subs=2500, age=20, videos=1, old=False, top=90000, shorts=None, created=None):
+def add_snapshot(con, at, letter, *, link=None, subs=2500, age=20, videos=1, old=False, top=90000, shorts=None, created=None,
+                 views=None):
     """One snapshot of channel `letter` in the run `at`. A young channel was created `age` days before the run; an
     old one 200 days before it and its first long video `age` days before it; `created` (days before the run) overrides
-    both. `top`: the views of its top video (more than its subscribers: no "*"); `shorts`: its Shorts (None: unknown)."""
+    both. `top`: the views of its top video (more than its subscribers: no "*"); `shorts`: its Shorts (None: unknown); `views`: the channel's total views (None: unknown)."""
     run_at = finder.stamp(at)
     con.execute("INSERT OR IGNORE INTO runs (run_at, complete) VALUES (?, 1)", (run_at,))
     created = finder.stamp(at - timedelta(days=created if created is not None else 200 if old else age))
     first_long = finder.stamp(at - timedelta(days=age))
     con.execute("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views, top_title,"
-                " top_published_at, source, white, videos, oldest_at, shorts) VALUES (?, ?, ?, ?, ?, ?, 't', ?, ?, NULL, ?, ?, ?)",
+                " top_published_at, source, white, videos, oldest_at, shorts, channel_views)"
+                " VALUES (?, ?, ?, ?, ?, ?, 't', ?, ?, NULL, ?, ?, ?, ?)",
                 (run_at, cid(letter), link or url(letter), subs, created, top, first_long, finder.FROM_SEARCH, videos,
-                 first_long, shorts))
+                 first_long, shorts, views))
 
 
 def make_db(path, *snapshots):
@@ -243,7 +245,7 @@ class AllChannelsTabTest(unittest.TestCase):
         self.assertIn("SHORTS_PER_VIDEO", " ".join(finder.COLUMN_HELP["anomalies"]["Всего видео"]))
         self.assertIn("90", finder.COLUMN_HELP["anomalies"]["*"][1])
         self.assertIn("SHORTS_PER_VIDEO", finder.COLUMN_HELP["help"]["Вкладка"][1])
-        self.assertIn("Отсеяны правилами: шортсы, старые со «*» (не показаны)", finder.COLUMN_HELP["sync"]["Что"][1])
+        self.assertIn("Отсеяны правилами: шортсы, старые со «*», накрутка (не показаны)", finder.COLUMN_HELP["sync"]["Что"][1])
         self.assertIn("left_out", finder.__doc__)
 
     def test_the_help_says_what_each_kind_of_tab_holds(self):
@@ -332,6 +334,19 @@ class LeftOutTest(unittest.TestCase):
     def test_shorts_without_a_count_of_long_videos_are_no_reason(self):
         tabs, _ = self.shown((NOW, "N", {"videos": None, "shorts": 5}))  # a row of before v4 that fill_shorts gave a count
         self.assertEqual(tabs[ALL], {url("N")})
+
+    def test_fewer_than_50_channel_views_per_subscriber_is_on_no_tab(self):
+        tabs, run = self.shown((NOW, "B", {"subs": 5000, "views": 249_999}),  # bought or bot subscribers
+                               (NOW, "E", {"subs": 5000, "views": 250_000}),  # 50 to 1: stays
+                               (NOW, "U", {"subs": 5000, "views": None}))  # unknown: no reason
+        self.assertEqual(tabs[ALL], {url("E"), url("U")})
+        self.assertEqual(tabs["Аномалии 1"], {url("E"), url("U")})
+        self.assertEqual(run, {url(letter) for letter in "BEU"})
+
+    def test_the_views_per_subscriber_is_a_setting(self):
+        with mock.patch.object(finder, "MIN_VIEWS_PER_SUB", 10):
+            tabs, _ = self.shown((NOW, "B", {"subs": 5000, "views": 49_999}), (NOW, "E", {"subs": 5000, "views": 50_000}))
+        self.assertEqual(tabs[ALL], {url("E")})
 
     def test_the_rules_read_the_latest_snapshot(self):
         tabs, _ = self.shown((NOW - timedelta(days=1), "A", {"videos": 10, "shorts": 30}),
@@ -980,7 +995,7 @@ class SyncOkTest(SyncCase):
         self.assertEqual([r[0] for r in sync["rows"][1:]],
                          ["Состояние", "Проверено", "Последняя удачная выгрузка", "Каналов в базе", "Каналов в таблице",
                           "Из них на вкладках «Аномалии 1–4»", "В чёрном списке каналов (не показаны)",
-                          "Отсеяны правилами: шортсы, старые со «*» (не показаны)", "Прогон",
+                          "Отсеяны правилами: шортсы, старые со «*», накрутка (не показаны)", "Прогон",
                           "Следующая отметка не позже"])
         self.assertEqual(len(sync["notes"]), 2)
         self.assertTrue(all(len(r) == 2 for r in sync["rows"]))
@@ -1143,7 +1158,7 @@ class SyncOkTest(SyncCase):
         self.assertEqual((state["channels_in_db"], state["channels_in_sheet"], state["banned"], state["left_out"]),
                          (5, 2, 1, 2))
         status = status_of(self.sheet.calls[-1])
-        self.assertEqual(status["Отсеяны правилами: шортсы, старые со «*» (не показаны)"], "2")
+        self.assertEqual(status["Отсеяны правилами: шортсы, старые со «*», накрутка (не показаны)"], "2")
         self.assertEqual(self.sheet.tabs[ALL], {url("A").casefold(), url("B").casefold()})
 
     def test_the_count_of_the_rules_is_taken_from_the_latest_snapshots_not_by_subtraction(self):

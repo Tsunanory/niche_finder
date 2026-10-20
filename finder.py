@@ -59,9 +59,11 @@ their long videos, in four tabs by age and by how many long videos they have, an
   more days before the run of its snapshot. "Все каналы" holds EVERY channel ever found in its latest snapshot (same
   columns, same order), minus the black list of channels, whatever its age or its number of long videos: a channel of 400
   videos, or a row of before v4, fits none of the four tabs and is only there. The four tabs are the part of it that
-  their rules take. The owner's rules of 2026-10-16 (left_out) take two kinds of channel off all five, never off the
-  run sheets: one with more Shorts than long videos (SHORTS_PER_VIDEO; the "Shorts" tab, one unit per saved channel, and
-  fill_shorts reads it once for the rows of before), and an old one with the "*" (more subscribers than top-video views).
+  their rules take. The owner's rules (left_out) take three kinds of channel off all five, never off the run sheets:
+  one with more Shorts than long videos (SHORTS_PER_VIDEO; the "Shorts" tab, one unit per saved channel, and
+  fill_shorts reads it once for the rows of before), an old one with the "*" (more subscribers than top-video views),
+  both 2026-10-16, and one with fewer total views than MIN_VIEWS_PER_SUB per subscriber (2026-10-20: bought or bot
+  subscribers).
 - Crawl: after the search, the "featured channels" graph (channelSections.list, one unit per channel, no search quota)
   is walked outward from the channels the search found, CRAWL_DEPTH steps far, until the day's units are gone. Channels
   it meets that fit as above are saved as anomalies too, with the channel
@@ -219,6 +221,7 @@ MIN_SUBS = 1000
 MAX_VIDEOS = 270  # long videos (those of the "Videos" tab): a channel with this many or more does not fit
 FEW_VIDEOS = 30  # the tabs 1 and 3 hold the channels with at most this many
 SHORTS_PER_VIDEO = 1  # a channel with more Shorts than this many per long video is on no channel tab: «много шортсов и мало видео» (owner, 2026-10-16)
+MIN_VIEWS_PER_SUB = 50  # a channel with fewer total views than this many per subscriber is on no channel tab: bought or bot subscribers (owner, 2026-10-20)
 MAX_AGE_DAYS = 90
 MIN_DURATION = 1200  # 20 minutes; there is no upper limit
 MUSIC_CATEGORY = "10"
@@ -824,7 +827,7 @@ COLUMN_HELP = {
         "Вкладки": (
             "Номера вкладок «Аномалии 1–4», правилам которых подходит эта строка. Колонка есть только на листах запусков в файле "
             "аномалии.xlsx (в Google-таблицу листы запусков не уходят). Канала, которого нет в таблице по решению владельца "
-            "(Shorts больше, чем видео, или старый со «*»), нет и на этих вкладках, хотя номера здесь стоят.",
+            "(Shorts больше, чем видео, старый со «*» или накрутка: просмотров канала меньше 50 на подписчика), нет и на этих вкладках, хотя номера здесь стоят.",
             "1: молодой канал, до 30 видео. 2: молодой, до 269 видео. 3: старый канал с первым длинным видео моложе 90 дней, "
             "до 30 видео. 4: старый, до 269 видео. Канал с 30 видео и меньше стоит на двух вкладках, например «1, 2».",
             "Пусто у строк до версии v4 (нет числа видео): они не стоят ни на одной из вкладок «Аномалии 1–4», только на «Все каналы».",
@@ -1154,8 +1157,10 @@ COLUMN_HELP = {
             "Берётся из списка вкладок скрипта. «Все каналы» и четыре вкладки «Аномалии» устроены одинаково и описаны одной "
             "строкой на колонку. «Все каналы» это каждый найденный канал, какого бы он ни был возраста и сколько бы ни было "
             "у него видео; вкладки «Аномалии» это те из них, что подошли их правилам. На всех пяти нет каналов из чёрного "
-            "списка каналов и двух видов каналов по решению владельца (16.10.2026): у кого Shorts больше, чем видео на вкладке "
-            "«Видео» (SHORTS_PER_VIDEO=1), и старых (созданы 90 и больше дней назад) со «*». Листы запусков в файле хранят всех.",
+            "списка каналов и трёх видов каналов по решению владельца (16.10.2026 и 20.10.2026): у кого Shorts больше, чем видео на вкладке "
+            "«Видео» (SHORTS_PER_VIDEO=1), и старых (созданы 90 и больше дней назад) со «*»; и по решению 20.10.2026 каналов, у "
+            "которых всех просмотров канала меньше 50 на одного подписчика (MIN_VIEWS_PER_SUB=50): подписчики куплены или "
+            "боты. Листы запусков в файле хранят всех.",
             "Всегда заполнено.",
         ),
         "Колонка": (
@@ -1183,8 +1188,8 @@ COLUMN_HELP = {
         "Что": (
             "Название строки: что именно сообщает синхронизация.",
             "Десять строк по порядку: Состояние, Проверено, Последняя удачная выгрузка, Каналов в базе, Каналов в таблице, "
-            "Из них на вкладках «Аномалии 1–4», В чёрном списке каналов (не показаны), Отсеяны правилами: шортсы, старые со «*» "
-            "(не показаны), Прогон, Следующая отметка не позже.",
+            "Из них на вкладках «Аномалии 1–4», В чёрном списке каналов (не показаны), Отсеяны правилами: шортсы, старые со «*», "
+            "накрутка (не показаны), Прогон, Следующая отметка не позже.",
             "Всегда заполнено.",
         ),
         "Значение": (
@@ -1194,7 +1199,7 @@ COLUMN_HELP = {
             "(все каналы из базы, кроме чёрного списка и отсеянных правилами). Из них на вкладках «Аномалии 1–4»: сколько каналов "
             "подошло правилам хотя бы одной из четырёх вкладок. В чёрном списке каналов (не показаны): каналы из базы, которых в "
             "таблице нет по решению владельца. Отсеяны правилами: каналы из базы, у которых Shorts больше, чем видео, или старые "
-            "со «*» (канал из чёрного списка считается только там). Прогон: идёт ли сейчас поиск (finder.py или run_all.py). Следующая отметка не позже: к этому времени "
+            "со «*», или с накруткой: всех просмотров канала меньше 50 на подписчика (канал из чёрного списка считается только там). Прогон: идёт ли сейчас поиск (finder.py или run_all.py). Следующая отметка не позже: к этому времени "
             "синхронизация должна обновить вкладку снова; если время прошло, она остановилась. Времена: ГГГГ-ММ-ДД чч:мм и сдвиг от "
             "UTC (+0700) по часам компьютера, где она работает.",
             "Пусто у «Последней удачной выгрузки», пока не было ни одной.",
@@ -3115,13 +3120,16 @@ def left_out(s: dict, as_of: datetime | None = None) -> bool:
     """True for a channel whose latest snapshot `s` no channel tab shows (owner, 2026-10-16): more Shorts than
     SHORTS_PER_VIDEO per long video, or old with more subscribers than its top video has views (the "*"): its subscribers
     came from before, not from these videos. Old: created MAX_AGE_DAYS or more before `as_of` (the newest run of the
-    database), or before the run of `s` when that is later: a channel that no run checks again any more still ages. An
-    unknown count is no reason."""
+    database), or before the run of `s` when that is later: a channel that no run checks again any more still ages. Also
+    fewer total views than MIN_VIEWS_PER_SUB per subscriber (owner, 2026-10-20): bought or bot subscribers. An unknown
+    count is no reason."""
     many_shorts = s["shorts"] is not None and s["videos"] is not None and s["shorts"] > SHORTS_PER_VIDEO * s["videos"]
     seen = datetime.fromisoformat(s["run_at"])
     old_subs = (is_old(datetime.fromisoformat(s["first_video_at"]), max(seen, as_of) if as_of else seen)
                 and s["top_views"] is not None and s["top_views"] < s["subs"])
-    return many_shorts or old_subs
+    views = s.get("channel_views")  # not every snapshot dict the callers build carries it
+    few_views = views is not None and views < MIN_VIEWS_PER_SUB * s["subs"]
+    return many_shorts or old_subs or few_views
 
 
 def build_sheets(db: Path, white_order=(), *, now: datetime | None = None, phrases=(), blocked=None, banned=()) -> list:
@@ -3985,7 +3993,7 @@ def sync_status_sheet(state: dict) -> tuple:
             ["Каналов в таблице", number("channels_in_sheet")],
             ["Из них на вкладках «Аномалии 1–4»", number("channels_in_tabs")],
             ["В чёрном списке каналов (не показаны)", number("banned")],
-            ["Отсеяны правилами: шортсы, старые со «*» (не показаны)", number("left_out")],
+            ["Отсеяны правилами: шортсы, старые со «*», накрутка (не показаны)", number("left_out")],
             ["Прогон", "идёт" if state.get("finder_running") else "не идёт"],
             ["Следующая отметка не позже", when(state.get("next_expected_by"))]]
     return SYNC_TAB, SYNC_WIDTHS, rows

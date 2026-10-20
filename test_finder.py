@@ -1641,7 +1641,7 @@ class RunCase(unittest.TestCase):
             },
             channels={
                 "C_new": channel("C_new", 2500, "UU_new", video_count=12, title="New Lofi Channel",
-                                 custom_url="@newlofi", created="2026-08-20T10:00:00Z", views=123456),
+                                 custom_url="@newlofi", created="2026-08-20T10:00:00Z", views=1234560),
                 "C_old": channel("C_old", 50000, "UU_old", created="2025-01-01T00:00:00Z"),
                 "C_small": channel("C_small", 500, "UU_small"),
                 "C_hidden": channel("C_hidden", None, "UU_hidden", hidden=True, title="Hidden Subs Channel"),
@@ -2210,7 +2210,7 @@ class RunTest(RunCase):
             "first_video_at": "2026-08-20T10:00:00+00:00", "top_views": 900, "top_title": 'Rain, "Lofi" & Chill',
             "top_published_at": "2026-09-30T00:00:00Z", "source": "поиск", "white": None,  # the 3-minute upload never
             "videos": 2, "oldest_at": "2026-08-20T10:00:00+00:00", "median_views": 900,  # becomes the top, but is counted
-            "channel_views": 123456, "top_likes": 45, "shorts": 0})
+            "channel_views": 1234560, "top_likes": 45, "shorts": 0})
         self.assertEqual(snaps["C_young"], {
             "run_at": run_at, "channel_id": "C_young", "url": url("C_young"), "subs": 1800,
             "first_video_at": "2026-09-01T00:00:00+00:00", "top_views": 77, "top_title": "v_young",
@@ -2948,8 +2948,8 @@ class WorkbookTest(RunCase):
                  "a (0.27 видео в сутки, архианомалия)", None, None, 0.3]  # 1800 / 36 / sqrt(1); 77 views / 291 hours = 0.26 VPH
         new = [37.6, "*", "https://www.youtube.com/@newlofi", 2500, 47, 2, 900, 'Rain, "Lofi" & Chill', "2026-09-30",
                None, "поиск", finder.label(finder.stamp(NOW))[:10],
-               "a (0.27 видео в сутки, архианомалия)", 1857.4, 50, 5.3]  # 2500 / 47 / sqrt(2) = 37.61: the two long videos count;
-        # 123456 views / 47 / sqrt(2) = 1857.4; 45 likes on 900 views = 50 in a thousand; 900 views / 171 hours = 5.26 VPH
+               "a (0.27 видео в сутки, архианомалия)", 18573.7, 50, 5.3]  # 2500 / 47 / sqrt(2) = 37.61: the two long videos count;
+        # 1234560 views / 47 / sqrt(2) = 18573.7 (50+ views per subscriber: no bot rule); 45 likes on 900 views = 50 in a thousand; 900 views / 171 hours = 5.26 VPH
         self.assertEqual(self.sheet(NOW), [RUN_HEADER, [*young, "1, 2"], [*new, "1, 2"]])
         for number, rows in ((1, [young, new]), (2, [young, new]), (3, []), (4, [])):  # both are young: tabs 1 and 2
             self.assertEqual([padded(r, 16) for r in self.tab(number)], [ANOMALY_HEADER, *rows], number)
@@ -5407,7 +5407,7 @@ class SheetsPushTest(RunCase):
                           "a (0.27 видео в сутки, архианомалия)", "", "", 0.3], [0.25, "", 0.0428, "", 1.0])  # a first sight has no trend; the reach 77 / 1800 is far below the norm
         new = with_heat([37.6, "*", '=HYPERLINK("https://www.youtube.com/@newlofi")', 2500, 47, 2, 900, 'Rain, "Lofi" & Chill',
                          "2026-09-30", "", "поиск", finder.label(finder.stamp(NOW))[:10],
-                         "a (0.27 видео в сутки, архианомалия)", 1857.4, 50.0, 5.3], [0.25, "", 0.36, "", 1.0])
+                         "a (0.27 видео в сутки, архианомалия)", 18573.7, 50.0, 5.3], [0.25, "", 0.36, "", 1.0])
         self.assertEqual([t["rows"][1:] for t in tabs], [[young, new], [young, new], [young, new], [], []])  # both are young: all channels, tabs 1 and 2
 
     def test_older_runs_stay_in_the_workbook_only_and_the_tabs_show_every_channels_latest(self):
