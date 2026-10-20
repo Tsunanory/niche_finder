@@ -302,6 +302,16 @@ class TestBase(Base):
         code, out = self.run_main("--rules", str(self.cand), "--base", str(self.base), "--next-id", "title")
         self.assertEqual((code, out.strip()), (0, "R-title-0003"))
 
+    def test_several_bases_all_count(self):
+        sib = self.dir / "sibling" / "title"
+        sib.mkdir(parents=True)
+        (sib / "R-title-0007.md").write_text(render({"id": "R-title-0007", "facet": "title"}), encoding="utf-8")
+        code, out = self.run_main("--rules", str(self.cand), "--base", str(self.base), "--base", str(self.dir / "sibling"),
+                                  "--next-id", "title")
+        self.assertEqual((code, out.strip()), (0, "R-title-0008"))
+        self.put_cand(render({"conflicts": ["R-title-0007"]}))
+        self.assertEqual(index.load_rules(self.cand, [self.base, self.dir / "sibling"])[1], [])
+
     def test_invalid_base_card_does_not_fail_the_batch(self):
         (self.base / "title" / "R-title-0009.md").write_text("not a card", encoding="utf-8")
         self.put_cand(render())

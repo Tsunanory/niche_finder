@@ -6,17 +6,17 @@ Inputs: <files read> | lane hits / window videos / n_channels / n_hit_channels, 
 
 ## 1. Asks
 | Ask (from the user's message) | Answer | Why |
-Write "no asks" when there are none. Every ask that breaks an owner_rule or needs an unmeasurable number is answered here.
+Only requests of the user's message that break an owner_rule or need an unmeasurable number; "no asks" when there are none. Constraints (absent atoms, output folder, YT_STOP) go in the header, not here.
 
 ## 2. Channel-ops filter
 Ideas dropped by the filter, one line each with the failed test (weekly by one person / owner rules / templated / testable).
 
 ## 3. Ranked rules
 | # | Idea | Lenses | Card id | Impact 1-10 | Ease to test 1-10 | Evidence 1-10 | Score | Signal (file/leaf, n) | What could be wrong |
-- Score = impact x ease x evidence. Use the full 1-10 range; at least one entry scores 3 or lower on some axis.
-- Impact: size of the gap between hit and non-hit (or lift_over_best_single); unknown gap => 3.
-- Ease: 9 testable now on stored atoms; 5 needs one new atom; 2 needs an experiment on the owner's own channel.
-- Evidence: n and independence; N < 30 or independent_units < 2 caps it at 4; one source only caps it at 6.
+- Score = impact x ease x evidence. Use the full 1-10 range; at least one entry scores 3 or lower on some axis. Print the rubric under the table.
+- **Impact** = round(|gap| in percentage points / 2), capped at 10 (a 20-point gap scores 10). Flat, unknown, confounded (one channel, a premiere artefact) or pointing against the idea = 3.
+- **Ease**: 9 testable now on stored atoms inside the lane; 7 testable on stored atoms across lanes (say which); 5 needs one new atom; 2 needs an experiment on the owner's own channel.
+- **Evidence** (inside the caps): start from the hit group's N: under 10 = 2, 10-19 = 3, 20-29 = 4, 30 or more = 6; +1 if a second independent file or lane shows the same gap; +1 if the gap survives leave-one-channel-out; then apply the caps (N < 30 or independent_units < 2 caps at 4; a single source caps at 6); never above 10.
 
 ## 4. Fused concepts
 Ideas that several lenses reach (list the lenses). A single-lens idea stays in section 3.

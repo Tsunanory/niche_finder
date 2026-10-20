@@ -10,7 +10,7 @@ Two blocks in the one table (a Block column, rows numbered A1.. and B1..):
 - **A. Disagreements and doubts**: files that contradict each other or a card (channel / hit / video counts that do
   not match, a leaf whose n exceeds the coverage behind it), placeholder or constant columns, undefined labels. State
   which side you used and why (the leaf with its n).
-- **B. Missing atoms**: one row per `UNKNOWN` of the lens log.
+- **B. Missing atoms**: one row per ATOM, listing every question id (lens log) that needs it; plus one row for each test the stored atoms cannot run at all (an experiment on the owner's own channel). The cheapest collector and blocker are written once per atom.
 
 | Row | Question (lens) | Atom needed | Exists? (file.column, n) | Cheapest collector | Blocker |
 |---|---|---|---|---|---|
@@ -21,13 +21,13 @@ Two blocks in the one table (a Block column, rows numbered A1.. and B1..):
   `atoms_autoframes`) -> one anonymous watch-page read per video, at most the owner's daily number (`atoms_watch`) ->
   browser capture of frames/audio (`atoms_frames`, `atoms_audio`; only after the owner's informed yes) -> an experiment
   on the owner's own channel. Never a logged-in browser, never the API search, never stored media.
-- Blocker: owner decision, quota, access rule, `YT_STOP` (the stop file exists), none.
+- Blocker: owner decision, quota, access rule, `YT_STOP` (the stop file exists; it blocks every YouTube collector, the CDN thumbnail fetch included), none.
 
 ## Table 2 - relevance matrix: atom x niche family
 
 Families: **music** (instrumental or vocal background music), **voice** (voice / ASMR / narration: "sound" becomes voice
 and ambience), **visual** (visual-only: scenery, ambient, screen content). Cells: `relevant`, `not`, `unknown`, each with
-a reason. Start from this matrix, change a cell only with a reason, and add atoms the niche needs.
+a reason. A cell says whether the atom MATTERS for that family (design); whether the lane has the data is a separate question (a `null` leaf makes a Table 1 row, never a `not`). Tag each Reason `[design]` or `[data]` when both apply. A music-lane run adds Table 1 rows for unknowns in the music column only; voice and visual columns create rows when the niche is in that family. Start from this matrix, change a cell only with a reason, and add atoms the niche needs.
 
 | Atom | music | voice | visual | Reason (one line) |
 |---|---|---|---|---|

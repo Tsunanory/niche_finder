@@ -35,21 +35,23 @@ comment; `evidence:` is the only block list with `source`, `n`, `metric` per ite
 | `facet` | sound, visual, edit, thumbnail, title, description, length, cadence, season, function, positioning, channel |
 | `scope` | `any`; `music`; a lane id from `$RULEBASE_ROOT/rulebase/rules/lanes.txt`; `niche:<slug>` for a non-music niche. Music-only atoms (bpm, key, vocals, lyrics) => `music` or a lane. A non-music niche => `any` or `niche:<slug>`, never `music`. |
 | `tags` | season / function / mood tags of the fixed vocabulary; `[]` = applies regardless; required (non-empty) for facet `season` and `function` |
-| `lever` | atom column names (e.g. `red_share`, `static_proxy`, `bpm`, `loop_s`, `vocal_label`, `season`) or exactly `[none]` |
+| `lever` | atom column names (e.g. `red_share`, `static_proxy`, `bpm`, `loop_s`, `vocal_label`, `season`) or exactly `[none]`. A title word class (nature words, numbers, a template) has no column: use `title_template` and write the word list in the metric text. |
 | `direction` | increase, decrease, set, include, exclude |
 | `status` | candidates from a run are always `hypothesis` (never `supported`, `rejected`, `owner_rule`) |
 | `confidence` | `low` for candidates (`high` is the validator's call: every N >= 30, one lane) |
-| `osborn` | substitute, combine, adapt, modify, magnify, minify, put_to_other_use, eliminate, reverse, rearrange |
+| `osborn` | substitute, combine, adapt, modify, magnify, minify, put_to_other_use, eliminate, reverse, rearrange; `none` for a bundle / concentration card that answers no lens. A fused card carries its strongest lens (others in the body). |
 | evidence `n` | `k/N`, `k1/N1 vs k2/N2`, a bare integer N, `owner statement`, `vendor statement`; never an invented count |
 
 Ids and validation (`CARDS` = the candidate-cards folder named at run time; default `$DATA_DIR/osborn/<lane>-cards`):
-- Next id: `python3 "$RULEBASE_ROOT/rulebase/rules/index.py" --rules "$CARDS" --base "$RULEBASE_ROOT/rulebase/rules" --next-id <facet>`.
-  It counts the candidate folder and the real rule base. It returns the same id until the card file exists, so write each
+- Next id: `python3 "$RULEBASE_ROOT/rulebase/rules/index.py" --rules "$CARDS" --base "$RULEBASE_ROOT/rulebase/rules" [--base <sibling candidate folder> ...] --next-id <facet>`.
+  It counts the candidate folder, the real rule base and every extra `--base` (pass the candidate folders of other lanes so parallel runs do not collide). Ids stay provisional: the lead renumbers at promotion. It returns the same id until the card file exists, so write each
   card file before asking for the next id.
 - Validate the batch: `python3 "$RULEBASE_ROOT/rulebase/rules/index.py" --rules "$CARDS" --base "$RULEBASE_ROOT/rulebase/rules" --no-write`
   (exit 0 = valid; otherwise it prints the failing file and why). `--base` lets `conflicts` name cards of the real rule base.
   A run is not finished until this exits 0.
 - Never write into `$RULEBASE_ROOT/rulebase/rules/` or the installed skill folder; the lead promotes candidates after review.
+
+A `test` on the owner's own channel compares views (or views per day) at the same age per arm, not `hit` (10,000 views at 7-30 days is out of reach for a new channel).
 
 Candidate cards use numeric `n` copied from the files (`k/N`, `k1/N1 vs k2/N2`, a bare N). The statement values
 (`owner|vendor|course|research statement`) belong to cards that quote a person or a document, not to a run's output.

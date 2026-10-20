@@ -13,9 +13,9 @@ evidence:
   - source: "docs/2026-10-12-content-factory-research.md:250"
     n: "vendor statement"
     metric: "Suno help as extracted 2026-10-12: from 2026-09-03 limits apply to all songs; one song = one download in any format"
-  - source: "docs/2026-10-12-content-factory-research.md:260"
+  - source: "docs/2026-10-12-content-factory-research.md:260-261"
     n: "vendor statement"
-    metric: "table: Pro 20 downloads, Premier 60; 15-song videos per month: Pro 1, Premier 4"
+    metric: "table: Pro 20 downloads (line 260), Premier 60 (line 261); 15-song videos per month: Pro 1, Premier 4"
 osborn: none
 test: "For each build sheet compute songs x videos per month against the plan; re-check Suno's help page before relying on it."
 conflicts: []

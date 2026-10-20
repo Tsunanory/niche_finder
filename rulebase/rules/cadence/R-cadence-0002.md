@@ -13,9 +13,9 @@ evidence:
   - source: "docs/niche-analysis-2026-10-16/report.md:32"
     n: "20/21"
     metric: "window videos of the lane's leading channel that carry live metadata (premiere proxy); reproduced by the recount"
-  - source: "DATA_DIR/osborn/recount-2026-10-20.txt:19"
-    n: "25/57 vs 2/46"
-    metric: "hits among premiere-proxy vs other window videos, lane night_cozy_instrumental_jazz (57 of 103 carry live metadata); own recount by channel_id via classification-272.csv with the contract section 3 rule, as-of 2026-10-15 (script and output named in the source)"
+  - source: "rulebase/rules/evidence/recount-2026-10-20.txt:24"
+    n: "25/57 vs 2/25"
+    metric: "hits among premiere-proxy vs other window videos of the REPLICABLE channels of lane night_cozy_instrumental_jazz (57 of 82 carry live metadata); all-channel pair for reference, not replicable: 25/57 vs 2/46 (line 23); own recount by channel_id via classification-272.csv with the contract section 3 rule, as-of 2026-10-15 (script and output committed next to the cards, channels as letters)"
 osborn: none
 test: "atoms_meta.premiere: hit rate by premiere in the lane and in every other lane; never state a lane hit rate without the without-premiere number."
 conflicts: []

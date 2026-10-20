@@ -12,7 +12,7 @@ confidence: low
 evidence:
   - source: "01-master-plan.md:81"
     n: "owner statement"
-    metric: "red line in the master plan Global Constraint 11 (no direct owner message found; owner confirms in W2)"
+    metric: "adopted by the lead from the research red lines (checklist H, research doc line 587, and the line cited with this card); the owner has not said it in the stored messages"
   - source: "docs/2026-10-12-content-factory-research.md:335"
     n: "research statement"
     metric: "practice: a new picture, palette and world for each video; the repeated-content risk is the template, not the format"

@@ -10,7 +10,7 @@ value: "~30 s"
 status: hypothesis
 confidence: low
 evidence:
-  - source: "00-prompt.md:22"
+  - source: "00-prompt.md:21"
     n: "owner statement"
     metric: "owner's figure, no sample: typical loop fragment about 30 seconds"
   - source: "КУРС/04 — Простые ролики: картинка плюс музыка.md:22"
