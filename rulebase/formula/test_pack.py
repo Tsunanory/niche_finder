@@ -454,6 +454,29 @@ class TestCheck(Base):
         self.assertIn("uncited", r.stderr)
 
 
+class TestFixtures(unittest.TestCase):
+    def test_cards_parse_cover_every_facet_and_keep_the_spec_example(self):
+        cards = pack.load_cards(FIX / "rules")
+        self.assertEqual({c["facet"] for c in cards}, set(pack.FACETS))
+        spec = next(c for c in cards if c["id"] == "R-thumbnail-0003")
+        self.assertEqual(spec, pack.parse_card(SPEC_EXAMPLE, "spec"))
+
+    def test_both_example_lanes_build(self):
+        quiet = pack.build_pack("quiet_instrumental_reading", None, {"season": "thanksgiving", "function": "reading"},
+                                FIX / "rules", FIX)
+        self.assertEqual((quiet["portrait"]["source"], quiet["portrait"]["n_hit_videos"]), ("facets_hit", 40))
+        self.assertTrue(any("R-sound-0009" in g for g in quiet["gaps"]))
+        rnb = pack.build_pack("bedroom_dark_rnb", None, {"season": "valentines", "mood": "sensual"}, FIX / "rules", FIX)
+        self.assertEqual(rnb["portrait"]["source"], "facets")
+        self.assertIn("no hit-based portrait: n_hit_videos=5", rnb["gaps"])
+        self.assertIn("R-thumbnail-0005", rnb["modules"]["adsafety"])
+        self.assertNotIn("R-title-0005", [r["id"] for r in rnb["rules"]])  # rejected
+
+    def test_channel_portrait_fixture(self):
+        out = pack.build_pack("quiet_instrumental_reading", "UCfixture_quiet_01", {}, FIX / "rules", FIX)
+        self.assertEqual((out["portrait"]["source"], out["portrait"]["n_channels"]), ("facets", 1))
+
+
 class TestBrokenCards(Base):
     def test_duplicate_id(self):
         self.put(id="R-sound-0001")
