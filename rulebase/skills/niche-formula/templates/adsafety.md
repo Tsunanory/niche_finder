@@ -18,5 +18,5 @@ the sheet (thumbnail, vocal texture, title) is named here as well.
 
 A sensual lever = mood sensual requested, a selected card tagged sensual, or a pack gap line starting `adsafety: applied card` (an applied card that raises or includes explicit / sexualised content). Cards flagged only by their wording (limited ads, sexualised, explicit) are constraints: list them, no warning line. If ANY sensual lever is in this sheet add exactly (without the backticks):
 - `limited-ads risk — also test a calmer package [policy:advertiser-friendly]`
-- the calmer package in one bullet: plain object-scene cover, the calmer title variant, same music; compare views at the same age.
+- the calmer package in one bullet: plain object-scene cover, the calmer title variant, same music; compare views at the same age. It is also a second `thumbnail` job with `variant_of` the main thumbnail (jobs.md); a cover that is already a plain object scene stays the one cover job.
 Last bullet: if the ad status looks wrong after upload, a human requests review in Studio [policy:advertiser-friendly].

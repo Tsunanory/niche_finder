@@ -9,7 +9,7 @@ A card with a lever you cannot map to a number (for example "cuts per minute <= 
 
 ## Cadence (sources: `cadence` cards of the requested season, owner rule, portrait `cadence`)
 - Window: the season's cadence card (date window or "N days before"), converted to dates only when the card names the holiday date.
-  A holiday date without a year takes the next occurrence after today; list that assumption under Gaps.
+  A holiday date without a year takes the next occurrence on or after today (today = the day you run); name the year you chose under Gaps.
   No cadence card for the season: write `- Window: NO RULE — gap` and, in a second bullet, the holiday's own date (a calendar fact, not a rule):
   fixed - valentines 14 Feb, st_patricks 17 Mar, juneteenth 19 Jun, july_4th 4 Jul, halloween 31 Oct, christmas_eve 24 Dec, christmas 25 Dec,
   new_years_eve 31 Dec, new_year 1 Jan; floating - mlk_day 3rd Mon Jan, presidents_day 3rd Mon Feb, mothers_day 2nd Sun May, memorial_day last Mon May,

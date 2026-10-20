@@ -17,6 +17,6 @@
 | `description` | 1 | the description text with chapter lines | every `suno_track` id |
 | `montage_spec` | 1 | order, crossfades, loop length, duration, export | every `suno_track` id * and the `loop` id * (a still video: the `cover` id instead of the loop) |
 
-Optional `"variant_of": "<job id>"` marks an A/B variant (a red-dominant thumbnail next to the main one, a calmer title set): it points to another
+The calmer package (adsafety.md) is always a second `thumbnail` job with `variant_of` the main thumbnail. Optional `"variant_of": "<job id>"` marks an A/B variant (a red-dominant thumbnail next to the main one, a calmer title set): it points to another
 job of the SAME kind; variants are alternatives, so `montage_spec` does not depend on a `suno_track` variant. No cycles. No job presses Suno Download or uploads to YouTube - a human does both. No prompt contains an artist name or "in the style of".
 Prompts are plain text; JSON strings may hold `\n`. In the Markdown `Jobs` section each job is one bullet: `- j01 suno_track — <summary> [<ids>]`.

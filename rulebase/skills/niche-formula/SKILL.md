@@ -13,20 +13,24 @@ Read `templates/judgement.md` before filling anything: line endings, n and cover
 
 ## Setup (the lead sets both variables at install time; neither has a default)
 ```bash
-: "${RULEBASE_ROOT:?set RULEBASE_ROOT to the integration checkout}"   # holds rulebase/formula/pack.py
-: "${RULEBASE_DATA:?set RULEBASE_DATA to the data folder}"            # holds portraits_lane.json, portraits/
+export RULEBASE_ROOT=...   # the integration checkout, holds rulebase/formula/pack.py
+export RULEBASE_DATA=...   # the data folder, holds portraits_lane.json and portraits/
+: "${RULEBASE_ROOT:?}" "${RULEBASE_DATA:?}"
 test -f "$RULEBASE_ROOT/rulebase/formula/pack.py" || echo "RULEBASE_ROOT is wrong"
 ```
+Both must be EXPORTED in the shell that runs the commands: an inline `VAR=x python3 "$VAR/…"` expands `$VAR` before the assignment and fails.
 If either is unset, stop and say so; never fall back to the main checkout.
 
 ## Steps
 1. Pack: `python3 "$RULEBASE_ROOT/rulebase/formula/pack.py" --lane L [--channel CID] [--season S] [--function F] [--mood M] > OUT/NAME.pack.json`
    (`--rules DIR` overrides the cards folder; `--lane niche:<slug>` packs a non-music niche: cards `any` + that niche only). Exit 1 = a card is broken: stop and show stderr. Exit 2 = unknown lane or
    channel: show the list, ask. Read the `gaps` array first.
-2. Copy `templates/sheet.md` to `OUT/NAME.md` and fill the sections in that order, each from its template (`judgement.md` applies to all):
-   `sound.md`, `visual.md`, `packaging.md` (thumbnail, title, description), `spec.md` (length, edit, cadence), `jobs.md`,
-   `adsafety.md`. `OUT` defaults to `$RULEBASE_DATA/w2/build-sheets/`; `NAME` = `<lane>[-<tags>]`.
-3. Write `OUT/NAME.json` from `jobs.md` (one job per independent part).
+2. Names: `OUT` = `$RULEBASE_DATA/w2/build-sheets` unless the user names a folder; run `mkdir -p "$OUT"`. `NAME` = the lane id, then `-<season>`, `-<function>`,
+   `-<mood>` for each requested tag in that order (`bedroom_dark_rnb-valentines-sensual`); for `niche:<slug>` use `niche-<slug>`. Write only your own `NAME.*` files; if
+   `OUT/NAME.md` exists, stop and ask. Other files in `OUT` belong to other runs.
+3. Plan the track list and the job list ONCE (names, planned lengths, ids), then write both files from it so chapters, lengths and job summaries agree:
+   copy `templates/sheet.md` to `OUT/NAME.md` and fill the sections in that order, each from its template (`judgement.md` applies to all): `sound.md`, `visual.md`,
+   `packaging.md` (thumbnail, title, description), `spec.md` (length, edit, cadence), `jobs.md`, `adsafety.md`; write `OUT/NAME.json` from `jobs.md`.
 4. Run `python3 "$RULEBASE_ROOT/rulebase/formula/pack.py" --check OUT/NAME.md OUT/NAME.pack.json` and fix until exit 0
    (it also reads `OUT/NAME.json` beside the `.md`; no `--rules` needed). Not done before that.
 
@@ -43,7 +47,7 @@ If either is unset, stop and say so; never fall back to the main checkout.
 |---|---|
 | "The owner wants an artist's name / 'sounds like'" | Owner rule says no. Describe only what cards / portrait give (instruments, voice type, mood); the wish goes under Gaps as "not applied", without the name. |
 | "No time - skip the ad-safety section" | It is the required last section; `--check` fails without it. |
-| "Make it more sensual" | Non-explicit only. Print `limited-ads risk — also test a calmer package` and add the calmer variant. |
+| "Make it more sensual" | Non-explicit only. Print `limited-ads risk — also test a calmer package` and add the calmer thumbnail job (`variant_of` the main thumbnail) and the calmer title variant. |
 | "Portrait has no key / loop length, I'll pick a sensible one" | `NO RULE — gap`, or one default labelled `default, not a rule`. |
 | "I'll cite the dropped card, it is useful" | Only under Gaps. |
 | "Copy the lyrics / reuse the reference song" | New lyrics only; never reference audio. |

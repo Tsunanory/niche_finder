@@ -9,139 +9,150 @@
   {
    "id": "j01",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual, warm electric piano, sub bass, soft finger snaps, soft breathy vocal in English, close-mic slow groove, 66 BPM\nLyrics box: new lyrics only, written for this video, never a transcript or copy of any song; theme: love (angle: candle hours); rhyme: ABAB; one verse and one hook; romantic and non-explicit, no profanity, no sexual description, no moans or sighs as sound effects; sections: [Verse] [Hook]",
+   "prompt": "slow dark bedroom R&B, sensual, valentine's evening slow groove, warm electric piano, sub bass, soft drum machine, soft breathy intimate English vocal, close-mic, 68 BPM\nLyrics box: [Verse] [Hook] - lyric brief: one verse and one hook, theme an intimate evening for two (default, not a rule), rhyme not set, new lyrics only, non-explicit.",
    "rule_ids": [
     "R-sound-0001",
     "R-sound-0003",
     "R-sound-0005",
-    "R-sound-0007"
+    "R-sound-0007",
+    "R-positioning-0002"
    ],
    "depends_on": []
   },
   {
    "id": "j02",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual, nylon guitar, sub bass, brushed hi-hats, soft breathy vocal in English, close-mic slow groove, 62 BPM\nLyrics box: new lyrics only, written for this video, never a transcript or copy of any song; theme: love (angle: slow hallway light); rhyme: ABAB; one verse and one hook; romantic and non-explicit, no profanity, no sexual description, no moans or sighs as sound effects; sections: [Verse] [Hook]",
+   "prompt": "slow dark bedroom R&B, sensual, valentine's evening slow groove, nylon guitar, sub bass, soft pads, soft breathy intimate English vocal, close-mic, 64 BPM\nLyrics box: [Verse] [Hook] - lyric brief: one verse and one hook, theme an intimate evening for two (default, not a rule), rhyme not set, new lyrics only, non-explicit.",
    "rule_ids": [
     "R-sound-0001",
     "R-sound-0003",
     "R-sound-0005",
-    "R-sound-0007"
+    "R-sound-0007",
+    "R-positioning-0002"
    ],
    "depends_on": []
   },
   {
    "id": "j03",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual, muted electric guitar, soft synth pad, light kick, soft breathy vocal in English, close-mic slow groove, 69 BPM\nLyrics box: new lyrics only, written for this video, never a transcript or copy of any song; theme: love (angle: two glasses); rhyme: ABAB; one verse and one hook; romantic and non-explicit, no profanity, no sexual description, no moans or sighs as sound effects; sections: [Verse] [Hook]",
+   "prompt": "slow dark bedroom R&B, sensual, valentine's evening slow groove, muted keys, upright bass, brushed hi-hats, soft breathy intimate English vocal, close-mic, 72 BPM\nLyrics box: [Verse] [Hook] - lyric brief: one verse and one hook, theme an intimate evening for two (default, not a rule), rhyme not set, new lyrics only, non-explicit.",
    "rule_ids": [
     "R-sound-0001",
     "R-sound-0003",
     "R-sound-0005",
-    "R-sound-0007"
+    "R-sound-0007",
+    "R-positioning-0002"
    ],
    "depends_on": []
   },
   {
    "id": "j04",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual, warm electric piano, soft synth pad, sub bass, soft breathy vocal in English, close-mic slow groove, 64 BPM\nLyrics box: new lyrics only, written for this video, never a transcript or copy of any song; theme: love (angle: after eleven); rhyme: ABAB; one verse and one hook; romantic and non-explicit, no profanity, no sexual description, no moans or sighs as sound effects; sections: [Verse] [Hook]",
+   "prompt": "slow dark bedroom R&B, sensual, valentine's evening slow groove, soft pads, sub bass, finger snaps, soft breathy intimate English vocal, close-mic, 61 BPM\nLyrics box: [Verse] [Hook] - lyric brief: one verse and one hook, theme an intimate evening for two (default, not a rule), rhyme not set, new lyrics only, non-explicit.",
    "rule_ids": [
     "R-sound-0001",
     "R-sound-0003",
     "R-sound-0005",
-    "R-sound-0007"
+    "R-sound-0007",
+    "R-positioning-0002"
    ],
    "depends_on": []
   },
   {
    "id": "j05",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual, upright piano, sub bass, soft finger snaps, soft breathy vocal in English, close-mic slow groove, 72 BPM\nLyrics box: new lyrics only, written for this video, never a transcript or copy of any song; theme: love (angle: petals on the keys); rhyme: ABAB; one verse and one hook; romantic and non-explicit, no profanity, no sexual description, no moans or sighs as sound effects; sections: [Verse] [Hook]",
+   "prompt": "slow dark bedroom R&B, sensual, valentine's evening slow groove, clean electric guitar, sub bass, soft drum machine, soft breathy intimate English vocal, close-mic, 70 BPM\nLyrics box: [Verse] [Hook] - lyric brief: one verse and one hook, theme an intimate evening for two (default, not a rule), rhyme not set, new lyrics only, non-explicit.",
    "rule_ids": [
     "R-sound-0001",
     "R-sound-0003",
     "R-sound-0005",
-    "R-sound-0007"
+    "R-sound-0007",
+    "R-positioning-0002"
    ],
    "depends_on": []
   },
   {
    "id": "j06",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual, ambient synth pad, sub bass, soft clap, soft breathy vocal in English, close-mic slow groove, 61 BPM\nLyrics box: new lyrics only, written for this video, never a transcript or copy of any song; theme: love (angle: window fog); rhyme: ABAB; one verse and one hook; romantic and non-explicit, no profanity, no sexual description, no moans or sighs as sound effects; sections: [Verse] [Hook]",
+   "prompt": "slow dark bedroom R&B, sensual, valentine's evening slow groove, warm electric piano, upright bass, brushed hi-hats, soft breathy intimate English vocal, close-mic, 66 BPM\nLyrics box: [Verse] [Hook] - lyric brief: one verse and one hook, theme an intimate evening for two (default, not a rule), rhyme not set, new lyrics only, non-explicit.",
    "rule_ids": [
     "R-sound-0001",
     "R-sound-0003",
     "R-sound-0005",
-    "R-sound-0007"
+    "R-sound-0007",
+    "R-positioning-0002"
    ],
    "depends_on": []
   },
   {
    "id": "j07",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual, nylon guitar, warm electric piano, light kick, soft breathy vocal in English, close-mic slow groove, 68 BPM\nLyrics box: new lyrics only, written for this video, never a transcript or copy of any song; theme: love (angle: your coat on the chair); rhyme: ABAB; one verse and one hook; romantic and non-explicit, no profanity, no sexual description, no moans or sighs as sound effects; sections: [Verse] [Hook]",
+   "prompt": "slow dark bedroom R&B, sensual, valentine's evening slow groove, nylon guitar, soft pads, soft drum machine, soft breathy intimate English vocal, close-mic, 74 BPM\nLyrics box: [Verse] [Hook] - lyric brief: one verse and one hook, theme an intimate evening for two (default, not a rule), rhyme not set, new lyrics only, non-explicit.",
    "rule_ids": [
     "R-sound-0001",
     "R-sound-0003",
     "R-sound-0005",
-    "R-sound-0007"
+    "R-sound-0007",
+    "R-positioning-0002"
    ],
    "depends_on": []
   },
   {
    "id": "j08",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual, soft synth pad, sub bass, brushed hi-hats, soft breathy vocal in English, close-mic slow groove, 63 BPM\nLyrics box: new lyrics only, written for this video, never a transcript or copy of any song; theme: love (angle: hold the last note); rhyme: ABAB; one verse and one hook; romantic and non-explicit, no profanity, no sexual description, no moans or sighs as sound effects; sections: [Verse] [Hook]",
+   "prompt": "slow dark bedroom R&B, sensual, valentine's evening slow groove, muted keys, sub bass, finger snaps, soft breathy intimate English vocal, close-mic, 63 BPM\nLyrics box: [Verse] [Hook] - lyric brief: one verse and one hook, theme an intimate evening for two (default, not a rule), rhyme not set, new lyrics only, non-explicit.",
    "rule_ids": [
     "R-sound-0001",
     "R-sound-0003",
     "R-sound-0005",
-    "R-sound-0007"
+    "R-sound-0007",
+    "R-positioning-0002"
    ],
    "depends_on": []
   },
   {
    "id": "j09",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual, muted electric guitar, sub bass, soft finger snaps, soft breathy vocal in English, close-mic slow groove, 70 BPM\nLyrics box: new lyrics only, written for this video, never a transcript or copy of any song; theme: love (angle: low lamp evening); rhyme: ABAB; one verse and one hook; romantic and non-explicit, no profanity, no sexual description, no moans or sighs as sound effects; sections: [Verse] [Hook]",
+   "prompt": "slow dark bedroom R&B, sensual, valentine's evening slow groove, clean electric guitar, soft pads, brushed hi-hats, soft breathy intimate English vocal, close-mic, 69 BPM\nLyrics box: [Verse] [Hook] - lyric brief: one verse and one hook, theme an intimate evening for two (default, not a rule), rhyme not set, new lyrics only, non-explicit.",
    "rule_ids": [
     "R-sound-0001",
     "R-sound-0003",
     "R-sound-0005",
-    "R-sound-0007"
+    "R-sound-0007",
+    "R-positioning-0002"
    ],
    "depends_on": []
   },
   {
    "id": "j10",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual, upright piano, soft synth pad, soft clap, soft breathy vocal in English, close-mic slow groove, 65 BPM\nLyrics box: new lyrics only, written for this video, never a transcript or copy of any song; theme: love (angle: stay a while); rhyme: ABAB; one verse and one hook; romantic and non-explicit, no profanity, no sexual description, no moans or sighs as sound effects; sections: [Verse] [Hook]",
+   "prompt": "slow dark bedroom R&B, sensual, valentine's evening slow groove, warm electric piano, soft pads, sub bass, soft breathy intimate English vocal, close-mic, 60 BPM\nLyrics box: [Verse] [Hook] - lyric brief: one verse and one hook, theme an intimate evening for two (default, not a rule), rhyme not set, new lyrics only, non-explicit.",
    "rule_ids": [
     "R-sound-0001",
     "R-sound-0003",
     "R-sound-0005",
-    "R-sound-0007"
+    "R-sound-0007",
+    "R-positioning-0002"
    ],
    "depends_on": []
   },
   {
    "id": "j11",
    "job": "suno_track",
-   "prompt": "dark bedroom R&B, sensual, warm electric piano, nylon guitar, light kick, soft breathy vocal in English, close-mic slow groove, 74 BPM\nLyrics box: new lyrics only, written for this video, never a transcript or copy of any song; theme: love (angle: quiet for two); rhyme: ABAB; one verse and one hook; romantic and non-explicit, no profanity, no sexual description, no moans or sighs as sound effects; sections: [Verse] [Hook]",
+   "prompt": "slow dark bedroom R&B, sensual, valentine's evening slow groove, nylon guitar, upright bass, soft drum machine, soft breathy intimate English vocal, close-mic, 73 BPM\nLyrics box: [Verse] [Hook] - lyric brief: one verse and one hook, theme an intimate evening for two (default, not a rule), rhyme not set, new lyrics only, non-explicit.",
    "rule_ids": [
     "R-sound-0001",
     "R-sound-0003",
     "R-sound-0005",
-    "R-sound-0007"
+    "R-sound-0007",
+    "R-positioning-0002"
    ],
    "depends_on": []
   },
   {
    "id": "j12",
    "job": "cover",
-   "prompt": "16:9 stylised illustration, not photoreal, a candlelit table for two with rose petals on a piano, dim warm room lit only by candles, three objects: candles, table for two, rose petals on the piano, no people, no text on screen, no watermark, no brand or artist names",
+   "prompt": "16:9, stylised illustration, not photoreal, no people. A candlelit table set for two in a dim warm room, two candles, rose petals scattered on a piano, warm low light. No text on screen, no watermark, no brand names.",
    "rule_ids": [
     "R-visual-0005",
     "R-visual-0003",
@@ -152,10 +163,10 @@
   {
    "id": "j13",
    "job": "thumbnail",
-   "prompt": "Thumbnail brief: subject one close crop of rose petals on the piano keys beside a single candle, objects only, no people, non-explicit; warmer red tint, red-dominant with red share >= 0.30 as written (proxy for CTR, hypothesis); text \"Candlelit Table\" (2 scene words, default, not a rule); no swearing; layout, palette and contrast: no source. Variants: «Осборн-превью»",
+   "prompt": "Thumbnail brief. Subject: the cover scene reduced to two candles and rose petals on piano keys; no people, no body, non-explicit. Layout (sensual lever): a closer crop than the cover. Palette (sensual lever): a warmer red tint; red-dominant is a hypothesis, proxy for CTR (card value >= 0.30). Text: \"Table for Two\" (default, not a rule), no swearing. Contrast: not set (gap). Variants: «Осборн-превью»",
    "rule_ids": [
-    "R-thumbnail-0005",
     "R-thumbnail-0003",
+    "R-thumbnail-0005",
     "R-thumbnail-0006",
     "R-title-0001"
    ],
@@ -164,19 +175,20 @@
   {
    "id": "j14",
    "job": "thumbnail",
-   "prompt": "Calmer thumbnail variant of j13: the uncropped plain candlelit scene, a candlelit table for two with rose petals on a piano, no red tint, no people, non-explicit, text \"Candlelit Table\". Variants: «Осборн-превью»",
+   "variant_of": "j13",
+   "prompt": "Calmer thumbnail brief (variant of j13). Subject: the plain cover object scene, two candles and rose petals on a piano in a dim warm room; no red tint, no close crop, no people, no body. Text: \"Quiet Evening\" (default, not a rule), no swearing. Variants: «Осборн-превью»",
    "rule_ids": [
     "R-thumbnail-0006",
+    "R-positioning-0002",
     "R-visual-0005",
     "R-title-0001"
    ],
-   "depends_on": [],
-   "variant_of": "j13"
+   "depends_on": []
   },
   {
    "id": "j15",
    "job": "titles",
-   "prompt": "1. Candlelit Table for Two | Slow Dark R&B for Valentine's Evening\n2. Rose Petals on the Piano | Intimate Slow R&B for Two\n3. Late Night, Low Lamp | Slow Dark R&B for Two\n4. After Dinner, Before Midnight | Intimate Slow R&B for Valentine's\n5. A Quiet Valentine's Evening | Slow R&B for Two",
+   "prompt": "1. Candlelit Table for Two | Slow Dark R&B for a Date Evening\n2. Rose Petals on the Piano | Slow Dark R&B for Valentine's Night\n3. After the Toast, Lights Low | Slow Dark R&B for Two\n4. Valentine's After Hours | Slow Dark R&B for the Late Night\n5. Valentine's Dinner Music | Slow R&B for a Quiet Evening (calmer fallback)",
    "rule_ids": [
     "R-title-0001",
     "R-title-0002",
@@ -188,11 +200,12 @@
   {
    "id": "j16",
    "job": "description",
-   "prompt": "Eleven new slow R&B songs for a quiet Valentine's date evening.\nChapters (planned times, recompute from the real files before upload):\n0:00 Candle Hours\n3:44 Slow Hallway Light\n7:28 Two Glasses\n11:12 After Eleven\n14:56 Petals on the Keys\n18:40 Window Fog\n22:24 Your Coat on the Chair\n26:08 Hold the Last Note\n29:52 Low Lamp Evening\n33:36 Stay a While\n37:20 Quiet for Two\nMusic made with AI (Suno); visuals made with AI tools.",
+   "prompt": "Slow dark R&B for a Valentine's date evening.\n\nChapters (planned times, recompute from the real files before upload):\n0:00 Candle Hour\n3:44 Rose Petal Piano\n7:28 Slow Glass\n11:12 Table for Two\n14:56 Dim Room Hum\n18:40 After the Toast\n22:24 Soft Lamp\n26:08 Late Window\n29:51 Warm Room\n33:34 Midnight Slow\n37:17 Before Morning\n\nMusic made with AI (Suno); visuals made with AI tools.",
    "rule_ids": [
     "R-description-0001",
     "R-description-0002",
-    "R-channel-0001"
+    "R-channel-0001",
+    "R-sound-0001"
    ],
    "depends_on": [
     "j01",
@@ -211,11 +224,10 @@
   {
    "id": "j17",
    "job": "montage_spec",
-   "prompt": "Order: tracks j01 to j11 as listed, 3:44 planned each, slow crossfades of 3-4 s between tracks, no hard cuts; still cover (j12), no loop; duration target 41 min (11 tracks x 3:44 = 41:04); export 1080p 16:9 (default, not a rule), loudness work on the video mix only, original Suno files unmodified.",
+   "prompt": "Order: tracks j01 to j11 in sequence over the still cover j12 for the whole video, no loop. Crossfades: slow, 3-4 s between tracks, no hard cuts (card value \"<= 1\" quoted as written). Duration: 41 min planned (2460 s). Export: 1920x1080, 16:9; loudness work on the video mix only, the original Suno files stay unmodified (defaults, not rules). A human presses Suno Download and uploads to YouTube.",
    "rule_ids": [
-    "R-edit-0001",
     "R-length-0002",
-    "R-visual-0003"
+    "R-edit-0001"
    ],
    "depends_on": [
     "j01",
