@@ -164,10 +164,12 @@ class TestLeaves(Tmp):
                                                    dict(video_id="a2", channel_id="A", static_proxy=1)]))
         self.assertEqual(L["visual.static_proxy_share"], (1.0, 2))
         self.assertEqual(L["visual.static_share"], (None, 0))  # proxy never fills the frames leaf
+        os.remove(self.dir / "atoms_autoframes.csv")  # the earlier call left it behind; this case is frames only
         L = portrait.leaves(self.table(meta, frames=[dict(video_id="a1", channel_id="A", static=1, animated=0, visual_kind="still"),
                                                      dict(video_id="a2", channel_id="A", static=0, animated=1, visual_kind="full_motion", loop_s=12, cuts_per_min=3)]))
         self.assertEqual(L["visual.static_share"], (0.5, 2))
         self.assertEqual(L["visual.animated_share"], (0.5, 2))
+        self.assertEqual(L["visual.static_proxy_share"], (None, 0))  # frames never fill the proxy leaf either
         self.assertEqual(L["visual.loop_s_median"], (12.0, 1))
         self.assertEqual(L["visual.cuts_per_min"], (3.0, 1))
         self.assertEqual(L["visual.visual_kind_top"], ("full_motion", 2))  # tie -> alphabetical
@@ -317,6 +319,29 @@ class TestPortraits(Tmp):
         self.assertEqual(lane["n"]["facets"]["visual.static_share"], {"videos": 0, "channels": 0})
         self.assertEqual(lane["n"]["facets_hit"]["length.duration_median_min"], {"videos": 3, "channels": 2})
         self.assertEqual(lane["coverage"]["meta"], 5)
+
+    def test_lane_aggregates_string_and_range_leaves(self):
+        meta, audio = [], []
+        spec = {"C": ("D major", "free", [100]), "A": ("C minor", "AABB", [80, 100]), "B": ("C minor", "AABB", [90, 130])}
+        for cid, (key, rhyme, bpms) in spec.items():
+            for j, bpm in enumerate(bpms):
+                vid = f"{cid.lower()}{j}"
+                meta.append(mk(vid, cid, persona_label=int(cid == "A"), duration_s=1800 * (1 + j + "ABC".index(cid))))
+                audio.append(dict(video_id=vid, channel_id=cid, bpm=bpm, key=key, rhyme_scheme=rhyme, vocals=0))
+        vs = self.table(meta, audio=audio)
+        # the odd channel comes first so a "first value" shortcut would pick the wrong key
+        ps = [portrait.build_channel(c, [v for v in vs if v["channel_id"] == c], "") for c in "CAB"]
+        lane = portrait.build_lane(ps)
+        self.assertEqual(lane["facets"]["sound"]["key_top"], "C minor")          # mode over channels, not the first one
+        self.assertEqual(lane["facets"]["sound"]["rhyme_top"], "AABB")
+        self.assertEqual(lane["facets"]["sound"]["bpm_range"], [80.0, 130.0])    # min of mins, max of maxes
+        self.assertEqual(lane["facets"]["sound"]["bpm_n_clips"], 5)              # summed
+        self.assertEqual(lane["facets"]["sound"]["bpm_median"], 100.0)           # channel medians 100, 90, 110
+        self.assertEqual(lane["facets"]["visual"]["persona_label"], 0.3333)      # share of persona channels
+        self.assertEqual(lane["n"]["facets"]["sound.key_top"], {"videos": 5, "channels": 3})
+        iqr = lane["facets"]["length"]["duration_iqr_min"]
+        self.assertEqual(len(iqr), 2)
+        self.assertLessEqual(iqr[0], iqr[1])
 
     def test_lane_without_replicable_channels_is_null(self):
         vs = self.table(self.lane_world())

@@ -17,15 +17,38 @@ from itertools import combinations, product
 import portrait
 from portrait import DATA_DIR, LEAF_KEYS, LEAF_SOURCE, leaves
 
-# contract §3 "Known limits", copied verbatim into the head of every compare file
-KNOWN_LIMITS = (
-    "survivor set (110 of 385 Sheet channels never fetched → no failing-channel control group); views are cumulative, "
-    "not the owner's keyword-relative VPH; 99.4 % of uploads are from 2026-07-01..10-15 (Jul 626, Aug 3,265, Sep 5,320, "
-    "Oct 2,800), so no prior-year or winter/spring curve; season words with data in titles: christmas 334, autumn 250, "
-    "summer 210, halloween 76, winter 17 — valentines, thanksgiving, st_patricks, mothers_day, memorial_day, july_4th, "
-    "labor_day, hanukkah = 0 (rules on them are hypotheses with no corpus n); 1–12 channels per lane except out_of_ta "
-    "(32) and electronic_dance (19); no lo-fi lane, no dance-R&B lane; tracklists only on 22.5 % of eligible videos "
-    "(9 of 212 in bedroom_dark_rnb).")
+# contract §6 season vocabulary (duplicated on purpose; only used to name the tags that have no video)
+SEASONS = ("new_year new_years_eve mlk_day valentines presidents_day st_patricks easter mothers_day memorial_day "
+           "fathers_day juneteenth july_4th summer back_to_school labor_day autumn halloween thanksgiving black_friday "
+           "winter christmas_eve christmas hanukkah kwanzaa spring").split()
+
+
+def known_limits(vs):
+    """Contract §3 'Known limits' with every countable number computed from the table (the contract's own counts came
+    from a cruder regex than S1's axis lists)."""
+    el = [v for v in vs if v["eligible"] == 1]
+    months = Counter(v["published"].strftime("%Y-%m") for v in vs if v["published"])
+    recent = sum(c for m, c in months.items() if m >= "2026-07")
+    season = Counter(t for v in el for t in set(v["season"]))
+    lanes = defaultdict(set)
+    for v in vs:
+        lanes[v["lane"]].add(v["channel_id"])
+    sizes = sorted(len(c) for c in lanes.values())
+    big = max(lanes, key=lambda ln: (len(lanes[ln]), ln))
+    chap = sum(v["has_chapters"] == 1 for v in el)
+    bed = [v for v in el if v["lane"] == "bedroom_dark_rnb"]
+    return (
+        "survivor set (110 of 385 Sheet channels never fetched → no failing-channel control group); views are "
+        "cumulative, not the owner's keyword-relative VPH; uploads by publish month: "
+        + ", ".join(f"{m} {c}" for m, c in sorted(months.items()))
+        + f" ({recent}/{len(vs)} uploads from 2026-07 on), so no prior-year or winter/spring curve; season tags found "
+        "in titles of eligible videos: "
+        + (", ".join(f"{t} {season[t]}" for t in sorted(season, key=lambda t: (-season[t], t))) or "none")
+        + "; no eligible video tagged: " + ", ".join(t for t in SEASONS if not season[t])
+        + " (rules on those are hypotheses with no corpus n); "
+        f"channels per lane: smallest {sizes[0]}, median {sizes[len(sizes) // 2]}, largest {sizes[-1]} ({big}); "
+        f"no lo-fi lane, no dance-R&B lane; tracklists (≥ 3 timestamp lines) on {chap}/{len(el)} eligible videos"
+        f" ({len(bed) and sum(v['has_chapters'] == 1 for v in bed)}/{len(bed)} in bedroom_dark_rnb).")
 
 
 def wilson(k, n, z=1.96):
@@ -45,6 +68,19 @@ def rate_cell(k, n):
         return "— (0/0)"
     lo, hi = wilson(k, n)
     return f"{100 * k / n:.1f} % ({k}/{n}; 95 % CI {100 * lo:.1f}–{100 * hi:.1f})"
+
+
+def nopremiere(vs):
+    """(hits, window videos) without the premiere proxy (a live-metadata proxy, contract §3)."""
+    w = [v for v in vs if v["window"] == 1 and v["premiere"] != 1]
+    return sum(v["hit"] == 1 for v in w), len(w)
+
+
+def no_premiere_cell(vs):
+    return rate_cell(*nopremiere(vs))
+
+
+NOPREM = "hit rate without premieres (premiere proxy)"
 
 
 def pair_rule(vs):
@@ -90,7 +126,8 @@ def head(ctx, title, lane=None):
     chans = channels_of(pool)
     n_rep = sum(replicable(vs[0]) for vs in chans.values())
     win = lambda vs: [v for v in vs if v["window"] == 1]
-    counts = lambda vs: f"window videos {len(win(vs))}, hit rate {rate_cell(sum(v['hit'] == 1 for v in win(vs)), len(win(vs)))}"
+    counts = lambda vs: (f"window videos {len(win(vs))}, hit rate {rate_cell(sum(v['hit'] == 1 for v in win(vs)), len(win(vs)))}; "
+                         f"without premieres (premiere proxy) {no_premiere_cell(vs)}")
     where = f"Lane {lane}: {len(chans)} channels in lane, {n_rep} replicable" if lane \
         else f"Corpus: {len(chans)} channels, {n_rep} replicable"
     scoped = [v for v in pool if ctx["scope"] == "all" or replicable(v)]
@@ -104,7 +141,7 @@ def head(ctx, title, lane=None):
               "premiere = live-metadata proxy.", "", "Sources used:"]
     lines += [f"- atoms_{k}.csv: {s['rows']:,} rows, mtime {s['mtime']}" for k, s in ctx["sources"].items()]
     lines += ["", "† = leaf comes from a non-meta atom file: provisional until W2 re-runs. `—` = no source rows.",
-              "", f"Known limits: {KNOWN_LIMITS}", "", "---", ""]
+              "", f"Known limits (counts computed from atoms_meta.csv): {known_limits(ctx['all'])}", "", "---", ""]
     return "\n".join(lines)
 
 
@@ -138,16 +175,25 @@ def cells_lane(lane, block="facets"):
     return out
 
 
-def facet_table(headers, cols):
+# channel-level leaves: on a pooled set of videos they track group size / the biggest channel, not a property of the videos
+CHANNEL_LEVEL = {"cadence.uploads_per_week", "sound.vocal_label", "visual.persona_label"}
+CHANNEL_LEVEL_NOTE = ("Channel-level leaves (cadence.uploads_per_week, sound.vocal_label, visual.persona_label) are left "
+                      "out of video-level tables: pooled over videos they only reflect group size. See the channel split.")
+
+
+def facet_table(headers, cols, skip=()):
     """Markdown table: one row per leaf with data in at least one column; each cell value + its n."""
     lines = ["| facet | " + " | ".join(headers) + " |", "|---|" + "---|" * len(headers)]
     empty = []
     for key in LEAF_KEYS:
+        if key in skip:
+            continue
         if all(c[key][0] is None for c in cols):
             empty.append(key)
             continue
         mark = " †" if key in LEAF_SOURCE else ""
-        lines.append(f"| {key}{mark} | " + " | ".join(
+        label = "sound.bpm_range (sampled range, n clips)" if key == "sound.bpm_range" else key
+        lines.append(f"| {label}{mark} | " + " | ".join(
             f"{fmt(c[key][0])} ({c[key][1]})" if c[key][0] is not None else "—" for c in cols) + " |")
     if empty:
         lines += ["", f"No data in any column ({len(empty)} leaves): " + ", ".join(empty)]
@@ -156,11 +202,12 @@ def facet_table(headers, cols):
 
 def channel_table(chans):
     """Per-channel hit table: chans = {cid: [videos]}"""
-    lines = ["| channel | replicable | window videos | hits | hit rate |", "|---|---|---|---|---|"]
+    lines = [f"| channel | replicable | window videos | hits | hit rate | {NOPREM} |", "|---|---|---|---|---|---|"]
     for cid in sorted(chans):
         w = [v for v in chans[cid] if v["window"] == 1]
         h = sum(v["hit"] == 1 for v in w)
-        lines.append(f"| {cid} | {'yes' if replicable(chans[cid][0]) else 'no'} | {len(w)} | {h} | {rate_cell(h, len(w))} |")
+        lines.append(f"| {cid} | {'yes' if replicable(chans[cid][0]) else 'no'} | {len(w)} | {h} | {rate_cell(h, len(w))} | "
+                     f"{no_premiere_cell(chans[cid])} |")
     return lines
 
 
@@ -174,15 +221,17 @@ def render_split_hit(ctx, lane):
     if not win:
         return out[0] + f"Lane `{lane}` has no window videos in this scope: no hit verdict, nothing to compare.\n"
     hits = [v for v in win if v["hit"] == 1]
-    out.append(f"Lane hit rate in this scope: {rate_cell(len(hits), len(win))}\n")
+    out.append(f"Lane hit rate in this scope: {rate_cell(len(hits), len(win))}; "
+               f"without premieres (premiere proxy): {no_premiere_cell(win)}\n")
     out += channel_table(channels_of(vs)) + [""]
     if not hits:
         return "\n".join(out) + "\nNo hit video in this lane/scope: nothing to compare.\n"
     hit_ch = {v["channel_id"] for v in hits}
     non = [v for v in win if v["hit"] == 0 and v["channel_id"] in hit_ch]
     out += [f"## All window videos of the {len(hit_ch)} channel(s) that have a hit",
-            f"Hit videos {len(hits)} vs non-hit videos {len(non)}. Video-level facets; not age-matched.", ""]
-    out += facet_table(["hit", "non-hit"], [cells_videos(hits), cells_videos(non)]) + [""]
+            f"Hit videos {len(hits)} vs non-hit videos {len(non)}. Video-level facets; not age-matched. "
+            + CHANNEL_LEVEL_NOTE, ""]
+    out += facet_table(["hit", "non-hit"], [cells_videos(hits), cells_videos(non)], CHANNEL_LEVEL) + [""]
     pairs = pair_rule(win)
     done = [(h, p) for h, p in pairs if p]
     out += [f"## Age-matched pairs (§3 pair rule: same channel, |Δage| ≤ 5 d, closest age)",
@@ -190,7 +239,7 @@ def render_split_hit(ctx, lane):
             f"Pair rule applied to all window hits of this scope."]
     if done:
         out += [""] + facet_table(["hit (paired)", "partner non-hit"],
-                                  [cells_videos([h for h, _ in done]), cells_videos([p for _, p in done])])
+                                  [cells_videos([h for h, _ in done]), cells_videos([p for _, p in done])], CHANNEL_LEVEL)
     return "\n".join(out) + "\n"
 
 
@@ -214,9 +263,11 @@ def render_split_channel(ctx, lane):
                                   f"({len(qual)}): no thirds to compare.\n")
     k = max(1, len(qual) // 3)
     top, bottom = qual[:k], qual[::-1][:k]
-    out += ["| channel | window videos | hits | hit rate |", "|---|---|---|---|"]
-    out += [f"| {c} | {stats[c][0]} | {stats[c][1]} | {rate_cell(stats[c][1], stats[c][0])} |" for c in qual]
-    pooled = lambda g: rate_cell(sum(stats[c][1] for c in g), sum(stats[c][0] for c in g))
+    out += [f"| channel | window videos | hits | hit rate | {NOPREM} |", "|---|---|---|---|---|"]
+    out += [f"| {c} | {stats[c][0]} | {stats[c][1]} | {rate_cell(stats[c][1], stats[c][0])} | {no_premiere_cell(chans[c])} |"
+            for c in qual]
+    pooled = lambda g: (f"{rate_cell(sum(stats[c][1] for c in g), sum(stats[c][0] for c in g))}; without premieres "
+                        f"(premiere proxy): {no_premiere_cell([v for c in g for v in chans[c]])}")
     out += ["", f"Top third ({k} channels): {', '.join(top)} — pooled {pooled(top)}",
             f"Bottom third ({k} channels): {', '.join(bottom)} — pooled {pooled(bottom)}"]
     if stats[top[-1]][1] / stats[top[-1]][0] <= stats[bottom[-1]][1] / stats[bottom[-1]][0]:
@@ -247,9 +298,11 @@ def render_lanes(ctx, lanes):
             out.append(f"Lane `{ln}`: no channels in this scope — no column.\n")
     if not have:
         return "\n".join(out)
-    out += ["| lane | channels in scope | channels with a hit | window videos | hits | hit rate |", "|---|---|---|---|---|---|"]
+    out += [f"| lane | channels in scope | channels with a hit | window videos | hits | hit rate | {NOPREM} |",
+            "|---|---|---|---|---|---|---|"]
     out += [f"| {ln} | {built[ln]['n_channels']} | {built[ln]['n_hit_channels']} | {built[ln]['n_window']} | "
-            f"{built[ln]['hits']} | {rate_cell(built[ln]['hits'], built[ln]['n_window'])} |" for ln in have]
+            f"{built[ln]['hits']} | {rate_cell(built[ln]['hits'], built[ln]['n_window'])} | "
+            f"{no_premiere_cell([v for v in ctx['vs'] if v['lane'] == ln])} |" for ln in have]
     out += ["", "Cells: value over the lane's channels (median / top-3 / mode) with (channels with a value / videos). "
             "Equal weight per channel.", "", "## Eligible videos"]
     out += facet_table(have, [cells_lane(built[ln]) for ln in have])
@@ -315,7 +368,7 @@ def render_facet_cross(ctx, lane):
 # ------------------------------------------------------------------------------- mode 5: --intersections
 DIMS = ("lane", "season", "function", "mood")
 CSV_COLS = ("combo lane n_videos hits hit_rate baseline best_single_rate lift_over_best_single hit_channels "
-            "independent_units label").split()
+            "independent_units label hit_rate_ci_lo hit_rate_ci_hi").split()
 
 
 def channel_units(videos):
@@ -379,10 +432,12 @@ def intersections(vs, min_n=20, all_videos=None):
         units = len({find(c) for c in hch})
         label = [x for x, on in (("amplifies", lift > 1e-9 and n >= min_n and units >= 2),
                                  ("one_channel", units == 1), ("two_channel", units == 2)) if on]
+        lo, hi = wilson(hits, n)
         rows.append({"combo": " × ".join(f"{d}={t}" for d, t in key), "lane": lane, "n_videos": n, "hits": hits,
                      "hit_rate": portrait.r4(rate), "baseline": portrait.r4(base),
                      "best_single_rate": portrait.r4(best_rate), "lift_over_best_single": portrait.r4(lift),
                      "hit_channels": len(hch), "independent_units": units, "label": ";".join(label),
+                     "hit_rate_ci_lo": portrait.r4(lo), "hit_rate_ci_hi": portrait.r4(hi),
                      "_baseline_kn": (base_k, base_n), "_best": (f"{best[0]}={best[1]}", best_k, best_n),
                      "_raw_gap": rate - base})
     return sorted(rows, key=lambda r: r["combo"])
@@ -409,8 +464,8 @@ def _rows_table(rows):
     for r in rows:
         bk, bn = r["_baseline_kn"]
         name, k, n = r["_best"]
-        out.append(f"| {r['combo']} | {rate_cell(r['hits'], r['n_videos'])} | {100 * bk / bn:.1f} % ({bk}/{bn}) | "
-                   f"{name}: {100 * k / n:.1f} % ({k}/{n}) | {100 * r['lift_over_best_single']:+.1f} | "
+        out.append(f"| {r['combo']} | {rate_cell(r['hits'], r['n_videos'])} | {rate_cell(bk, bn)} | "
+                   f"{name}: {rate_cell(k, n)} | {100 * r['lift_over_best_single']:+.1f} | "
                    f"{r['hit_channels']} | {r['independent_units']} | {r['label'] or '—'} |")
     return out
 
@@ -445,7 +500,7 @@ def render_intersections(ctx, cap=30):
         for r in top:
             a = allrows[r["combo"]]
             bk, bn = a["_baseline_kn"]
-            out.append(f"| {r['combo']} | {rate_cell(a['hits'], a['n_videos'])} | {100 * bk / bn:.1f} % ({bk}/{bn}) | "
+            out.append(f"| {r['combo']} | {rate_cell(a['hits'], a['n_videos'])} | {rate_cell(bk, bn)} | "
                        f"{a['hit_channels']} | {a['independent_units']} |")
     return "\n".join(out) + "\n", rows
 
@@ -529,9 +584,9 @@ def render_keywords(ctx, uploads_path, thr=0.3, max_groups=25, facet_min=3):
         cnt = Counter(t for c in g for t in tokens[c])
         shared = sorted((t for t in cnt if cnt[t] >= 2), key=lambda t: (-cnt[t], t))[:12]
         out.append("Shared tokens: " + (", ".join(f"{t} ({cnt[t]}/{len(g)})" for t in shared) or "none") + "\n")
-        out += ["| channel | lane | replicable | window videos | hits | hit rate |", "|---|---|---|---|---|---|"]
+        out += [f"| channel | lane | replicable | window videos | hits | hit rate | {NOPREM} |", "|---|---|---|---|---|---|---|"]
         out += [f"| {c} | {chans[c][0]['lane']} | {'yes' if replicable(chans[c][0]) else 'no'} | {stats[c][0]} | "
-                f"{stats[c][1]} | {rate_cell(stats[c][1], stats[c][0])} |" for c in g]
+                f"{stats[c][1]} | {rate_cell(stats[c][1], stats[c][0])} | {no_premiere_cell(chans[c])} |" for c in g]
         qual = sorted((c for c in g if stats[c][0] >= 5), key=lambda c: (-stats[c][1] / stats[c][0], -stats[c][0], c))
         if len(qual) >= 2:
             k = max(1, len(qual) // 3)

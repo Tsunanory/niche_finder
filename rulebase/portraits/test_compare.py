@@ -28,6 +28,13 @@ class TestStats(unittest.TestCase):
 
 
 class TestFmt(unittest.TestCase):
+    def test_bpm_range_row_says_it_is_a_sampled_range(self):
+        import portrait as pt
+        cols = [{k: (None, "n=0") for k in pt.LEAF_KEYS}]
+        cols[0]["sound.bpm_range"] = ([90.0, 120.0], "n=2")
+        row = next(ln for ln in compare.facet_table(["g"], cols) if "bpm_range" in ln)
+        self.assertTrue(row.startswith("| sound.bpm_range (sampled range, n clips) † |"), row)
+
     def test_pipes_in_titles_cannot_break_a_table_cell(self):
         cell = compare.fmt({"night jazz | cafe vol.#": 0.5, "x": 0.25})
         self.assertNotRegex(cell, r"(?<!\\)\|")  # every | is escaped
@@ -59,6 +66,24 @@ class TestPairRule(Tmp):
                         mk("n1", "A", age=11, views=10)])
         got = [(h["video_id"], p["video_id"] if p else None) for h, p in compare.pair_rule(vs)]
         self.assertEqual(got, [("h1", "n1"), ("h2", None)])
+
+    def test_hits_are_walked_by_video_id_whatever_the_input_order(self):
+        # one non-hit, two hits equally far from it: the smaller hit id must win it, in any input order
+        rows = [mk("h_b", "A", age=10.2, views=20000), mk("n1", "A", age=10.1, views=10), mk("h_a", "A", age=10, views=20000)]
+        for order in (rows, rows[::-1], [rows[1], rows[0], rows[2]]):
+            got = [(h["video_id"], p["video_id"] if p else None) for h, p in compare.pair_rule(self.vids(order))]
+            self.assertEqual(got, [("h_a", "n1"), ("h_b", None)])
+
+    def test_tie_goes_to_smaller_video_id_even_when_listed_second(self):
+        rows = [mk("h1", "A", age=10, views=20000), mk("n_z", "A", age=9, views=10), mk("n_a", "A", age=11, views=10)]
+        got = [p["video_id"] for h, p in compare.pair_rule(self.vids(rows))]
+        self.assertEqual(got, ["n_a"])
+
+    def test_gap_of_exactly_five_days_pairs_and_more_does_not(self):
+        rows = [mk("h1", "A", age=10, views=20000), mk("n1", "A", age=15, views=10),
+                mk("h2", "B", age=10, views=20000), mk("n2", "B", age=15.5, views=10)]
+        got = {h["video_id"]: p["video_id"] if p else None for h, p in compare.pair_rule(self.vids(rows))}
+        self.assertEqual(got, {"h1": "n1", "h2": None})
 
     def test_boundary_pair_uses_exact_age_not_rounded_csv_age(self):
         # exact gap 4.99997 d (paired); the rounded csv ages 12.3456 / 17.3456 differ by 5.000000000000002 in floats
@@ -126,6 +151,26 @@ class TestSplitHit(CompareBase):
         self.assertIn("REFERENCE, NOT REPLICABLE", text)
         self.assertIn("3 channels in lane, 2 replicable", text)
 
+    def test_premiere_free_rate_next_to_every_lane_hit_rate(self):
+        meta = [dict(r, premiere=1) if r["video_id"] in ("a_h1", "a_h2") else r for r in hit_world()]
+        text = compare.render_split_hit(self.ctx(meta), "L1")
+        scope_line = next(ln for ln in text.splitlines() if ln.startswith("Scope:"))
+        lane_line = next(ln for ln in text.splitlines() if ln.startswith("Lane hit rate in this scope"))
+        chan_row = next(ln for ln in text.splitlines() if ln.startswith("| A |"))
+        for line, with_p, without_p in ((scope_line, "(4/12;", "(2/10;"), (lane_line, "(4/12;", "(2/10;"),
+                                        (chan_row, "(3/6;", "(1/4;")):
+            self.assertIn("without premieres", text)
+            self.assertIn(with_p, line)
+            self.assertIn(without_p, line)                      # premiere proxy removed: 12 -> 10 videos, 4 -> 2 hits
+        self.assertIn("premiere proxy", lane_line)
+
+    def test_channel_level_leaves_are_not_compared_video_by_video(self):
+        text = compare.render_split_hit(self.ctx(hit_world()), "L1")
+        for leaf in ("cadence.uploads_per_week", "sound.vocal_label", "visual.persona_label"):
+            self.assertNotIn(f"| {leaf}", text)               # pooled video sets make these track group size
+        self.assertIn("Channel-level leaves", text)             # and the file says why they are missing
+        self.assertIn("| cadence.weekday_mode", text)           # video-level leaves stay
+
     def test_unknown_lane_says_so(self):
         text = compare.render_split_hit(self.ctx(hit_world()), "nope")
         self.assertIn("no window videos", text)
@@ -146,11 +191,17 @@ class TestSplitChannel(CompareBase):
         self.assertIn("Top third (2 channels): c5, c4", text)
         self.assertIn("Bottom third (2 channels): c0, c1", text)
         self.assertIn("small", text)                               # listed as too small, not silently dropped
+        self.assertIn("without premieres", next(ln for ln in text.splitlines() if ln.startswith("Top third")))
         row = next(ln for ln in text.splitlines() if ln.startswith("| title.len_median"))
         self.assertIn("55 (2 ch / 10 v)", row)                     # top: channel medians 60 and 50 -> 55
         self.assertIn("15 (2 ch / 10 v)", row)                     # bottom: 10 and 20 -> 15
         for ln in window_lines(text):
             self.assertRegex(ln, r"\d+/\d+", ln)
+
+    def test_channel_level_leaves_stay_in_the_channel_split(self):
+        text = compare.render_split_channel(self.ctx(self.world()), "L1")
+        self.assertIn("| visual.persona_label", text)
+        self.assertNotIn("Channel-level leaves", text)
 
     def test_fewer_than_three_channels(self):
         text = compare.render_split_channel(self.ctx(self.world(n_hits=range(2), extra_small=False)), "L1")
@@ -173,6 +224,7 @@ class TestLanesAndCross(CompareBase):
         self.assertIn("120 (1 ch / 2 v)", row)
         self.assertIn("L3", text.split("---", 1)[1])               # missing lane is named, not silently dropped
         self.assertIn("no channels in this scope", text)
+        self.assertIn("hit rate without premieres", next(ln for ln in text.splitlines() if ln.startswith("| lane |")))
         hit = text.split("## Hit videos only", 1)[1]
         self.assertIn("(2 ch / 2 v)", next(ln for ln in hit.splitlines() if ln.startswith("| length.duration_median_min")))
         for ln in window_lines(text):
@@ -198,6 +250,23 @@ class TestLanesAndCross(CompareBase):
         self.assertNotIn("(0/0)", text)
         for ln in window_lines(text):
             self.assertRegex(ln, r"\d+/\d+", ln)
+
+    def test_facet_cross_thumb_and_frame_flags(self):
+        meta, thumb, auto, frames = [], [], [], []
+        for i in range(60):
+            vid = f"v{i}"
+            meta.append(mk(vid, "AB"[i % 2], age=10 + i % 10, views=20000 if i % 4 == 0 else 100))
+            thumb.append(dict(video_id=vid, channel_id="AB"[i % 2], red_share=0.30 if i < 30 else 0.29))  # >= 0.30 is the flag
+            auto.append(dict(video_id=vid, channel_id="AB"[i % 2], static_proxy=int(i < 20)))
+            frames.append(dict(video_id=vid, channel_id="AB"[i % 2], static=int(i < 25)))
+        text = compare.render_facet_cross(self.ctx(meta, thumb=thumb, auto=auto, frames=frames), "L1")
+        single = lambda flag, val: next(ln for ln in text.splitlines() if ln.startswith(f"| {flag} | {val} |"))
+        self.assertIn("/30;", single("red_share>=0.30", 1))        # exactly 0.30 counts, 0.29 does not
+        self.assertIn("/30;", single("red_share>=0.30", 0))
+        self.assertIn("/20;", single("static_proxy", 1))           # 3 auto-frames only
+        self.assertIn("/25;", single("static", 1))                 # frames atoms, not merged with the proxy
+        self.assertIn("### static_proxy × static", text)
+        self.assertIn("### red_share>=0.30 × static_proxy", text)
 
     def test_facet_cross_flags_from_missing_sources_are_skipped(self):
         text = compare.render_facet_cross(self.ctx(self.cross_world()), "L1")
@@ -247,11 +316,34 @@ class TestIntersections(Tmp):
         self.assertNotIn("amplifies", r["label"])
         self.assertEqual(r["lane"], "L1")
 
+    def test_baseline_and_best_single_carry_their_own_interval(self):
+        write_atoms(self.dir, self.amplify_world())
+        videos, sources = portrait.load_table(self.dir)
+        text, _ = compare.render_intersections(compare.make_ctx(videos, sources, "all"))
+        row = next(ln for ln in text.splitlines() if ln.startswith("| season=autumn × function=study"))
+        self.assertEqual(row.count("95 % CI"), 3, row)         # combo rate, baseline, best single tag
+
     def test_triples_enumerated(self):
         rows = self.rows(self.amplify_world())
         t = combo(rows, "lane=L1 × season=autumn × function=study")
         self.assertEqual((t["n_videos"], t["hits"]), (30, 12))
         self.assertIn("amplifies", t["label"])                     # best single is the 25 % tag, 40 % > 25 %
+
+    def test_lift_with_a_single_unit_is_not_amplifies(self):
+        # autumn x calm: 15/25 = 60 % beats both singles (30 %), but every hit is from channel A
+        meta = (spread("a", 25, 15, "A", season="autumn", mood="calm") + spread("b", 25, 0, "B", season="autumn")
+                + spread("c", 25, 0, "C", mood="calm"))
+        r = combo(self.rows(meta), "season=autumn × mood=calm")
+        self.assertGreater(r["lift_over_best_single"], 0.2)
+        self.assertEqual(r["independent_units"], 1)
+        self.assertEqual(r["label"], "one_channel")
+
+    def test_ranking_uses_gap_to_baseline_not_the_raw_hit_rate(self):
+        high_rate_small_gap = {"combo": "x", "n_videos": 30, "hit_rate": 0.5, "independent_units": 3, "_raw_gap": 0.05}
+        low_rate_big_gap = {"combo": "y", "n_videos": 30, "hit_rate": 0.4, "independent_units": 3, "_raw_gap": 0.30}
+        two_units = {"combo": "z", "n_videos": 30, "hit_rate": 0.9, "independent_units": 2, "_raw_gap": 0.80}
+        got = [r["combo"] for r in compare.top_ranked([high_rate_small_gap, two_units, low_rate_big_gap])]
+        self.assertEqual(got, ["y", "x"])
 
     def test_below_min_n_not_listed(self):
         rows = self.rows(spread("x", 19, 5, "AB", season="autumn", function="study"))
@@ -314,7 +406,11 @@ class TestIntersections(Tmp):
             self.assertRegex(ln, r"\d+/\d+", ln)
         csv_text = compare.intersections_csv(rows)
         self.assertEqual(csv_text.splitlines()[0], "combo,lane,n_videos,hits,hit_rate,baseline,best_single_rate,"
-                         "lift_over_best_single,hit_channels,independent_units,label")
+                         "lift_over_best_single,hit_channels,independent_units,label,hit_rate_ci_lo,hit_rate_ci_hi")
+        r = combo(rows, "season=autumn × function=study")
+        self.assertAlmostEqual(r["hit_rate_ci_lo"], 0.246, places=3)  # Wilson of 12/30, checked by hand: 0.246-0.577
+        self.assertAlmostEqual(r["hit_rate_ci_hi"], 0.577, places=3)
+        self.assertEqual(len(csv_text.splitlines()[1].split(",")), 13)
 
 
 def write_uploads(path, titles):
@@ -369,11 +465,36 @@ class TestKeywords(CompareBase):
         text = compare.render_keywords(self.ctx(meta), up)
         self.assertIn("Best (1 of 3 qualifying channels): Y", text)
         self.assertIn("Rest (2): ", text)
+        self.assertIn("hit rate without premieres", next(ln for ln in text.splitlines() if ln.startswith("| channel |")))
         self.assertIn("jazz (3/3)", text)           # shared token with its channel count
         self.assertIn("night jazz (3/3)", text)
         self.assertNotIn("workout", text)           # the gym channel is a singleton: no group section
         for ln in window_lines(text):
             self.assertRegex(ln, r"\d+/\d+", ln)
+
+
+class TestKnownLimits(CompareBase):
+    def test_counts_come_from_the_table_not_from_the_contract_text(self):
+        meta = [mk("a1", "A", season="autumn", has_chapters=1), mk("a2", "A", season="autumn;christmas"),
+                mk("b1", "B", lane="L2", age=40), mk("b2", "B", lane="L2", age=45, season="halloween", eligible=0),
+                mk("c1", "C", lane="bedroom_dark_rnb", has_chapters=1)]
+        write_atoms(self.dir, meta)
+        videos, _ = portrait.load_table(self.dir)
+        text = compare.known_limits(videos)
+        self.assertIn("survivor set", text)
+        self.assertIn("autumn 2", text)
+        self.assertIn("christmas 1", text)
+        self.assertNotIn("halloween", text.split("no eligible video tagged:")[0])  # b2 is not eligible
+        self.assertIn("valentines", text.split("no eligible video tagged:")[1])
+        self.assertIn("2026-08 1, 2026-09 4", text)       # as-of 10-15: b2 (45 d) is 08-31, b1 (40 d) and three 15-d videos in Sep
+        self.assertIn("2/4 eligible videos", text)                                 # has_chapters on a1 and c1; b2 not eligible
+        self.assertIn("1/1 in bedroom_dark_rnb", text)
+        self.assertIn("channels per lane: smallest 1", text)
+
+    def test_head_prints_the_computed_limits(self):
+        text = compare.render_split_hit(self.ctx([mk("a1", "A", views=20000, season="autumn")]), "L1")
+        self.assertIn("Known limits (counts computed from atoms_meta.csv):", text)
+        self.assertNotIn("christmas 334", text)                                    # the old contract text is gone
 
 
 class TestCli(CompareBase):
