@@ -164,9 +164,11 @@ class Analyzer:
         if not exe:
             raise SystemExit("whisper CLI not found (brew install openai-whisper)")
         self.a.to_wav(clip, tmp / "a16.wav", 16000)
+        # Same flags as analyze.py's lyrics() PLUS no temperature fallback: on instrumental audio the fallback re-decodes up to
+        # 5x and took ~280 s per 45 s clip (17 s without; 20 s vs 21 s on speech) - measured 2026-10-20.
         subprocess.run([exe, str(tmp / "a16.wav"), "--model", self.whisper_model, "--output_format", "json", "--output_dir",
-                        str(tmp), "--fp16", "False", "--condition_on_previous_text", "False", "--verbose", "False"],
-                       check=True, capture_output=True)
+                        str(tmp), "--fp16", "False", "--condition_on_previous_text", "False", "--verbose", "False",
+                        "--temperature_increment_on_fallback", "None"], check=True, capture_output=True)
         out = tmp / "a16.json"
         r = json.loads(out.read_text())
         out.unlink()

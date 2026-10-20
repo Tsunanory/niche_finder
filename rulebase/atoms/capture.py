@@ -359,8 +359,11 @@ SEEK_JS = "async (t) => {" + _PRE + r"""
   v.muted = true; v.pause();
   if (Math.abs(v.currentTime - t) > 0.05) {
     const done = once(v, 'seeked');
+    // a presented frame after the seek (not just the seeked event) = the screenshot cannot show the old picture
+    const shown = new Promise(r => v.requestVideoFrameCallback ? v.requestVideoFrameCallback(() => r()) : r());
     v.currentTime = t;
     await Promise.race([done, sleep(15000)]);
+    await Promise.race([shown, sleep(3000)]);
   }
   for (const t0 = Date.now(); v.readyState < 2 && Date.now() - t0 < 20000; ) await sleep(100);
   await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
