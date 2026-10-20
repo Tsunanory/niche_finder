@@ -5,7 +5,7 @@ Public CDN i.ytimg.com only, anonymous, <= 2 req/s, one connection. Stops on 403
   uv run --with pillow --with numpy python rulebase/atoms/thumbs.py run --max 100      # resumable
   uv run --with pillow --with numpy python rulebase/atoms/thumbs.py rebuild            # re-measure cached images, no network
   uv run --with pillow --with numpy python rulebase/atoms/thumbs.py report
-  python3 rulebase/atoms/thumbs.py wayback <video_id> [...]                            # Wayback CDX, no Pillow needed at call time
+  python3 rulebase/atoms/thumbs.py wayback -- <video_id> [...]                         # Wayback CDX counts (ids may start with "-"; ~1 min per id)
 Tests: uv run --with pillow --with numpy python -m unittest discover -s rulebase/atoms -p 'test_thumbs.py' -v
 """
 import argparse
@@ -504,7 +504,7 @@ def cmd_wayback(a):
     for vid in a.ids:
         url = "http://web.archive.org/cdx/search/cdx?url=i.ytimg.com/vi/%s/*&output=json&filter=statuscode:200" % vid
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=60) as r:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=180) as r:
                 caps, digs = parse_cdx(r.read().decode("utf-8", "replace"))
         except urllib.error.HTTPError as e:
             print("%s HTTP %s - stopping" % (vid, e.code))
