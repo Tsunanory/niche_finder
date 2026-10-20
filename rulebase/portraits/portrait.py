@@ -15,7 +15,9 @@ from pathlib import Path
 from statistics import median, quantiles
 
 AS_OF = datetime(2026, 10, 15, 13, 30, tzinfo=timezone.utc)
-DATA_DIR = Path(os.environ.get("RULEBASE_DATA", "/Users/tsunanory/Desktop/niche_finder/analysis_inputs/rulebase"))
+NOTES = "/Users/tsunanory/Library/Application Support/Claude/side-session-notes/local_45b0899d-795b-48fd-99f0-72aedb2a3956"
+DATA_DIR = Path(os.environ.get("RULEBASE_DATA", NOTES + "/data"))
+UPLOADS = "/Users/tsunanory/Desktop/niche_finder/analysis_inputs/uploads-2026-10-15.jsonl"  # read-only, handles + titles
 
 
 def num(x):
@@ -348,26 +350,27 @@ def _agg(key, items):
     return r4(median(vals)), n_vid, k
 
 
-def build_lane(ps):
-    """Lane portrait from the channel portraits of ONE lane: numeric leaf = median over channels, map leaf = top-3 by
-    mean share, string leaf = mode; n = videos summed, n.channels = channels behind the leaf."""
-    n_window = sum(p["n_window"] for p in ps)
-    hits = sum(p["hits"] for p in ps)
-    out = {"lane": ps[0]["lane"], "as_of": AS_OF_ISO, "n_channels": len(ps),
-           "n_channels_replicable": sum(p["target"] == "target" and p["content_origin"] == "ai_original" for p in ps),
-           "n_videos": sum(p["n_videos"] for p in ps), "n_eligible": sum(p["n_eligible"] for p in ps),
+def build_lane(ps, only_replicable=True):
+    """Lane portrait from the channel portraits of ONE lane (contract §5). By default only REPLICABLE channels
+    (target + ai_original) feed it; compare.py passes only_replicable=False for groups it picked itself.
+    Numeric leaf = median over the channels with a value, map leaf = top-3 by mean share, string leaf = mode.
+    Counts are sums; n.<block>[leaf] = {"videos": N, "channels": M}."""
+    use = [p for p in ps if p["target"] == "target" and p["content_origin"] == "ai_original"] if only_replicable else ps
+    n_window, hits = sum(p["n_window"] for p in use), sum(p["hits"] for p in use)
+    out = {"lane": ps[0]["lane"], "as_of": AS_OF_ISO, "n_channels": len(use),
+           "n_hit_channels": sum(p["hits"] > 0 for p in use), "n_channels_all": len(ps),
+           "n_videos": sum(p["n_videos"] for p in use), "n_eligible": sum(p["n_eligible"] for p in use),
            "n_window": n_window, "hits": hits, "hit_rate": r4(hits / n_window) if n_window else None,
-           "vpd_median": _med(p["vpd_median"] for p in ps)[0],
-           "coverage": {s: sum(p["coverage"][s] for p in ps) for s in SOURCES}}
-    n = {"facets": {}, "facets_hit": {}, "channels": {"facets": {}, "facets_hit": {}}}
+           "vpd_median": _med(p["vpd_median"] for p in use)[0],
+           "coverage": {s: sum(p["coverage"][s] for p in use) for s in SOURCES}}
+    n = {"facets": {}, "facets_hit": {}}
     for block in ("facets", "facets_hit"):
         out[block] = {}
         for key in LEAF_KEYS:
             b, k = key.split(".", 1)
-            items = [(p[block][b][k], p["n"][block][key]) for p in ps]
-            val, n_vid, n_ch = _agg(key, items)
+            val, n_vid, n_ch = _agg(key, [(p[block][b][k], p["n"][block][key]) for p in use])
             out[block].setdefault(b, {})[k] = val
-            n[block][key], n["channels"][block][key] = n_vid, n_ch
+            n[block][key] = {"videos": n_vid, "channels": n_ch}
     out["n"] = n
     return out
 
@@ -476,7 +479,7 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build", help="write portraits/*.json, portraits.csv (and portraits_lane.json with --lanes)")
     b.add_argument("--lanes", action="store_true", help="also write portraits_lane.json")
-    b.add_argument("--uploads", default=str(DATA_DIR.parent / "uploads-2026-10-15.jsonl"),
+    b.add_argument("--uploads", default=UPLOADS,
                    help="uploads jsonl, read-only, only for channel handles")
     b.add_argument("--no-check", action="store_true", help="skip the §3 expected-values check (synthetic data only)")
     a = ap.parse_args(argv)

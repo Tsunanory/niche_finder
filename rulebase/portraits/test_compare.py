@@ -75,7 +75,7 @@ def window_lines(text):
 
 
 class CompareBase(Tmp):
-    def ctx(self, meta, scope="all", **atoms):
+    def ctx(self, meta, scope="replicable", **atoms):
         write_atoms(self.dir, meta, **atoms)
         videos, sources = portrait.load_table(self.dir)
         return compare.make_ctx(videos, sources, scope)
@@ -99,7 +99,9 @@ class TestSplitHit(CompareBase):
     def test_split_hit_groups_and_pairs(self):
         text = compare.render_split_hit(self.ctx(hit_world()), "L1")
         self.assertIn("survivor set", text)                       # Known limits copied into the head
-        self.assertIn("Scope: all", text)
+        self.assertIn("Scope: replicable", text)
+        self.assertIn("3 channels in lane, 2 replicable", text)
+        self.assertIn("Reference, not replicable (all channels)", text)  # all-channel numbers only under this label
         row = next(ln for ln in text.splitlines() if ln.startswith("| title.len_median"))
         self.assertIn("50 (n=4)", row)                            # 4 hit videos
         self.assertIn("20 (n=8)", row)                            # non-hit of channels A, B only (C has no hit)
@@ -108,9 +110,20 @@ class TestSplitHit(CompareBase):
         for ln in window_lines(text):
             self.assertRegex(ln, r"\d+/\d+", ln)                 # every printed rate carries k/n
 
-    def test_scope_replicable_drops_other_origins(self):
-        text = compare.render_split_hit(self.ctx(hit_world(), scope="replicable"), "L1")
-        self.assertIn("Scope: replicable", text)
+    def test_replicable_scope_leaves_other_origins_out_of_every_table(self):
+        meta = hit_world() + [mk(f"h{i}", "H", age=10 + i, views=20000, target="not_target", content_origin="human")
+                              for i in range(5)]
+        text = compare.render_split_hit(self.ctx(meta), "L1")
+        body = text.split("\n---\n", 1)[1]
+        self.assertNotIn("| H |", body)                           # the human channel is not in the channel table
+        self.assertIn("4/12", body)                               # replicable: 4 hits in 12 window videos
+        ref = next(ln for ln in text.splitlines() if ln.startswith("Reference, not replicable"))
+        self.assertIn("9/20", ref)                                # all channels: 9 hits in 20 window videos
+
+    def test_scope_all_is_labelled_reference(self):
+        text = compare.render_split_hit(self.ctx(hit_world(), scope="all"), "L1")
+        self.assertIn("Scope: all", text)
+        self.assertIn("REFERENCE, NOT REPLICABLE", text)
         self.assertIn("3 channels in lane, 2 replicable", text)
 
     def test_unknown_lane_says_so(self):
@@ -275,6 +288,20 @@ class TestIntersections(Tmp):
         self.assertTrue(all(r["independent_units"] >= 3 for r in top))
         self.assertLessEqual(len(top), 10)
 
+    def test_replicable_scope_adds_reference_table_over_all_channels(self):
+        meta = (spread("a", 30, 15, "ABC", season="autumn", function="study")
+                + spread("n", 20, 20, "N", season="autumn", function="study", target="not_target", content_origin="human"))
+        write_atoms(self.dir, meta)
+        videos, sources = portrait.load_table(self.dir)
+        text, rows = compare.render_intersections(compare.make_ctx(videos, sources, "replicable"))
+        top, ref = text.split("## Reference, not replicable", 1)
+        row = next(ln for ln in top.splitlines() if ln.startswith("| season=autumn × function=study"))
+        self.assertIn("50.0 % (15/30;", row)                      # replicable numbers in the ranked list
+        self.assertNotIn("35/50", row)
+        ref_row = next(ln for ln in ref.splitlines() if ln.startswith("| season=autumn × function=study"))
+        self.assertIn("(35/50", ref_row)                          # all-channel numbers only in the labelled table
+        self.assertEqual(combo(rows, "season=autumn × function=study")["n_videos"], 30)
+
     def test_render_has_sections_csv_columns_and_n(self):
         write_atoms(self.dir, self.amplify_world())
         videos, sources = portrait.load_table(self.dir)
@@ -363,18 +390,19 @@ class TestCli(CompareBase):
         write_atoms(self.dir, meta)
         out = self.dir / "compare"
         self.run_cli("--lane", "L1", "--split", "hit")
-        self.run_cli("--lane", "L1", "--split", "channel", "--scope", "replicable")
+        self.run_cli("--lane", "L1", "--split", "channel", "--scope", "all")
         self.run_cli("--lane", "L1", "--facet-cross")
         self.run_cli("--lanes", "L1,L9", "--name", "two")
         self.run_cli("--intersections")
-        self.run_cli("--intersections", "--scope", "replicable")
+        self.run_cli("--intersections", "--scope", "all")
         up = self.dir / "u.jsonl"
         write_uploads(up, {"A": [(v["video_id"], "Rainy Night Jazz Cafe") for v in map(dict, meta) if v["channel_id"] == "A"]})
         self.run_cli("--keywords", uploads=up)
         self.assertEqual(sorted(os.listdir(out)), sorted([
-            "lane-L1-hit.md", "lane-L1-channel-replicable.md", "facet-cross-L1.md", "lanes-two.md", "intersections.md",
-            "intersections.csv", "intersections-replicable.md", "intersections-replicable.csv", "keywords.md"]))
+            "lane-L1-hit.md", "lane-L1-channel-all.md", "facet-cross-L1.md", "lanes-two.md", "intersections.md",
+            "intersections.csv", "intersections-all.md", "intersections-all.csv", "keywords.md"]))
         self.assertIn("Known limits", (out / "lane-L1-hit.md").read_text())
+        self.assertIn("REFERENCE, NOT REPLICABLE", (out / "intersections-all.md").read_text())
 
     def test_cli_needs_exactly_one_mode(self):
         out = subprocess.run([sys.executable, str(Path(compare.__file__)), "--no-check"], capture_output=True, text=True,

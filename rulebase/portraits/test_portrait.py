@@ -294,27 +294,46 @@ class TestPortraits(Tmp):
         self.assertEqual(p["n"]["facets_hit"]["title.len_median"], 0)
         self.assertIsNone(p["facets_hit"]["title"]["len_median"])
 
-    def test_lane_aggregate(self):
-        meta = (self.chan_a()
-                + [mk("b1", "B", views=20000, duration_s=600 * 60 // 10, season="halloween"),
-                   mk("b2", "B", views=50, duration_s=3600)]
+    def lane_world(self):
+        return (self.chan_a()
+                + [mk("b1", "B", views=20000, duration_s=3600, season="halloween"), mk("b2", "B", views=50, duration_s=3600)]
                 + [mk("c1", "C", views=40, duration_s=5400, target="not_target", content_origin="human")])
-        vs = self.table(meta)
+
+    def test_lane_aggregates_replicable_channels_only(self):
+        vs = self.table(self.lane_world())
         ps = [portrait.build_channel(c, [v for v in vs if v["channel_id"] == c], "") for c in "ABC"]
         lane = portrait.build_lane(ps)
-        self.assertEqual((lane["lane"], lane["n_channels"], lane["n_channels_replicable"]), ("L1", 3, 2))
-        self.assertEqual((lane["n_videos"], lane["hits"], lane["n_window"]), (7, 3, 6))
-        # numeric leaf = median over channels: channel medians 40, 60, 90 min
-        self.assertEqual(lane["facets"]["length"]["duration_median_min"], 60.0)
-        self.assertEqual(lane["n"]["channels"]["facets"]["length.duration_median_min"], 3)
-        self.assertEqual(lane["n"]["facets"]["length.duration_median_min"], 6)  # eligible videos summed
-        # map leaf = top-3 by mean share over channels with a value (C has {} -> counts as 0)
-        self.assertEqual(lane["facets"]["axes"]["season"], {"autumn": 0.2222, "halloween": 0.1667})
-        # hit portrait: channel C has no hits -> only A and B contribute
-        self.assertEqual(lane["n"]["channels"]["facets_hit"]["length.duration_median_min"], 2)
+        self.assertEqual((lane["lane"], lane["n_channels"], lane["n_hit_channels"], lane["n_channels_all"]), ("L1", 2, 2, 3))
+        # sums over the replicable channels A and B only
+        self.assertEqual((lane["n_videos"], lane["n_eligible"], lane["n_window"], lane["hits"]), (6, 5, 5, 3))
+        self.assertEqual(lane["hit_rate"], 0.6)
+        # numeric leaf = median over the channels: A 40 min, B 60 min (C's 90 min is not in)
+        self.assertEqual(lane["facets"]["length"]["duration_median_min"], 50.0)
+        self.assertEqual(lane["n"]["facets"]["length.duration_median_min"], {"videos": 5, "channels": 2})
+        # map leaf = top-3 by mean share over the channels with a value
+        self.assertEqual(lane["facets"]["axes"]["season"], {"autumn": 0.3333, "halloween": 0.25})
         self.assertEqual(lane["facets"]["sound"]["vocal_label"], "instrumental")
         self.assertIsNone(lane["facets"]["visual"]["static_share"])
-        self.assertEqual(lane["n"]["channels"]["facets"]["visual.static_share"], 0)
+        self.assertEqual(lane["n"]["facets"]["visual.static_share"], {"videos": 0, "channels": 0})
+        self.assertEqual(lane["n"]["facets_hit"]["length.duration_median_min"], {"videos": 3, "channels": 2})
+        self.assertEqual(lane["coverage"]["meta"], 5)
+
+    def test_lane_without_replicable_channels_is_null(self):
+        vs = self.table(self.lane_world())
+        c = portrait.build_channel("C", [v for v in vs if v["channel_id"] == "C"], "")
+        lane = portrait.build_lane([c])
+        self.assertEqual((lane["n_channels"], lane["n_hit_channels"], lane["n_channels_all"], lane["n_videos"], lane["hits"]),
+                         (0, 0, 1, 0, 0))
+        self.assertIsNone(lane["hit_rate"])
+        self.assertIsNone(lane["facets"]["length"]["duration_median_min"])
+        self.assertEqual(lane["n"]["facets"]["length.duration_median_min"], {"videos": 0, "channels": 0})
+
+    def test_lane_can_include_every_channel_for_comparisons(self):
+        vs = self.table(self.lane_world())
+        ps = [portrait.build_channel(c, [v for v in vs if v["channel_id"] == c], "") for c in "ABC"]
+        lane = portrait.build_lane(ps, only_replicable=False)
+        self.assertEqual((lane["n_channels"], lane["n_channels_all"]), (3, 3))
+        self.assertEqual(lane["facets"]["length"]["duration_median_min"], 60.0)  # medians 40, 60, 90
 
     def test_csv_columns_and_json_leaves(self):
         write_atoms(self.dir, self.chan_a())

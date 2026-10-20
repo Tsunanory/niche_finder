@@ -84,19 +84,22 @@ def channels_of(vs):
 
 
 def head(ctx, title, lane=None):
-    """Title, scope, corpus counts, sources with row count + mtime, provisional legend, Known limits, then '---'."""
+    """Title, scope, corpus counts, sources with row count + mtime, provisional legend, Known limits, then '---'.
+    Replicable scope (default): all-channel numbers appear only on the line labelled 'Reference, not replicable'."""
     pool = [v for v in ctx["all"] if lane is None or v["lane"] == lane]
     chans = channels_of(pool)
     n_rep = sum(replicable(vs[0]) for vs in chans.values())
-    win = [v for v in pool if v["window"] == 1]
-    where = f"Lane {lane}: " if lane else "Corpus: "
-    desc = {"all": "every channel", "replicable": "target + ai_original only"}[ctx["scope"]]
-    lines = [f"# {title}", "",
-             f"Scope: {ctx['scope']} ({desc}). {where}{len(chans)} channels in lane, {n_rep} replicable; " if lane
-             else f"Scope: {ctx['scope']} ({desc}). {where}{len(chans)} channels, {n_rep} replicable; ",
-             ]
-    lines[-1] += (f"window videos {len(win)}, hits {sum(v['hit'] == 1 for v in win)} "
-                  f"(all channels in this {'lane' if lane else 'corpus'}).")
+    win = lambda vs: [v for v in vs if v["window"] == 1]
+    counts = lambda vs: f"window videos {len(win(vs))}, hit rate {rate_cell(sum(v['hit'] == 1 for v in win(vs)), len(win(vs)))}"
+    where = f"Lane {lane}: {len(chans)} channels in lane, {n_rep} replicable" if lane \
+        else f"Corpus: {len(chans)} channels, {n_rep} replicable"
+    scoped = [v for v in pool if ctx["scope"] == "all" or replicable(v)]
+    if ctx["scope"] == "replicable":
+        lines = [f"Scope: replicable (target + ai_original only). {where}; in scope: {counts(scoped)}.",
+                 f"Reference, not replicable (all channels): {counts(pool)}."]
+    else:
+        lines = [f"Scope: all (every channel) — REFERENCE, NOT REPLICABLE. {where}; {counts(pool)}."]
+    lines = [f"# {title}", ""] + lines
     lines += ["As of 2026-10-15T13:30:00Z. hit = 1 if a window video (eligible, age 7–30 d) has ≥ 10,000 views; "
               "premiere = live-metadata proxy.", "", "Sources used:"]
     lines += [f"- atoms_{k}.csv: {s['rows']:,} rows, mtime {s['mtime']}" for k, s in ctx["sources"].items()]
@@ -130,8 +133,8 @@ def cells_lane(lane, block="facets"):
     out = {}
     for key in LEAF_KEYS:
         b, k = key.split(".", 1)
-        out[key] = (lane[block][b][k],
-                    f"{lane['n']['channels'][block][key]} ch / {lane['n'][block][key]} v")
+        n = lane["n"][block][key]
+        out[key] = (lane[block][b][k], f"{n['channels']} ch / {n['videos']} v")
     return out
 
 
@@ -220,7 +223,7 @@ def render_split_channel(ctx, lane):
         out.append("Note: the best bottom channel has the same hit rate as the worst top channel (ties are broken by "
                    "window size, then id).")
     out.append("")
-    ports = lambda g: portrait.build_lane([portrait.build_channel(c, chans[c]) for c in g])
+    ports = lambda g: portrait.build_lane([portrait.build_channel(c, chans[c]) for c in g], only_replicable=False)
     out += facet_table([f"top third", "bottom third"], [cells_lane(ports(top)), cells_lane(ports(bottom))])
     return "\n".join(out) + "\n"
 
@@ -231,7 +234,7 @@ def build_lane_of(vs, lane):
     chans = channels_of([v for v in vs if v["lane"] == lane])
     if not chans:
         return None
-    return portrait.build_lane([portrait.build_channel(c, chans[c]) for c in sorted(chans)])
+    return portrait.build_lane([portrait.build_channel(c, chans[c]) for c in sorted(chans)], only_replicable=False)
 
 
 def render_lanes(ctx, lanes):
@@ -244,8 +247,8 @@ def render_lanes(ctx, lanes):
             out.append(f"Lane `{ln}`: no channels in this scope — no column.\n")
     if not have:
         return "\n".join(out)
-    out += ["| lane | channels | replicable | window videos | hits | hit rate |", "|---|---|---|---|---|---|"]
-    out += [f"| {ln} | {built[ln]['n_channels']} | {built[ln]['n_channels_replicable']} | {built[ln]['n_window']} | "
+    out += ["| lane | channels in scope | channels with a hit | window videos | hits | hit rate |", "|---|---|---|---|---|---|"]
+    out += [f"| {ln} | {built[ln]['n_channels']} | {built[ln]['n_hit_channels']} | {built[ln]['n_window']} | "
             f"{built[ln]['hits']} | {rate_cell(built[ln]['hits'], built[ln]['n_window'])} |" for ln in have]
     out += ["", "Cells: value over the lane's channels (median / top-3 / mode) with (channels with a value / videos). "
             "Equal weight per channel.", "", "## Eligible videos"]
@@ -435,6 +438,15 @@ def render_intersections(ctx, cap=30):
                      ("two_channel", sorted(by("two_channel"), key=lambda r: (-r["n_videos"], r["combo"])))):
         out += ["", f"## {lab}" + (f" (first {cap} of {len(lst)})" if len(lst) > cap else f" ({len(lst)})")]
         out += _rows_table(lst[:cap]) if lst else ["", "None."]
+    if ctx["scope"] == "replicable" and top:
+        allrows = {r["combo"]: r for r in intersections(ctx["all"], all_videos=ctx["all"])}
+        out += ["", "## Reference, not replicable: the top-10 combos over all channels",
+                "| combo | hit rate (all channels) | baseline (all channels) | hit channels | units |", "|---|---|---|---|---|"]
+        for r in top:
+            a = allrows[r["combo"]]
+            bk, bn = a["_baseline_kn"]
+            out.append(f"| {r['combo']} | {rate_cell(a['hits'], a['n_videos'])} | {100 * bk / bn:.1f} % ({bk}/{bn}) | "
+                       f"{a['hit_channels']} | {a['independent_units']} |")
     return "\n".join(out) + "\n", rows
 
 
@@ -527,7 +539,7 @@ def render_keywords(ctx, uploads_path, thr=0.3, max_groups=25, facet_min=3):
             out += ["", f"Best ({k} of {len(qual)} qualifying channels): {', '.join(best)}",
                     f"Rest ({len(rest)}): {', '.join(rest)}"]
             if len(qual) >= facet_min:
-                ports = lambda cs: portrait.build_lane([portrait.build_channel(c, chans[c]) for c in cs])
+                ports = lambda cs: portrait.build_lane([portrait.build_channel(c, chans[c]) for c in cs], only_replicable=False)
                 out += [""] + facet_table(["best", "rest"], [cells_lane(ports(best)), cells_lane(ports(rest))])
         else:
             out.append("\nFewer than 2 channels with ≥ 5 window videos: no best-vs-rest split.")
@@ -547,9 +559,9 @@ def main(argv=None):
     ap.add_argument("--name", help="file name part for --lanes (default: the lane ids joined by +)")
     ap.add_argument("--intersections", action="store_true", help="lane × season × function × mood pairs and triples")
     ap.add_argument("--facet-cross", action="store_true", help="2×2 hit tables of binary flags (needs --lane)")
-    ap.add_argument("--scope", choices=["all", "replicable"], default="all",
-                    help="replicable = target + ai_original only (file names get a -replicable suffix)")
-    ap.add_argument("--uploads", default=str(DATA_DIR.parent / "uploads-2026-10-15.jsonl"),
+    ap.add_argument("--scope", choices=["all", "replicable"], default="replicable",
+                    help="replicable (default) = target + ai_original only; all = reference, file names get an -all suffix")
+    ap.add_argument("--uploads", default=portrait.UPLOADS,
                     help="uploads jsonl, read-only, only for --keywords titles")
     ap.add_argument("--no-check", action="store_true", help="skip the §3 expected-values check (synthetic data only)")
     a = ap.parse_args(argv)
@@ -567,7 +579,7 @@ def main(argv=None):
             print(e, file=sys.stderr)
             return 3
     ctx = make_ctx(videos, sources, a.scope)
-    suf = "-replicable" if a.scope == "replicable" else ""
+    suf = "-all" if a.scope == "all" else ""
     out = DATA_DIR / "compare"
     files = {}
     if a.split == "hit":
