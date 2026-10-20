@@ -6,8 +6,10 @@
 """
 import csv
 import io
+import json
 import math
-from collections import defaultdict
+import re
+from collections import Counter, defaultdict
 from itertools import combinations, product
 
 import portrait
@@ -426,3 +428,102 @@ def render_intersections(ctx, cap=30):
         out += ["", f"## {lab}" + (f" (first {cap} of {len(lst)})" if len(lst) > cap else f" ({len(lst)})")]
         out += _rows_table(lst[:cap]) if lst else ["", "None."]
     return "\n".join(out) + "\n", rows
+
+
+# ----------------------------------------------------------------------------------------- mode 3: --keywords
+STOP = set("a an the and or of for to in on at by with from your you my me our this that is it its as be are was vs "
+           "feat ft music playlist mix best songs song hour hours hrs hr vol volume official video audio full album "
+           "hd".split())
+
+
+def title_tokens(title):
+    """Lowercase letter-only words (digits, punctuation and a short stop-list dropped; r&b -> rnb)."""
+    t = title.lower().replace("&", "n").replace("'", "")
+    return [w for w in re.findall(r"[^\W\d_]+", t) if len(w) > 1 and w not in STOP]
+
+
+def channel_tokens(uploads_path, eligible_ids):
+    """channel_id -> set of unigrams + bigrams that occur in >= 2 titles of the channel's eligible videos.
+    Titles are read from the uploads jsonl (read-only); nothing of them is stored."""
+    out = {}
+    with open(uploads_path, encoding="utf-8") as f:
+        for line in f:
+            r = json.loads(line)
+            counts = Counter()
+            for u in r["uploads"]:
+                if u["id"] in eligible_ids:
+                    w = title_tokens(u.get("title") or "")
+                    counts.update(set(w) | {" ".join(pair) for pair in zip(w, w[1:])})
+            out[r["channel_id"]] = {t for t, c in counts.items() if c >= 2}
+    return out
+
+
+def jaccard(a, b):
+    return len(a & b) / len(a | b) if a | b else 0.0
+
+
+def keyword_groups(tokens, thr=0.3):
+    """Single-linkage groups of channels with Jaccard >= thr (members may be linked through a chain).
+    -> lists of channel ids, each sorted; biggest group first."""
+    parent = {c: c for c in tokens}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    ids = sorted(tokens)
+    for i, a in enumerate(ids):
+        for b in ids[i + 1:]:
+            if tokens[a] and tokens[b] and jaccard(tokens[a], tokens[b]) >= thr:
+                parent[find(b)] = find(a)
+    groups = defaultdict(list)
+    for c in ids:
+        groups[find(c)].append(c)
+    return sorted(groups.values(), key=lambda g: (-len(g), g[0]))
+
+
+def render_keywords(ctx, uploads_path, thr=0.3, max_groups=25, facet_min=3):
+    vs = ctx["vs"]
+    chans = channels_of(vs)
+    tokens = channel_tokens(uploads_path, {v["video_id"] for v in vs if v["eligible"] == 1})
+    tokens = {c: t for c, t in tokens.items() if c in chans}
+    groups = keyword_groups(tokens, thr)
+    multi = [g for g in groups if len(g) > 1]
+    out = [head(ctx, "Keyword-similar channels across lanes"),
+           f"Channels are grouped when the Jaccard overlap of their title vocabulary (lowercase unigrams + bigrams from "
+           f"eligible-video titles, digits and a short stop-list removed, tokens seen in ≥ 2 titles) is ≥ {thr}. "
+           "Single linkage: members can be linked through a chain. Titles come from the uploads file and are not stored. "
+           f"{len(tokens)} channels with a vocabulary; {len(multi)} groups of 2 or more; "
+           f"{len(groups) - len(multi)} channels without a neighbour.", ""]
+    for gi, g in enumerate(multi[:max_groups], 1):
+        stats = {}
+        for c in g:
+            w = [v for v in chans[c] if v["window"] == 1]
+            stats[c] = (len(w), sum(v["hit"] == 1 for v in w))
+        sims = [jaccard(tokens[a], tokens[b]) for i, a in enumerate(g) for b in g[i + 1:]]
+        lanes = sorted({chans[c][0]["lane"] for c in g})
+        out += [f"## Group {gi}: {len(g)} channels, {len(lanes)} lane(s): {', '.join(lanes)}",
+                f"Pairwise Jaccard {min(sims):.2f}–{max(sims):.2f}."]
+        cnt = Counter(t for c in g for t in tokens[c])
+        shared = sorted((t for t in cnt if cnt[t] >= 2), key=lambda t: (-cnt[t], t))[:12]
+        out.append("Shared tokens: " + (", ".join(f"{t} ({cnt[t]}/{len(g)})" for t in shared) or "none") + "\n")
+        out += ["| channel | lane | replicable | window videos | hits | hit rate |", "|---|---|---|---|---|---|"]
+        out += [f"| {c} | {chans[c][0]['lane']} | {'yes' if replicable(chans[c][0]) else 'no'} | {stats[c][0]} | "
+                f"{stats[c][1]} | {rate_cell(stats[c][1], stats[c][0])} |" for c in g]
+        qual = sorted((c for c in g if stats[c][0] >= 5), key=lambda c: (-stats[c][1] / stats[c][0], -stats[c][0], c))
+        if len(qual) >= 2:
+            k = max(1, len(qual) // 3)
+            best, rest = qual[:k], qual[k:]
+            out += ["", f"Best ({k} of {len(qual)} qualifying channels): {', '.join(best)}",
+                    f"Rest ({len(rest)}): {', '.join(rest)}"]
+            if len(qual) >= facet_min:
+                ports = lambda cs: portrait.build_lane([portrait.build_channel(c, chans[c]) for c in cs])
+                out += [""] + facet_table(["best", "rest"], [cells_lane(ports(best)), cells_lane(ports(rest))])
+        else:
+            out.append("\nFewer than 2 channels with ≥ 5 window videos: no best-vs-rest split.")
+        out.append("")
+    if len(multi) > max_groups:
+        out.append(f"{len(multi) - max_groups} more groups not shown (smallest).")
+    return "\n".join(out) + "\n"

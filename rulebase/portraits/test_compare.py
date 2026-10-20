@@ -1,4 +1,5 @@
 """Tests for compare.py — synthetic fixtures only (helpers come from test_portrait)."""
+import json
 import re
 import unittest
 
@@ -265,6 +266,65 @@ class TestIntersections(Tmp):
         csv_text = compare.intersections_csv(rows)
         self.assertEqual(csv_text.splitlines()[0], "combo,lane,n_videos,hits,hit_rate,baseline,best_single_rate,"
                          "lift_over_best_single,hit_channels,independent_units,label")
+
+
+def write_uploads(path, titles):
+    """titles: {channel_id: [(video_id, title)]} -> synthetic uploads jsonl (only the fields compare.py reads)."""
+    with open(path, "w", encoding="utf-8") as f:
+        for cid, items in titles.items():
+            f.write(json.dumps({"channel_id": cid, "uploads": [{"id": i, "title": t} for i, t in items]}) + "\n")
+
+
+class TestKeywords(CompareBase):
+    def kw_world(self):
+        """X (L1), Y (L2), W (L1) share jazz-night vocabulary; Z (L3) is a gym channel. Each has 6 window videos."""
+        spec = {"X": ("L1", 1, "Rainy Night Jazz Cafe Vol {i}"), "Y": ("L2", 4, "Rainy Night Jazz Coffee Shop 2026 #{i}"),
+                "W": ("L1", 2, "Rainy Night Jazz Piano {i}"), "Z": ("L3", 5, "Heavy Gym Workout Motivation {i}")}
+        meta, titles = [], {}
+        for cid, (lane, hits, tpl) in spec.items():
+            ids = [f"{cid.lower()}{i}" for i in range(6)]
+            meta += [mk(vid, cid, lane=lane, age=10 + i, views=20000 if i < hits else 100) for i, vid in enumerate(ids)]
+            titles[cid] = [(vid, tpl.format(i=i)) for i, vid in enumerate(ids)]
+        return meta, titles
+
+    def test_title_tokens_drop_digits_and_stopwords(self):
+        self.assertEqual(compare.title_tokens("Best Jazz 2026 Vol 5 for the night"), ["jazz", "night"])
+        self.assertEqual(compare.title_tokens("Smooth R&B Slow Jams"), ["smooth", "rnb", "slow", "jams"])
+
+    def test_channel_tokens_need_repeat_and_have_bigrams(self):
+        meta, titles = self.kw_world()
+        up = self.dir / "u.jsonl"
+        titles["X"].append(("x_odd", "Totally Unique Words Once"))
+        write_uploads(up, titles)
+        toks = compare.channel_tokens(up, {v["video_id"] for v in meta} | {"x_odd"})
+        self.assertIn("jazz", toks["X"])
+        self.assertIn("night jazz", toks["X"])
+        self.assertNotIn("unique", toks["X"])      # appears in one title only
+        self.assertNotIn("2026", toks["Y"])
+        up2 = compare.channel_tokens(up, {"x0"})   # titles of ineligible videos are ignored
+        self.assertEqual(up2.get("X", set()), set())
+
+    def test_two_channels_in_different_lanes_one_group(self):
+        meta, titles = self.kw_world()
+        up = self.dir / "u.jsonl"
+        write_uploads(up, titles)
+        toks = compare.channel_tokens(up, {v["video_id"] for v in meta})
+        groups = compare.keyword_groups(toks, 0.3)
+        self.assertIn(["W", "X", "Y"], groups)      # X, W in L1 and Y in L2 end up together
+        self.assertIn(["Z"], groups)
+
+    def test_group_best_vs_rest_and_shared_tokens(self):
+        meta, titles = self.kw_world()
+        up = self.dir / "u.jsonl"
+        write_uploads(up, titles)
+        text = compare.render_keywords(self.ctx(meta), up)
+        self.assertIn("Best (1 of 3 qualifying channels): Y", text)
+        self.assertIn("Rest (2): ", text)
+        self.assertIn("jazz (3/3)", text)           # shared token with its channel count
+        self.assertIn("night jazz (3/3)", text)
+        self.assertNotIn("workout", text)           # the gym channel is a singleton: no group section
+        for ln in window_lines(text):
+            self.assertRegex(ln, r"\d+/\d+", ln)
 
 
 if __name__ == "__main__":
