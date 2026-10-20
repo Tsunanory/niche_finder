@@ -1,0 +1,779 @@
+# Product architecture — Telegram pipeline for new AI-music YouTube channels
+
+Status: design document, written 2026-10-20 by session S8. No code, no API calls, nothing installed or signed up.
+Scope: Part 6 of the owner's prompt (`00-prompt.md`). Inputs: the rule base (S1–S6, S9) and `build-sheet.json`
+(`02-contracts.md` §9). Language: English (work); the owner summary is in the report.
+
+Source marks used below:
+- **[read]** — page or file opened by S8 on 2026-10-20.
+- **[report]** — taken from the 2026-10-12 research files in the main checkout (`docs/2026-10-12-content-factory-research.md`,
+  `docs/research-2026-10-12/*`, `docs/2026-10-12-selling-research.md`), not re-opened today. Vendor facts in them are
+  perishable: **re-check on build day**.
+- **[unread]** — I could not read it; the claim is open, not a finding.
+
+---
+
+## 1. Summary (one page)
+
+**What the product is.** A Telegram bot that takes a lane (or a channel) plus the rule base, shows one *card* (picture,
+title, music plan, visual plan, why, ad-safety badge), lets the user edit any parameter with buttons, and after approval
+builds an *upload-ready folder*: Suno prompt pack → (human downloads the songs) → cover / loop / thumbnail → ffmpeg
+montage → checks → folder with video, thumbnail, description with chapters, manifest and an upload checklist. Upload
+to YouTube stays manual; AI use = Yes on every video.
+
+**The smallest version worth building first — B0 (owner-only):**
+- bot skeleton from `topic-bot.md` (aiogram, long polling, SQLite outbox, whitelist, token mask, `job_runs`);
+- a card rendered from a `build-sheet.json` (fixture first, S6 output later) with the **edit buttons for text fields**
+  (title, description, thumbnail direction as free text, each prompt field) and **Approve / Drop**;
+- Suno prompt pack as a checklist message; the human generates and presses Download; files go into `incoming/<card>/`;
+- one ffmpeg montage worker (loop × length, crossfades, chapters) + checks → `out/<card>/`;
+- **zero LLM calls, zero paid APIs, zero YouTube Data API calls, zero renters, zero scheduler, no quota job.**
+  Picture for B0 = a still the owner supplies or a ComfyUI image after the bee speed test (T5).
+
+**What B0 proves:** one full video can go from card to upload-ready folder with only two human clicks that matter
+(Approve, Suno Download) and one human upload; the state machine, the idempotent queue and the montage recipe work
+(private test upload T8).
+
+**The one owner decision B0 needs:** *"Build for the owner only first; rental waits for Google's written answer on
+renters' own API keys."* Default taken: **yes**. Reason: the rental question is legal, not technical (§4, §6 row 1),
+and B0–B3 do not need it.
+
+**Five findings that shape everything**
+1. Split the product in two. **Generation** (cards, Suno pack, visuals, montage) needs *no Google key at all* and can be
+   rented first. **Research** (the renter runs niche analyses with their own YouTube Data API key) is the part that
+   collides with Developer Policies III.D.1.b/c, III.E.2.a, III.E.4.h — it goes last and only after Google answers.
+2. **No LLM in the bot/scheduler path.** Every LLM step in §5.6 is labelled interactive or scheduled; scheduled ones are
+   `gpt-5.6-luna` only, pinned twice, deferred (never swapped) when Luna is unavailable. Codex (the route to Luna) is
+   not installed; the optional-LLM buttons are therefore hidden in B0–B3.
+3. **"Loopforge" is not one thing.** At least seven unrelated products carry the name (§5.3). The one that matches "long video
+   from short material" (loopforge.net) is an *audio* looper with a still image — it does **not** animate. Needs the
+   owner's word on which one he meant.
+4. **The "add more eroticism" button is a money button.** Sexualised titles/thumbnails → *limited* ad earnings;
+   arousing thumbnails → *no* ad earnings; image tools refuse or still bill. Design: a capped ladder (default cap L2)
+   with a warning and a word list (§3.4).
+5. **YouTube-touching workers are a separate, dormant class on a server** (owner decision 2026-10-20; this Mac's IP
+   already met a 429 / `google.com/sorry`). One global `YT_STOP` file stops everything at the first wall, only a human
+   deletes it, no retry from another IP, never for tenants (§5.7). The job queue follows the contract's job ids and
+   `depends_on` (§5.5).
+
+**Cost lines (read 2026-10-20):** B0 marginal cost $0 beyond the Suno plan the owner already pays for. One 10 s loop at
+720p: Grok lite $0.30, Kling 3.0 $0.84, Hailuo 2.3-Fast $0.32, Seedance 2.0 Mini ≈ $0.76–0.80 (region-limited), local
+Wan/LTX $0 (speed unmeasured). A 1-hour video with 4 loops ≈ $1.2–3.4 with Grok lite, Hailuo, Seedance 2.0 Mini or
+Kling; more with the premium models.
+
+---
+
+## 2. Components and data flow
+
+### 2.1 Component diagram
+
+```mermaid
+flowchart LR
+  user(["User in Telegram"])
+  subgraph bee["bee: one host, one trust zone"]
+    bot["Bot process<br/>aiogram, long polling"]
+    db[("factory.db<br/>SQLite WAL")]
+    pack["pack.py from S6<br/>no LLM"]
+    rules[("rulebase files<br/>rules and portraits, read-only")]
+    queue["Job queue<br/>leases, hash ids"]
+    cpu["CPU worker<br/>ffmpeg and checks"]
+    gpu["GPU worker<br/>one GPU lock"]
+    cui["ComfyUI<br/>127.0.0.1 only, core nodes"]
+    files[("Tenant folder<br/>incoming, work, out")]
+  end
+  suno["Suno website<br/>human logs in and presses Download"]
+  api["Optional animation API<br/>Grok, Seedance, Kling, Hailuo"]
+  yt["YouTube Studio<br/>manual upload"]
+  subgraph srv["Capture server: dormant, later, own IP, no logins"]
+    capw["yt-class workers<br/>watch page, thumbnails, capture"]
+    wall["YT_STOP file<br/>first wall stops all"]
+  end
+  ytpub["YouTube public pages<br/>no login"]
+  user <--> bot
+  bot <--> db
+  bot --> pack
+  pack --> rules
+  pack --> queue
+  db <--> queue
+  queue --> cpu
+  queue --> gpu
+  gpu --> cui
+  gpu -.-> api
+  cpu --> files
+  gpu --> files
+  user -. "pastes prompts, downloads songs" .-> suno
+  suno -. "audio files" .-> files
+  files -. "upload-ready folder" .-> yt
+  queue -. "yt jobs disabled until owner ENABLE" .-> capw
+  capw --> wall
+  capw -. "anonymous reads" .-> ytpub
+```
+
+Why each box exists (ponytail check — one line each):
+| Box | Why it must exist | What replaces it if cut |
+|---|---|---|
+| Bot process | the only UI; buttons, whitelist, outbox | nothing |
+| `factory.db` | state, edits, jobs, outbox, votes; survives restarts | nothing (ComfyUI queue is in-memory and lost on crash [report]) |
+| `pack.py` | deterministic prompt assembly (S6); no LLM | nothing |
+| Job queue | idempotent jobs, leases, human-wait state | a plain function call (fails the "human takes a day" case) |
+| CPU worker | ffmpeg montage, track checks | — |
+| GPU worker + one lock | LLM/diffusion/video encode must not overlap on the shared-memory Arc GPU [report] | — |
+| ComfyUI | picture and (later) clip generation only — 3 of ~20 steps [report] | ffmpeg-only motion for B0 |
+| Optional animation API | paid clip source, off by default | local Wan/LTX or ffmpeg motion |
+| Capture server (dormant) | the only place YouTube pages are read by a machine; own IP, no login, global stop file (§5.7); owner corpus only, never tenants | nothing in B0–B5; the rule base keeps using its stored data |
+
+**Boxes deliberately not drawn** (the factory report already rejected them [report] §3.4): FastAPI, Redis, Docker,
+Telegram webhook, tunnels, APScheduler, n8n, Telegram nodes inside ComfyUI, RSS. (An LLM controller on bee is a
+deferred item, not rejected: §5.6.)
+`# ponytail: one host + SQLite; ceiling ≈ 10 users (topic-bot design ceiling [report]); upgrade path §5.5.`
+
+### 2.2 Data flow for one video
+
+```mermaid
+flowchart TD
+  A["1 User sends a channel handle or picks a lane"] --> B["2 Lane found: corpus lookup, lane menu, or tenant key read"]
+  B --> C["3 User confirms lane plus season, function, mood tags"]
+  C --> D["4 pack.py writes pack.json and build-sheet.json"]
+  D --> E["5 Card v1 is built and sent: picture, title, music plan, visual plan, why, ad badge"]
+  E --> F{"6 User action"}
+  F -- "Edit field" --> G["Edit event stored, dirty jobs re-run, card v plus 1"]
+  G --> E
+  F -- "Drop" --> X["Dropped"]
+  F -- "Approve" --> H["7 Jobs queued from build-sheet.json"]
+  H --> I["8a Human: Suno Create and Download into incoming"]
+  H --> J["8b cover, loop, thumbnail, titles, description jobs"]
+  I --> K["9 Track check: length, silence, BPM, duplicates"]
+  J --> L["10 Montage plan card: length, loops, crossfades, chapters"]
+  K --> L
+  L --> M{"11 User: Build montage"}
+  M --> N["12 ffmpeg montage and QC"]
+  N -- "pass" --> O["13 Upload-ready folder and checklist"]
+  N -- "fail" --> P["Retry or edit plan"]
+  P --> L
+  O --> Q["14 Human uploads to YouTube, AI use = Yes"]
+```
+
+| # | Actor | Input → output | LLM? | YouTube quota? | Stored in |
+|---|---|---|---|---|---|
+| 1–3 | user + bot | handle/lane + tags → confirmed target | no | B0–B4: none (corpus alias table for the owner's 272 channels, otherwise the 41-lane menu). B5 only: one read of the tenant's own channel with the tenant's key | `cards` |
+| 4 | `pack.py` | lane, tags → `pack.json`, `build-sheet.json` | no | none | `cards.payload` |
+| 5 | bot | build sheet → card message | no | none | `cards`, `deliveries` |
+| 6 | user | button → `edit_events`, new card version | no | none | `edit_events` |
+| 7–8b | queue + workers | `build-sheet.json` jobs → files | no (templates) | none | `jobs`, `work/` |
+| 8a | **human** | prompt pack → Suno songs → `incoming/` | no | none | `incoming/`, `manifest.json` |
+| 9 | CPU worker | audio files → track report | no | none | `qc.json` |
+| 10–12 | CPU worker | plan → mp4 + chapters + QC | no | none | `out/<card>/` |
+| 13–14 | bot + **human** | checklist → manual upload | no | none | `out/<card>/` |
+
+Entry "user sends a channel": for the owner, the 272-channel corpus gives the lane by `channel_id`
+(`decision_group`, contracts §3). For anyone else B0–B4 use the **lane menu** (41 replicable lanes) — no API read, no
+scraping. A key-based read of an unknown channel exists only in B5, deterministic (S1 axes word lists), no LLM; the user
+confirms the lane with a button.
+
+---
+
+## 3. Bot UX
+
+This section **extends** `docs/research-2026-10-12/topic-bot.md` (card, votes, comments with ForceReply, outbox,
+whitelist, `/start own_` and `/invite`); it does not redesign it. Base facts [report, Bot API 10.3, 2026-10-12]:
+`callback_data` ≤ 64 bytes; `sendMediaGroup` has no `reply_markup`; photo caption ≤ 1,024; 1 message/s/chat;
+`file_id` does not move between bots; the bot cannot write before the user pressed Start. Whether `sendRichMessage`
+(photo + audio + buttons in one bubble) renders on iOS/Android/Desktop is **unknown** (gate test T3); the default is the
+2-message fallback.
+
+### 3.1 Card layout
+
+```
+#128 · bedroom_dark_rnb · valentines · sensual ⚠            ← header: lane · tags · ad badge
+[ picture: cover sketch 16:9 ]                                ← photo message, caption below
+Title    "…" (alt 2, alt 3 via Edit)
+Music    12 tracks · felt 72–84 BPM · minor · vocal yes
+Visual   subtle loop 10 s × 4 · slow rain on window · palette #…
+Length   60 min · chapters on · crossfade 3 s
+Why      R-sound-0012 (n 23/41) · R-thumbnail-0003 (hypothesis)   ← expandable blockquote
+Ads      ⚠ limited-ads risk: sensual mood in title/thumbnail
+Cost     $0 local   |   ≈ $1.20 with Grok lite (confirm)
+[✅ Approve] [❌ Drop]
+[✏️ Edit ▸] [🔁 Redo ▸]
+```
+- Callback data: `cv:<card>:<act>[:<field>[:<value>]]` (≤ 64 bytes; long values live in the DB, the button carries an id).
+- Rules shown in "Why" are rule-card ids with status (hypothesis / supported / owner_rule) so the user sees what is
+  evidence and what is a guess. Evidence numbers are shown only to the owner (§6 row 2).
+- B0 carries no audio clips: a "track pair" is two Suno-ready prompts (Style, Exclude, BPM word, key, vocal flag). Optional
+  later: an honest "sketch" clip from a local music model (P-C in the factory report [report]).
+
+### 3.2 Edit buttons (every build-sheet field is editable)
+
+`✏️ Edit ▸` opens a one-level menu; each entry is a field group mapped to build-sheet jobs (`02-contracts.md` §9).
+
+| Button | Build-sheet job(s) re-run | Preset chips (closed lists) | Free text | Notes |
+|---|---|---|---|---|
+| 🖼 Thumbnail | `thumbnail` (+`cover` if the scene changes) | warmer / cooler · more red *(hypothesis R-thumbnail-0003)* · darker / lighter · close-up / wide · text none / 2–4 words · layout center / thirds / full-bleed / split · character on / off · **sensual ladder** (§3.4) | **Direction** — e.g. "window light, lonely mood" | the prompt's example button lives here |
+| 🏷 Title | `titles` | 3 lane templates (`title_template` shapes) · year on/off · add tag word (season / function / mood from contracts §6) | full title | policy check on every text |
+| 📝 Description | `description` | toggle: human line · chapters · AI line · ≤ 3 hashtags | the human line | "AI line" cannot be turned off (locked) |
+| 🎵 Music | `suno_track` ×N | track count · BPM window (felt) · major/minor · vocal yes/no/mixed · instrument chips · mood chips · Exclude chips | extra Style words (≤ 120 chars) | artist names rejected (deny list) |
+| 🎞 Visual | `cover`, `loop` | still / subtle loop / animated · loop seconds · motion chip (rain, steam, dust, leaves…) · palette chip · scene chip | scene sentence | cost line updates |
+| ⏱ Length & montage | `montage_spec` | 30 / 60 / 90 / 120 / 180 min · crossfade s · loop rotation 3–6 · chapters on/off · max repeats per track | — | repeat cap default 2 |
+| 🗓 Tags | rebuild pack → new card | season / function / mood tags | — | re-runs `pack.py`, resets edits that no longer apply (shown as a diff line) |
+
+Second level per field: `[chips…] [✏️ Free text] [↩ Reset] [◀ Back]`. Free text uses the existing ForceReply +
+`pending_comment` mechanism (survives restarts). After any edit the bot sends a new card version with a diff line
+("changed: thumbnail direction → 'warmer, window light'").
+
+**Locked fields** (owner rules, contracts §7 `owner_rule`): AI disclosure line, no artist names, no real people, no
+foreign watermark, human-presses-Download. The button shows "locked by R-…" instead of an editor.
+
+### 3.3 Re-generate loop
+
+- Every edit creates card version N+1 (`parent_id`). The queue re-runs only **dirty jobs**: a job's `input_hash` covers its
+  own prompt/params, the model/recipe versions **and the hashes of the jobs it depends on**, so an unchanged input is a
+  cache hit and costs nothing, and an edit to `cover` automatically makes `loop` and `montage_spec` dirty while an edit to
+  `titles` touches nothing else (§5.5).
+- `🔁 Redo ▸ [Picture] [Loop] [Music brief] [All]` re-rolls the seed for generative jobs. **Redo cap: 5 generative redos
+  per card** (default; owner decision) so a bad prompt cannot burn money or GPU time; text edits are unlimited.
+- Suno songs already downloaded are **never** regenerated by the bot; "Music brief" only rewrites prompts for tracks not
+  yet delivered. The human decides whether to generate more.
+- Edits after Approve are allowed for jobs that have not finished; the card shows "locked, already built" otherwise.
+
+### 3.4 Free text checks and the "more sensual" ladder
+
+Every free text (and every title/description edit) goes through the ad-safety check before it enters a prompt:
+- **BLOCK** (rejected with the reason): nudity or sex-act words, "18+/21+/adult only/porn" style words, minors or
+  school/young-age descriptors, real-person or artist names (deny list from the rule base), slurs, strong profanity in a
+  title or thumbnail text.
+- **WARN** (accepted, amber badge, line "limited ads likely"): sexualised themes in a title/thumbnail, "sexy / seductive /
+  hot" class words, moderate profanity in a title/thumbnail.
+- **OK**: everything else.
+The lists are heuristics (a word list, not a classifier); they come from S6's `adsafety` module and the advertiser
+policy page. `# ponytail: word list, upgrade to a classifier only if false negatives show up in review.`
+
+Policy basis [read 2026-10-20, local copy `docs/niche-analysis-2026-10-16/advertiser-policy-source.md`, fetched 2026-10-16]:
+- *Can earn ad revenue:* romance or kissing, discussion of romantic relationships, lyrics about passion/desire/lust.
+- *Limited ad earnings:* titles or thumbnails with sexualised themes, **including for music videos**; implicit sexual
+  references; dance with a focus on minimal clothing.
+- *No ad earnings:* exposed or minimally covered sexual body parts, sexually arousing scenes/gestures, a thumbnail with
+  sexual content, titles with "18+" etc., and **computer-generated visuals are in scope**.
+
+**Ladder behind the button `Thumbnail ▸ more sensual`:**
+| Level | Meaning | Shown to user | Policy effect |
+|---|---|---|---|
+| L0 | neutral | default | none |
+| L1 | romantic / intimate (warm light, closeness, dusk) | no warning | can earn ads |
+| **L2 (cap, default)** | sensual mood: late night, soft light, silhouettes, clothed, adult only | **amber: "Limited ad earnings likely for this title/thumbnail"**; thumbnail L2 needs one extra tap "I understand" | limited ads |
+| L3 | explicit or arousing | **not offered**; typed text that asks for it is BLOCKED | no ads + tool refusal |
+
+Image tools add their own wall: xAI bills a blocked generation and charges a $0.05 fee when the violation is caught
+before generation [read: docs.x.ai/developers/pricing]; BytePlus does not bill generations that fail moderation
+[read: docs.byteplus.com model-pricing]. So the ladder changes **mood and styling words**, never asks for nudity, and
+all characters are adult, original, non-photoreal and not real people. The ad badge stays on the card through the
+montage and appears in the upload checklist ("check the self-certification questionnaire; run the pre-publication check
+of cover, title, lyrics, sounds, visuals").
+
+### 3.5 States, montage step, retry
+
+```mermaid
+stateDiagram-v2
+  [*] --> DRAFT
+  DRAFT --> DRAFT: edit makes a new card version
+  DRAFT --> DROPPED: drop
+  DRAFT --> APPROVED: approve
+  APPROVED --> BUILDING: jobs queued
+  BUILDING --> NEED_TRACKS: pictures done, tracks missing
+  NEED_TRACKS --> MONTAGE_PLAN: tracks accepted
+  BUILDING --> MONTAGE_PLAN: all inputs present
+  MONTAGE_PLAN --> MONTAGE_PLAN: edit plan
+  MONTAGE_PLAN --> MONTAGE_QUEUED: user presses Build
+  MONTAGE_QUEUED --> MONTAGE_RUNNING
+  MONTAGE_RUNNING --> QC
+  QC --> READY: pass
+  QC --> MONTAGE_FAILED: fail
+  MONTAGE_RUNNING --> MONTAGE_FAILED: error
+  MONTAGE_FAILED --> MONTAGE_QUEUED: retry
+  MONTAGE_FAILED --> HOLD: 3 failures
+  READY --> [*]
+  DROPPED --> [*]
+```
+
+| State | What the user sees | Buttons |
+|---|---|---|
+| DRAFT | the card | Approve · Drop · Edit · Redo |
+| BUILDING | one status message edited in place: ☑ prompts sent · ☐ tracks 0/12 · ☑ cover · ☐ loop · ☐ montage | Edit (unfinished jobs) · Cancel |
+| NEED_TRACKS | "Waiting for your Suno downloads: 7/12" + the prompt pack again; reminder after 24 h, then every 72 h, max 3 | Resend pack · Add 2 more prompts |
+| **MONTAGE_PLAN** | **the next UI step after approval:** summary — N tracks, total minutes, loop rotation (e.g. 4 loops, no immediate repeat), crossfade, chapter list with timestamps, repeat cap, expected size | **Build montage** · Edit plan · Length |
+| MONTAGE_QUEUED / RUNNING | "Building…" with elapsed time; no spam | Cancel |
+| QC | "Checking: duration, silence, black frames, loudness, seam" | — |
+| **READY** | file list, durations, chapter list, QC numbers, ad badge, upload checklist (AI use = Yes · private test upload first · title/description/thumbnail files · manual upload only); a ≤ 20 MB seam preview clip | Open folder path · Make another |
+| MONTAGE_FAILED | one-line cause class (missing asset · ffmpeg error · duration off · seam · loudness) | **Retry** · Edit plan · Log (owner only) |
+| HOLD | "failed 3 times, owner alerted" | Retry once more · Drop |
+
+Retry rule: a retry reuses all finished inputs (same hashes) and only re-runs the failed step; one automatic retry after
+60 s for transient errors (disk busy), everything else is a user tap; three failures → HOLD + owner alert (direct HTTP, as
+in the watchdog design [report]).
+
+### 3.6 How edits become rule-card candidates (learning)
+
+1. Every edit is a row: `edit_events(card, version, field, before, after, level, user, ts)`; every ✅/❌ vote is kept in
+   `vote_events` as in `topic-bot.md`. Nothing is overwritten.
+2. A manual command (`python run.py rollup`, not a scheduler) groups edits by `(lane, field, direction)` and counts
+   *distinct cards* and *distinct users*. A pattern becomes a candidate only if it appears on ≥ 5 cards (≥ 8 in a lane
+   that has any other evidence) and the user who made it is not the only one when more than one user exists.
+3. The script writes **candidate files**, not rules: `rulebase/rules/_candidates/C-<facet>-<n>.md` in the contracts §7
+   shape — `status: hypothesis`, `confidence: low`, `evidence: - source: "factory.db edit_events"`, `n: "k/N"` (k cards
+   with the edit out of N cards in the lane), `metric: "user edit frequency — taste, not audience outcome"`,
+   `test: "alternate-video test on a live channel, ≥ 8 videos per arm"`.
+4. The lead/owner reviews candidates; accepted ones are moved into `rulebase/rules/<facet>/` by a person. Nothing
+   enters the rule base automatically. Edits that try to change a locked field are rejected and not learned.
+5. Taste ≠ outcome: votes and edits teach what *the users like*, not what YouTube rewards [report §2.7]. The outcome loop
+   (own-channel analytics 28 days after upload) is a later wave and the only thing allowed to raise a card above
+   `hypothesis`.
+
+---
+
+## 4. Tenancy, renter onboarding, instances, Codex init
+
+### 4.1 Rental models compared
+
+Policy facts [report: `docs/2026-10-12-selling-research.md`, reviewer-checked against Google pages on 2026-10-12;
+re-check before any contract]: Developer Policies **III.D.1.c** one API project per API client, credentials used
+exclusively by that client; **III.D.1.b** use only credentials assigned to you; the Policies Guide says not to spread API
+access across several or unknown projects; API ToS §15 bans circumventing quota; **III.E.2.a** no aggregation of API data
+except channels under one content owner; **III.E.4.h** no derived metrics unless the project has the Analytics &
+Reporting amendment (effective for audited developers only since 2026-06-01); **III.E.4** non-authorised stats stored ≤ 30
+days; **III.E.6/III.I p.14** no scraping / other access technology; **III.G.2.a** selling an API client is permitted;
+no "YouTube/YT" in the product name or domain. The reviewer rated "client's own key" as **understated as a gray zone**:
+the text points against it.
+
+| Model | What it is | Policy fit | Operational cost | Verdict |
+|---|---|---|---|---|
+| **T0 owner-only** | the owner's bee, the owner's channels | clean | lowest | **B0–B3** |
+| **T1 renter-hosted** ("software licence") | renter runs the bundle on their own PC/VM with their own project and key; we never see the key | selling a client is allowed; one project per client holds; 30-day TTL and "no scores without approval" are shipped inside the bundle | support, ComfyUI install on foreign machines, GPL notices if ComfyUI is bundled | first Research option (B5) |
+| **T2 hosted per-tenant on bee** ("rented instance") | we run the client; the renter's key sits on our box | we operate the client with someone else's credentials (III.D.1.b); several projects behind one client looks like quota sharding | one home machine; trust and capacity | only after Google's written answer (audit form) |
+| **T3 shared multi-tenant, pooled keys** | one DB, one key pool | breaks the owner's no-pooled-keys rule, III.E.2.a, III.D.1.c | — | **rejected** |
+
+**Recommendation.** Rent **Generation** first (no Google key, no YouTube data in the tenant's instance at all, §4.2). Offer
+**Research** later as T1, and T2 only with Google's answer. This turns the hardest policy question into a later,
+separable wave.
+
+What a Generation tenant gets: lane-level *rule statements and prompt packs* (text), never per-channel tables, hit rates
+or portraits derived from API data (those are derived metrics and cross-channel aggregation; the owner's corpus also
+reaches Google's 30-day limit on 2026-11-14 — master plan decision 4). What the tenant must bring: own Telegram account,
+own channel(s), **one paid Suno account per channel**, own Google/AdSense for monetisation.
+
+### 4.2 Instance model ("ППС" = instances, not proxies)
+
+The prompt's "ППС (proxy-like servers/instances)" is read as **instances**. The product uses **no proxies, IP rotation,
+VPN toggling, stealth plugins or cloud browsers anywhere** (owner constraint 4). If proxies were meant, that conflicts
+with the rules and the owner must say so.
+
+| Option | Isolation | Cost | Verdict |
+|---|---|---|---|
+| (a) one bot, one process; per-tenant folder + SQLite file + secret slot; workers get the tenant dir as their only writable path | file-level; separate OS user per tenant is an upgrade | $0 | **recommended** |
+| (b) one bot token and process per tenant | process-level | N BotFather bots, N pollers | only if a tenant demands its own bot name |
+| (c) container/VM per tenant | strong | Docker was rejected in the factory report [report]; heavier on a Windows mini PC | no |
+| (d) VPS per tenant | strong | **needs owner budget** — Hetzner Cloud shared plans list "from € 5 / month" [read hetzner.com/cloud, 2026-10-20] per server; GPU work stays on bee, so a VPS could host only bot + queue and bee would pull jobs outbound | marked option, not recommended now |
+
+Layout (outside `~/Desktop` on the Mac because of the launchd TCC trap [report]):
+```
+factory/                 (code, shared, read-only for tenants)
+tenants/<tid>/factory.db  tenants/<tid>/secrets.enc  tenants/<tid>/{incoming,work,out}/<card>/
+```
+`tid` is derived from the Telegram numeric user id (whitelist by id, never by username [report]). Bee only; tenants never
+share files; a tenant's job input contains paths inside `tenants/<tid>/` only. `# ponytail: file-level isolation;
+separate OS users per tenant when the second paying tenant arrives.`
+
+### 4.3 How the renter's key is stored and used (Research tenants only)
+
+| Concern | Design |
+|---|---|
+| Entry | **T1:** `setup` prompts with hidden input on the renter's own machine. **T2:** `/setkey` in the bot; the bot **deletes the user's message at once** and says the key passed through Telegram's servers [Bot API: bots can delete incoming messages in private chats — to re-check, not re-read today]. Both: the key is restricted (below) so a leak can only burn quota. |
+| Validation | one 1-unit call (e.g. `videos.list` for one public id), key sent as header `X-Goog-Api-Key`, **never in a URL** (project rule R20) |
+| At rest | encrypted file per tenant. Options: Windows DPAPI via `ctypes` (no dependency, tied to the Windows user — good for bee) or `cryptography` Fernet with a master key in a file only the service user can read (cross-platform). Not in `factory.db`, not in env of ComfyUI, not in job JSON, not in the outbox. Decision at B5. |
+| In use | passed to the single `research` worker at spawn through its environment; never on a command line; never logged. Log filter masks `AIza[0-9A-Za-z_-]{35}` (Google key shape) as the bot-token filter does; a test greps all logs for the key after a run → 0 matches |
+| Quota | per-tenant ledger `quota_ledger(tid, day_pt, units, searches)`; day = **Pacific midnight** reset [report]; the tenant's own project has the default 10,000 units and 100 `search.list` per day [read: developers.google.com/youtube/v3/getting-started]; the worker stops at 90 %; `quotaExceeded` → job state `blocked_quota` until the next Pacific day; **no retries that burn units, no key rotation, no pooling** |
+| Quota jobs | ship **disabled**; each is enabled by the *tenant* with a typed "ENABLE" per job (owner rule R1, 2026-10-08); the owner's own key (daily cloud run) is never used for tenants |
+| 30-day rule | every non-authorised stat row, title, description carries `expires_at = fetched + 30 d`; `purge_expired` runs at worker start (not a scheduler); thumbnails images the same |
+| Derived metrics | Research tabs show **raw numbers and cohort tables only**; no Score/z/ratio until the tenant's project holds Google's amendment (III.E.4.h) |
+| Exit | `/forgetkey` deletes the secret; the bot tells the tenant to delete the key in Google Cloud console too; offboarding wipes `tenants/<tid>/` |
+
+### 4.4 Renter onboarding instruction (draft)
+
+Shown by the bot at first start (after a screen with links to the YouTube Terms of Service and the Google Privacy Policy,
+how to revoke access, and a contact; the user taps "I accept" — required by III.A.1/III.A.2 [report]). Steps checked
+against Google's pages on 2026-10-20 [read: developers.google.com/youtube/v3/getting-started; docs.cloud.google.com
+… /api-keys]. Console menu names change — **re-check before sending**.
+
+**English**
+1. Use a Google account you control, with 2-step verification on. Never use someone else's account.
+2. Open the Google Cloud console and create a **New project** (for example `my-music-research`). Use this project only
+   for this tool. Do not create extra projects to get more quota — that breaks Google's rules.
+3. In the project open **APIs & Services → Library**, find **YouTube Data API v3**, press **Enable**.
+4. Open **APIs & Services → Credentials → Create credentials → API key**. Copy the key once. Never post it in a group,
+   a screenshot or a public file.
+5. Open the key and press **Restrict key**. Under *API restrictions* choose **YouTube Data API v3** only. Under
+   *Application restrictions* choose **IP addresses** and add the address we give you (hosted) — or leave it empty only if
+   the tool runs on your own PC. Google calls unrestricted keys insecure.
+6. Know the limits: your project gets 10,000 units and 100 searches per day. The bot shows your usage and stops at 90 %.
+7. In the bot send `/setkey`, paste the key. The bot deletes your message, tests the key with a 1-unit call and answers
+   "Key OK, ends …AB12".
+8. Nothing runs by itself. Each job that uses quota needs your own typed `ENABLE`. `/pause` stops everything.
+   `/forgetkey` removes the key from our side — then delete the key in the Google console too.
+
+**Русский (черновик, простые слова)**
+1. Возьми свой Google-аккаунт. Включи в нём двойную проверку. Чужой аккаунт не бери.
+2. Открой Google Cloud console. Нажми **New project**. Назови, например, `my-music-research`. Этот проект — только для
+   этого бота. Не делай лишних проектов ради квоты — Google это запрещает.
+3. В проекте: **APIs & Services → Library**. Найди **YouTube Data API v3**. Нажми **Enable**.
+4. Дальше: **APIs & Services → Credentials → Create credentials → API key**. Скопируй ключ один раз. Не показывай его
+   никому: ни в группе, ни на скриншоте.
+5. Открой ключ, нажми **Restrict key**. В *API restrictions* выбери только **YouTube Data API v3**. В *Application
+   restrictions* выбери **IP addresses** и впиши адрес, который даст бот. Если бот стоит у тебя на своём ПК — можно
+   оставить пусто, но API-ограничение всё равно нужно.
+6. Лимиты: 10 000 единиц и 100 поисков в день на проект. Бот показывает расход и останавливается на 90 %.
+7. В боте напиши `/setkey` и вставь ключ. Бот сразу удалит твоё сообщение, проверит ключ (1 единица) и ответит
+   «Ключ ок, конец …AB12».
+8. Сам бот ничего не запускает. Каждая задача с квотой ждёт твоего слова `ENABLE`. `/pause` — всё стоп.
+   `/forgetkey` — убрать ключ у нас. Потом удали ключ и в Google console.
+
+### 4.5 What "Codex init" sets up exactly
+
+Facts: Codex is **not installed** on this Mac (`codex not found` — project health digest; the master plan says the same).
+Installing it is a download and needs the owner's yes; this document installs nothing. Config facts [read:
+developers.openai.com/codex/config-reference and /config-file/config-advanced, 2026-10-20]: user config
+`~/.codex/config.toml`; named profiles are overlay files `~/.codex/<name>.config.toml` chosen with `--profile`; keys
+`model`, `approval_policy`, `sandbox_mode`; `codex exec` is the non-interactive entry; `$CODEX_HOME` sets the home;
+the docs state that managed `[models.new_thread]` values "supply defaults, not enforcement" and that an explicit
+`--model`/`--config`/`--profile` overrides them — so **our wrapper must verify the model itself**.
+
+Init, per instance (a tenant folder, or the owner's bee), in order:
+1. **Install** a pinned Codex CLI version into an instance-scoped location. *Owner yes needed; not done.*
+2. `$CODEX_HOME` = `tenants/<tid>/.codex/` so tenants never share config or history.
+3. `config.toml`: `model = "gpt-5.6-luna"`, `approval_policy = "on-request"`, `sandbox_mode = "workspace-write"`,
+   network off for the sandbox.
+4. A **scheduled profile** `luna-scheduled.config.toml`: the same `model`, an `approval_policy` that cannot block an
+   unattended run (the docs say managed requirements may forbid `never` — verify on build day),
+   `sandbox_mode = "workspace-write"`. The scheduler/task entry (if one is ever created) calls
+   `codex exec --profile luna-scheduled --model gpt-5.6-luna …` — the model is pinned **in the config, on the command
+   line, and in the task's own settings** (global model policy 2026-09-21).
+5. The wrapper reads the model id the run reports; anything other than `gpt-5.6-luna` → the job is marked `deferred` with
+   the error logged. **No fallback to Sol/Terra/Astra/Claude/Qwen/Gemini, ever.**
+6. `AGENTS.md` at the workspace root: the global constraints that matter to an agent (absolute paths; no secrets in
+   output; stop at captcha; never push/merge; no media kept; red lines from constraints 11); skills copied read-only from
+   `rulebase/skills/`.
+7. **Login** is a human step (the owner's account); no agent types credentials.
+8. **Smoke test:** one tiny `codex exec` call that prints the model id; failure = log + defer.
+What it does **not** do: it is not in the bot or scheduler path by default; it does not push, deploy or touch the
+owner's browser; Qwen-on-bee stays a deferred intention, not an exception.
+
+---
+
+## 5. Generation workers
+
+### 5.1 Suno (music)
+
+| Stage | What happens | Gate |
+|---|---|---|
+| **S0 (default)** | The bot sends a **prompt pack**: per track Style, Exclude, Instrumental switch, title, model v6, Variety 0, Max Mode, BPM + feel word, key hint, expected length. The human pastes into Suno, listens (two songs per generation), presses **Download** on the chosen ones, and drops files into `incoming/<card>/` (or sends MP3 ≤ 50 MB to the bot). | none |
+| **Track check** | length, silence, clipping, loudness, BPM within ±6 % after octave folding, near-duplicate fingerprint; originals are copied unmodified and hashed into `manifest.json` (Suno song id, prompt, date, sha256, receipt note) | none |
+| **S1 (optional)** | A computer-use worker in a **dedicated fresh browser profile on bee** (never the owner's daily Chrome, which holds Google/YouTube logins) pastes prompts and presses **Create** at human speed, only on a button press; the human logged in once by hand; it **stops at any captcha, login or consent screen** (`blocked_human`) and **never presses Download**. | Suno's **written** reply to the support questions 6.1–6.4 [report] **and** the owner's yes |
+
+Facts [report, Suno terms 2026-08-10 effective 2026-09-03, perishable]: no public API; unofficial wrappers use cookies and
+a captcha-solving service → **never used**; commercial rights attach to songs downloaded through the normal channel within
+the quota; robots and screen recording are forbidden; removing or hiding Suno marks/metadata is forbidden; a violation can
+cost the licence of **all** already-downloaded files; results can coincide between users; one paid account per channel.
+Download budget: Premier $30/month = 60 downloads → 4 videos of 15 songs or 2 of 30; Studio exports may not count
+against the limit but this is **unconfirmed** (gate T6). The bot keeps a per-account counter and warns when one Suno
+label is attached to two channels.
+
+**Do not wire in** the browser-use tool built on 2026-10-16 that feeds YouTube audio into Suno (project memory;
+"not tested on real YouTube"): it contradicts constraint 11 (new music only, never feed reference audio) and Developer
+Policies III.E.1.a / III.I p.7.
+
+### 5.2 Animation options compared
+
+Prices read on 2026-10-20 from vendor pages; **per 10 s of 720p unless noted**; vendor terms are summarised only where I
+could read them. Every option takes an **original image of ours** as the first frame; no real people, no artist names, no
+foreign characters; vendor marks and metadata are never stripped.
+
+| Option | Free tier | Cost / 10 s @720p | Output rights / licence | Automation terms | Watermark / metadata | Verdict |
+|---|---|---|---|---|---|---|
+| **ffmpeg-only motion** (Ken Burns, grain, procedural rain/dust) | n/a | $0 | ours | n/a | none | **Default B0–B1.** Risk: slideshow/templated look if reused → new scene per video |
+| **Local ComfyUI image-to-video: Wan 2.2** (`I2V-A14B`, `TI2V-5B`) [read github.com/Wan-Video/Wan2.2] | open weights | $0 marginal | Apache-2.0; "we claim no rights" over outputs | self-hosted | none | README says TI2V-5B 720p@24 fps wants ≥ 24 GB VRAM on one GPU; bee shares 96 GB system memory, **speed unmeasured** → gate T5. Preferred if T5 passes |
+| **Local: LTX-Video** [read github.com/Lightricks/LTX-Video] | open weights | $0 marginal | code Apache; weights OpenRAIL-M; LTX-2 terms **[unread]** | self-hosted | none | small-VRAM distilled variants exist; same T5 gate; re-check licence before use |
+| **Grok Imagine API**, `grok-imagine-video-1.5-lite` [read docs.x.ai/developers/pricing, page dated 2026-10-10] | none listed | **$0.30** (+ $0.01 per input image); 480p $0.20; 1080p $1.40 | Enterprise Terms [report]: customer owns output, may not present it as human-made or train AI on it | API is the automated path; the consumer app/subscription bans bots (AUP 2026-08-14 [report]) → **API only** | watermark/C2PA in API files **unknown** → T4 | **First paid option** after T4 (≈ $0.93 for 3 clips). Lite has no `last_frame` → seam by ffmpeg crossfade. Full `1.5` 720p = $1.40; older `grok-imagine-video` 720p $0.70. Docs are titled "SpaceXSI Docs" — re-check the contracting entity |
+| **Seedance via BytePlus ModelArk** [read docs.byteplus.com/en/docs/modelark/model-pricing, updated 2026-10-19] | none found | 2.0 Mini ≈ $0.76–0.80 · 2.0 Fast ≈ $1.20 · 2.0 ≈ $1.52 · 2.5 ≈ $2.31 · older `seedance-1-0-pro-fast` 720p/10 s **$0.21** · 1.5 Pro silent ≈ $0.26 | charged only for successful generations; ToS clauses on output ownership/automation **[unread]** (the ToS page I fetched returned no usable text) | API | unknown | **BytePlus "is not available in the United States"** [read byteplus.com blog]; 2.0 series needs account balance > $30 to activate [read seedance-2-0 tutorial, 2026-09-29]; clip length 4–15 s. Region for the owner's location **not confirmed** |
+| **Kling API** [read kling.ai/dev/pricing] | none found | 3.0 no audio **$0.84** · 2.6 / 2.5 Turbo **$0.42** | terms **[unread]**; prepaid resource packages, size of the cheapest unknown | API | request field `watermark_info.enabled` exists in the docs | Candidate; compare quality in a T4-like gate |
+| **Hailuo (MiniMax API)** [read platform.minimax.io/docs/guides/pricing-video] | none for video (first 5 *images* free on one model) | 2.3-Fast 768p **$0.32** · 2.3 768p $0.56 · 02 512p $0.15 | terms **[unread]** | API | unknown | Candidate |
+| **Third-party loop sites** (Loopa: one image → seamless loop 1080p/4K; Melies: loop an uploaded clip, 12 credits) [read] | unknown | unknown | licence not on the pages read | accounts needed, no API stated | unknown | **manual only**; do not automate |
+
+Common rules: cost shown on the card before Approve; **budget guard** per card (default $3) and per month; a paid job is
+`disabled` until the user taps its confirm; vendor prices change weekly — re-read on build day.
+
+### 5.3 Loop sources and what "Loopforge" is
+
+The name matches at least seven unrelated products (searched 2026-10-20):
+| Product | What it is | Fit |
+|---|---|---|
+| **loopforge.net** | web **audio** looper: upload one track (30 s–60 min), get 10 min–8 h audio or an MP4 with **your own still image**; 1 free render ≤ 1 h; 8 h / 4K are paid; files deleted after 24 h; "no animated scenes, pans or zooms"; the user keeps rights to Output, no guarantee about monetisation or Content ID; sign-in needed [read loopforge.net, /terms] | Does the same job as our ffmpeg concat/crossfade — **redundant**; useful only as a manual cross-check |
+| loopforge.ai | placeholder page "Launching Soon" [read] | none |
+| "Loop Forge" (Superhive/Blender add-on) | procedural looping motion inside Blender [read] | only if the owner works in Blender |
+| LoopForge (itch.io) | generative **music** loop composer | not video |
+| LoopForge on nefas.tv | web app for seamless looping **3D** animations with visual effects (search excerpt) | only for 3D-style scenes; terms not read |
+| `loopforge` seller on Booth.pm | paid animated stream-background loop packs (¥500 each); listing titles mention commercial use — truncated | licence **per listing**, re-check |
+| @loop.forge (Instagram/TikTok) | "pick what to animate, motion style, timing" — product not identified | **unidentified** |
+**Owner question:** which one did you mean? Default: loopforge.net as an optional manual tool, nothing automated.
+
+Loop material policy (from the factory report [report] and the red lines):
+- 3–6 compatible loops per video, rotated in random order with **no immediate repeat**; a new image/world for **each**
+  video; **never one loop across a whole channel**.
+- Sources, in order: ffmpeg motion (B0) → local Wan/LTX (B2, if T5 passes) → one paid API (B2, after T4) → bought packs
+  only with a read licence. Stock overlays are avoided; procedural noise/rain is generated.
+- Typical analysed loop length is ~30 s (prompt Part 1); API clips are ≤ 10–15 s, so a 30 s loop = three clips with
+  crossfades; the actual length comes from the rule cards (`loop_s`, S4).
+
+### 5.4 Montage recipe (ffmpeg, design sketch — not run)
+
+Source: factory report §2.4 tests on M1 8 GB with a synthetic source, **corrected** for YouTube's upload guidance
+[report; re-check]. Originals are never modified; **no `-map_metadata -1` anywhere**; crossfade and loudness are production
+steps, not pitch/speed changes.
+
+1. **Encode the loop once** with YouTube-friendly settings, because `-c copy` later cannot change them: constant fps
+   (25 or 30 gives an integer-frame period; 24 needs care), closed GOP of fps/2 (`-g 12 -x264-params open-gop=0` at 24
+   fps), 2 consecutive B-frames, `-movflags +faststart`.
+2. **Make the seam:** cross-dissolve the last `d` seconds onto the first `d` (`xfade=fade`, `d` = 1–2 s) so loop length is
+   `T − d`; check **PSNR of last→first frame ≥ 30 dB** (measured 33.2 dB in the 2026-10-12 test vs 9.2 dB for a hard cut
+   [report]).
+3. **Rotate:** build a concat list of loop ids covering the target length, random order, never the same loop twice in a
+   row; join with `-f concat -c copy` (≈ 1 s per hour of output, ~270 MB [report]).
+4. **Mix audio:** tracks in plan order with `acrossfade` (2–4 s) into AAC 48 kHz stereo 384 kbit/s; a track may repeat at
+   most `max_repeats` times (default 2) and never back-to-back; if the plan needs more minutes than the tracks give, the
+   bot asks for more Suno songs instead of looping one song.
+5. **Mux:** video copy + audio copy, `-use_editlist 0` (removes the edit list YouTube can mishandle; video then starts
+   ≈ 0.083 s after audio [report]), `-t <audio length>`.
+6. **Chapters:** track start offsets → `description.txt` lines `m:ss Title`, first `0:00`, ≥ 3 lines, each ≥ 10 s
+   (chapters need the channel's advanced features [report]).
+7. **QC** → `qc.json`: `ffprobe` duration within ±1 s of plan; `silencedetect`; `blackdetect`; `ebur128` integrated
+   loudness reported (gain only, no pitch/speed); seam PSNR; **cover sameness guard**: pHash Hamming distance > 8 to the
+   tenant's last 20 covers (S2's definition of reuse, contracts §4.2).
+8. **Output folder** `out/<card>/`: `video.mp4`, `thumbnail.jpg`, `description.txt`, `tracklist.json`, `manifest.json`
+   (hashes, Suno ids, prompts, model versions, costs), `qc.json`, `upload-checklist.md`.
+9. A **private test upload** of the first video per recipe version (gate T8) before any public one.
+Time estimate [report]: loop crossfade 2.2 s, 1 h concat 1.0 s, so the mux is seconds; the mix is the slow step (minutes).
+A visualizer overlay forces a re-encode (≈ 17 min per hour at a normal preset) and is out of B0.
+
+### 5.5 Job queue
+
+Built on the contract as updated on 2026-10-20 (`02-contracts.md` §9): every job in `build-sheet.json` has an `id`
+(`j01`…, unique inside the sheet) and `depends_on` (a list of ids); one `suno_track` job per track; `loop` depends on
+`cover`; `montage_spec` depends on **every** `suno_track` and on the `loop`; no cycles; the contract's idempotency key of a
+job is `<lane>/<sorted tags>/<id>`. The queue adds two things the contract does not state: a card namespace and an input
+hash (see "Contract gap" below).
+
+One SQLite table in `factory.db` (extends `work`/`job_runs` from `topic-bot.md`):
+```
+jobs(row_id PK, card_id, tid,
+     job_key,      -- "<card_id>|<lane>/<sorted tags>/<id>"  (contract key + card namespace)
+     input_hash,   -- sha256(prompt + params + recipe/model version + input_hash of every dependency)
+     kind, class, deps,           -- deps = sheet ids, as in depends_on
+     state, lease_until, worker, attempts, cost_usd, result_path, error, created, updated,
+     UNIQUE(job_key, input_hash))
+state: queued | leased | done | failed | blocked_human | blocked_quota | blocked_wall | disabled | deferred | superseded
+```
+- **Idempotent:** same `job_key` + same `input_hash` returns the existing row (a finished one is a cache hit, which is
+  what makes "re-run only dirty jobs" free). Same `job_key` + a **new** hash (the user edited something) inserts a new row
+  and marks the older one `superseded`; old rows are kept as history for the learning log (§3.6).
+- **Dependencies are a Merkle chain:** because a job's hash includes its dependencies' hashes, the contract graph does the
+  invalidation: edit `cover` → `loop` and `montage_spec` re-hash; edit one `suno_track` prompt → only `montage_spec`
+  re-hashes; edit `titles` → nothing else. A job is leasable only when every id in its `deps` has a `done` row whose hash
+  matches the one this job's hash was computed from.
+- **Enqueue check:** reject a sheet with a duplicate id, an unknown dependency id or a cycle (the contract says none exist),
+  and a `loop` without `cover` or a `montage_spec` that misses a track — a malformed sheet is a bug in S6, not a retry.
+- **Claim:** `BEGIN IMMEDIATE` + `UPDATE … WHERE state='queued' AND all deps done`; lease 10 min, extended by heartbeat;
+  an expired lease returns the job to `queued` with `attempts+1`; max 3 attempts → `failed` + alert.
+- **Classes and locks:** `cpu` (ffmpeg, checks; parallel), `gpu` (ComfyUI, local video; **one lock** shared with any LLM on
+  the box [report]), `net` (paid API; budget guard), `human` (waits for a person; never blocks other cards), `research`
+  (tenant key; quota ledger), `yt` (YouTube public pages; **capture server only, dormant, never for tenants**; §5.7).
+- **Mapping** of the S6 job kinds (contracts §9):
+
+| `job` | contract dependencies | class | worker | LLM | Default |
+|---|---|---|---|---|---|
+| `suno_track` | none | human | prompt pack message; done = file accepted by the track check | none | on |
+| `cover` | none | gpu or net | ComfyUI core nodes / API | none | on (local) |
+| `loop` | `cover` | cpu / gpu / net | ffmpeg motion / Wan-LTX / API (first frame = the cover) | none | ffmpeg on; API `disabled` |
+| `thumbnail` | not fixed by the contract (S6 decides; natural: `cover`) | cpu | compose cover + short text | none | on |
+| `titles` | none | cpu | lane templates | none (LLM polish `deferred`) | on |
+| `description` | none | cpu | template + chapters | none (LLM polish `deferred`) | on |
+| `montage_spec` | every `suno_track` + `loop` | cpu | §5.4 | none | on after tracks |
+
+The queue follows `depends_on` only; it never infers an order of its own.
+
+**Contract gap (request in the report).** `<lane>/<sorted tags>/<id>` identifies a job *inside one sheet*. Two videos of the
+same lane and tags both contain `j01…jNN`, so the key alone would make the second video a cache hit of the first.
+The queue therefore prefixes the card id. If the lead meant the key to be global, the sheet needs a sheet or run id.
+
+**Several machines.** Options: (1) one host, several worker processes — works with SQLite WAL on one machine;
+(2) **SSH claim** — a worker on another machine runs `ssh bee "python run.py job claim --class cpu"` and copies results
+back; SQLite never crosses the network (a shared SQLite over a network is unsafe [report]); ssh to bee works (project
+memory); (3) a small HTTP job server — a new daemon with auth, not worth it; (4) a mailbox folder with `.tmp` + `rename`
+[report] — only for card hand-off between a Mac producer and a bee bot.
+**Recommendation:** (1) in B0–B3, (2) when a second machine does real work. The Mac M1 8 GB is a conductor/ffmpeg worker,
+not a GPU worker; the Mac mini belongs to another project and is not used. `# ponytail: SSH claim, no daemon.`
+
+### 5.6 LLM steps: interactive or scheduled
+
+Rule (global policy 2026-09-21, project rules R8–R10): scheduled, token-heavy or digest steps run only on
+`gpt-5.6-luna`, pinned in the call and in the scheduler setting; no fallback; Luna unavailable → log and defer. Luna runs
+through Codex, which is not installed. Qwen-on-bee is a deferred intention.
+**Open owner decision: does a step started by a bot button count as scheduled?** Default taken: **yes, it counts** — so
+nothing below runs on a button either until Luna is reachable.
+
+| Step | Trigger | Label | Model | Default state |
+|---|---|---|---|---|
+| prompt assembly (`pack.py`) | button / card build | none (deterministic code) | — | **on** |
+| titles / description templates | job | none | — | **on** |
+| titles / description "polish" | button ✨ | interactive → treated as scheduled | `gpt-5.6-luna` via Codex | hidden / `deferred` |
+| image-prompt expansion | job | none (templates) | — | on |
+| edit roll-up → candidates | manual command | none (SQL/Python) | — | on |
+| Osborn runs (S5 skills) | the owner in a Claude Code session | interactive development, not covered | session model | n/a |
+| Osborn / digest as a **recurring job** | scheduler | scheduled | `gpt-5.6-luna` | off |
+| Codex worker agents (Part 6 "agents in parallel") | queue | scheduled | `gpt-5.6-luna` pinned twice | off |
+| computer-use Suno worker (S1) | button | interactive → treated as scheduled | Luna (if the agent runs on Codex) | off (S0 manual) |
+| Qwen controller on bee | — | deferred intention | not an exception | off |
+
+Agents in the sense of the prompt ("prompts sent to agents that work in parallel") are, in B0–B3, plain **workers**
+claiming jobs; LLM agents are the B-parking-lot items.
+
+### 5.7 YouTube-touching workers: a server, dormant, stop on the first wall
+
+Owner decision 2026-10-20 (relayed by the lead): YouTube audio/frame capture will run on a **server later; dormant now**.
+The same day the first anonymous watch-page request from this Mac's IP got HTTP 429 / `google.com/sorry`. These workers
+are therefore designed for a server and for meeting a wall.
+
+**Scope.** "YouTube-touching" = S2 thumbnails and auto-frames from `i.ytimg.com`, S3 anonymous watch-page reads, S4 capture
+(fresh headless browser, frames in memory, temporary audio clips). This is **corpus-building for the owner's rule base,
+not a tenant feature**: no `yt` job is ever created for a tenant, a tenant's key is never used by one, and the product's
+Research path (§4.3) uses the official API only. Developer Policies III.E.6 / III.I p.14 / III.E.1.a and the YouTube ToS
+still apply; the "capture, then delete" objection remains the owner's accepted risk (master decision 1) — these jobs stay
+`disabled` until his informed yes.
+
+| Requirement | Design |
+|---|---|
+| Machine | a server with **its own public IP**, ssh-only access from bee/the Mac; not the owner's daily Mac; **no Google or YouTube login anywhere on it**; **no YouTube Data API key on it** (a wall on this box then cannot be tied to the finder key — that link is unproven [report] but avoiding it costs nothing); dedicated OS user; browser profile created fresh by the worker and deleted after the run; the Suno profile lives on another machine/profile, never here |
+| Which server | **bee** (home IP, free, already the box for the bot and ComfyUI) · **priced VPS** (clean separate IP; Hetzner Cloud from about € 5/month [read hetzner.com/cloud, 2026-10-20 excerpt]; **needs owner budget**; datacenter IPs may be challenged more than home IPs — a hypothesis, unmeasured here) · Mac mini (**rejected**: another project's host, and it could not reach youtube.com — HTTP 000, master plan decision 1). Default: none chosen; the class stays dormant (D15) |
+| Dormant | every `yt` job ships `disabled`; no scheduler (constraint 5); enabled only by the owner's typed `ENABLE yt <N>` for one finite foreground run (`run --max N`, resume from disk, each Bash call under 10 minutes); one worker, concurrency 1; counter `yt_budget(day, used, cap)`; cap = 20 reads/day until the owner sets a number (master decision 2) |
+| **Wall rule** | A wall = the first `google.com/sorry`, consent wall, HTTP 403 or 429 from `youtube.com` or `i.ytimg.com`. The worker writes **`YT_STOP`** in the server's data dir (one line: worker, UTC time, URL, status), stops and exits non-zero. **Every `yt` script checks the file before each request**; the dispatcher checks it before leasing any `yt` job and parks all queued `yt` jobs in `blocked_wall` (not `failed`, attempts unchanged). The bot alerts the owner once (direct HTTP). |
+| After a wall | nothing retries, rotates the IP, toggles a VPN, uses a proxy, stealth plugin or cloud browser, or solves a captcha. **Only a human deletes `YT_STOP`**, by hand, after deciding; no timer removes it. The next run after deletion starts with a one-video canary; a second wall → the file is written again and the owner is told the IP is burned |
+| Not a wall | timeouts and 5xx are retried with backoff (max 3); only the wall conditions stop everything |
+| Data out | numbers only: CSV rows keyed by `video_id`; no media, no HTML, no transcript or lyric text (constraints 6, 8); temporary audio in one `mkdtemp` directory removed in `finally`; bee/the Mac **pull** the CSVs by ssh — the server holds no credentials for anything else |
+| Observability | `job_runs` + `yt_budget`; `/status` shows one line: `yt: dormant` · `yt: enabled 7/20` · `yt: WALL since <UTC time>` |
+
+`# ponytail: a plain file is the stop flag — every script can read it, the dispatcher and a human can see it; no daemon.`
+
+---
+
+## 6. Risk table
+
+"Owner decision" column: D-numbers refer to §8.
+
+| # | Risk | Source / clause | Effect on design | Mitigation | Owner decision |
+|---|---|---|---|---|---|
+| 1 | Renters' own API keys vs one-project-per-client, own-credentials, no quota sharing | Dev. Policies III.D.1.b/c, Policies Guide, API ToS §15 [report]; reviewer: "text points against" | Split Generation (no key) from Research; T1 first, T2 only after Google answers; T3 rejected; no pooled keys | key never leaves the tenant's side in T1; ledger and 90 % stop in T2 | D1, D6 |
+| 2 | Sharing derived data (hit rates, portraits, medians, scores) with renters = aggregation + derived metrics | III.E.2.a, III.E.4.h, Derived Metrics page [report]; master plan decision 4 | Generation tenants see rule *statements* and prompt packs, not per-channel/lane tables; evidence numbers owner-only | review by lead before any renter sees a number | D7 |
+| 3 | 30-day storage of non-authorised API data | III.E.4.b–d [report]; corpus expires 2026-11-14 | `expires_at` on every foreign stat; `purge_expired` at worker start; thumbnails 30 d | tested purge; research tabs raw only | master decision 4 |
+| 4 | Scraping / other technology to get YouTube data; walls (the first anonymous watch-page request from this Mac's IP got 429 / `google.com/sorry`, 2026-10-20) | III.E.6, III.I p.14, YouTube ToS/robots [report]; owner access rule 2026-10-16 [read]; lead message 2026-10-20 | product and tenant paths use only the official API with the tenant's key, no RSS; owner-corpus capture is a separate **dormant `yt` class on a server** with its own IP, no login, no API key on the box, and a global `YT_STOP` (§5.7) | allowed domains per worker class (product workers: Suno + vendor sites only); the dispatcher refuses `yt` jobs while the stop file exists | D15, D16 |
+| 5 | Templated / repetitive / "inauthentic" content → demonetisation of the whole channel; cluster termination of linked channels | YouTube monetisation policy page; S-CTS paper (secondary) [report] | per-video new world, 3–6 rotating loops, human layer (own selection, titles, comments), cadence ≤ 2 long uploads/week/channel, a tenant's channels must differ; cover sameness guard in QC; no auto-upload | refuse a second channel with the same template for one tenant; checklist | D12 |
+| 6 | AI disclosure and metadata | "Disclosing use of GenAI" page; C2PA [report] | `AI use = Yes` line locked in the description and checklist; no metadata stripping; stylised non-photoreal visuals | checklist; recipe forbids `-map_metadata -1` | — |
+| 7 | Suno terms: robots, hCaptcha, licence loss on violation, results may coincide, one account per channel | Suno terms 2026-08-10/-09-03 [report] | S0 manual; S1 gated by written reply; stop at captcha; counters per account | receipts + hashes in `manifest.json`; private upload first | D5 |
+| 8 | xAI / Grok: consumer app bans bots; API charges blocked generations; "not human-made" clause; marks unknown | AUP 2026-08-14, Enterprise Terms [report]; pricing page [read] | API only, never the subscription; budget guard; T4 inspects mark and C2PA | cost shown before Approve | D3 |
+| 9 | Seedance / BytePlus: not sold in the US; activation > $30; ToS unread; may differ per region | BytePlus blog, Seedance tutorial [read]; ToS **[unread]** | optional adapter, off by default; US renters excluded | read ToS before use | D3, D8 |
+| 10 | Kling / Hailuo terms unread; prepaid packages | pricing pages [read]; terms **[unread]** | optional adapters, off by default | read terms first | D3 |
+| 11 | "Add more eroticism" button → limited / no ads, tool refusals and billing | Advertiser-friendly guidelines, Adult content [read local copy]; xAI violation fee [read] | capped ladder, warning, word list, adult original characters only (§3.4) | ad badge through checklist | **D4** |
+| 12 | Earlier tool that feeds YouTube audio into Suno | project memory 2026-10-16; constraint 11; III.E.1.a [report] | never integrated | listed in §5.1 | — |
+| 13 | Bot token / key leak; keys in Telegram history; token in logs | topic-bot §5.6 [report] | log mask; `deleteMessage` on key paste; restricted keys; `.env` chmod 600; dev and prod bots differ | grep logs = 0 test | D11 |
+| 14 | Bot writes only to users who pressed Start; blocked users | Bot API [report] | outbox marks `blocked`; no retries to blocked chats | — | — |
+| 15 | ComfyUI attack surface (malicious nodes, CVEs, miners on open ports) | factory report §2.5 [report]; ComfyUI is GPL-3.0 [read] | `127.0.0.1` only; core nodes only; secrets outside its process and OS user; version pinned; no "Update All" | if a bundle is shipped to renters (T1) check GPL notices | — |
+| 16 | Luna/Codex not installed or unavailable | global policy; Codex missing [read digest] | all LLM steps default off; wrapper verifies the model; defer, never swap | §4.5 smoke test | D2 |
+| 17 | Owner quota rule: no unasked quota jobs | rule R1 (2026-10-08), R1a [report] | every quota job ships `disabled`; per-tenant typed ENABLE; owner's key never lent | audit list of schedulers printed at install | — |
+| 18 | bee is one home machine: power, sleep, GPU speed unmeasured, no backup | factory report §2.5 [report] | gate T5/T7 first; sleep off; nightly local backup of `factory.db` by `.backup` (manual until the owner allows a scheduler); VPS = priced option | design ceiling ≈ 10 users | D9 |
+| 19 | Cross-tenant leakage | — | per-tenant folder/DB/secret; workers get only the tenant dir; isolation test in B4 | OS user per tenant upgrade | — |
+| 20 | Product name / brand | selling research: no "YouTube"/"YT" in name or domain [report] | neutral name; attribution wording | check before launch | D10 |
+| 21 | Promising income | YPP thresholds change 2027-02-01 [report] | no income claims in the bot or marketing | — | — |
+
+---
+
+## 7. Build order (waves B0–B5; "B" avoids a clash with the master plan's waves)
+
+| Wave | Content | Proves | Gate |
+|---|---|---|---|
+| **B0** owner-only skeleton | §1: bot, card from `build-sheet.json` (fixture then S6 output), text edit buttons, Approve/Drop, states incl. MONTAGE_PLAN, Suno prompt pack + manual drop, ffmpeg montage + QC, upload-ready folder; reliability tests from `topic-bot.md` §10 (kill -9, double click, offline 5 min, second instance, token grep) | the whole path works with two human clicks + upload; idempotent queue; recipe passes a private YouTube test (T8) | owner: bot token + D1; contracts §9 frozen; gate tests T3 (optional), T8 |
+| **B1** local pictures and loops | ComfyUI cover/thumbnail worker (core nodes, 127.0.0.1), ffmpeg motion loops, redo loop with cap, ad-safety word list + sensual ladder, `edit_events` log | bee can render covers in acceptable time; edit loop converges (edits per accepted card, redo count) | **T5** (1 h bee test), T7 (sleep/memory) |
+| **B2** optional animated clips | one paid adapter (Grok lite first) with budget guard and cost on the card; local Wan/LTX if T5 allows | cost per finished video; seam QC; is animated worth its price — compare with S9's animated-vs-static data | **T4** (≈ $0.93), D3 |
+| **B3** learning | `rollup` → candidate rule cards, vote lift; owner review flow | candidates are sensible and not just taste noise (≥ 30 cards of data) | enough cards; D2 not needed |
+| **B4** Generation rental pilot (no Google key) | tenant folders, onboarding for Telegram users, one-Suno-account-per-channel check, isolation tests, ToS/privacy screen | isolation, onboarding in 15 min, support load for 1–2 friends | owner yes; D7 (what renters may see); Suno answer 6.4 |
+| **B5** Research tenants with own key | T1 first: key store, quota ledger, TTL purge, raw-only tabs, §4.4 onboarding | the key path is safe and quota-bounded | **Google's/owner's answer on BYO keys** (master decision 5), D6 |
+| parking lot — each only on its own owner yes | SSH multi-machine workers; Suno S1 computer-use; Codex/Luna agents; Qwen; VPS; **YouTube capture server (dormant `yt` class, §5.7)** | — | D2, D5, D9, **D15** (server) + the owner's informed yes (master decision 1) |
+
+Effort sizes are my guesses, not measurements: B0 ≈ L (a week+), B1 ≈ M, B2 ≈ S–M, B3 ≈ S, B4 ≈ M, B5 ≈ L.
+
+---
+
+## 8. Owner decisions (defaults already taken)
+
+| # | Question | Default taken |
+|---|---|---|
+| **D1** | Build for the owner only first; rental waits for Google's answer on renters' keys? | **yes** |
+| D2 | Does an LLM step started by a bot button count as "scheduled" (Luna-only)? | **yes — so no LLM until Luna works** |
+| D3 | First animation path? | ffmpeg motion + local image; paid API only after T4; Grok lite first, Seedance/Kling/Hailuo after their terms are read |
+| **D4** | Cap level of the "more sensual" ladder, and may L2 appear in a thumbnail? | cap **L2**; thumbnail L2 only after the "limited ads" tap |
+| D5 | Suno computer-use (S1)? | **no** until Suno's written reply and the owner's yes; S0 manual |
+| D6 | Research tenants: T1 renter-hosted first, T2 after Google? | yes |
+| D7 | What may a Generation tenant see? | rule statements + prompt packs; no per-channel/lane numbers |
+| D8 | Seedance region for the owner's location | not used until confirmed |
+| D9 | VPS | none; bee only (a VPS needs owner budget) |
+| D10 | Product name without "YouTube/YT" | owner picks |
+| D11 | Key entry in T2 via bot message + auto-delete | yes, with restricted keys |
+| D12 | Max uploads advice per channel | ≤ 2 long videos/week |
+| D13 | Redo cap per card | 5 |
+| D14 | Which "Loopforge"? | loopforge.net as an optional manual tool |
+| **D15** | Which machine is the YouTube capture server (bee / priced VPS)? | none chosen; the `yt` class stays dormant; a VPS needs owner budget |
+| D16 | Daily cap for `yt` reads | 20/day until the owner sets a number (master decision 2) |
+
+---
+
+## 9. Sources (date read; "re-check" = perishable)
+
+Read on 2026-10-20 (web):
+- xAI pricing — https://docs.x.ai/developers/pricing (page says "Last updated October 10, 2026")
+- BytePlus ModelArk pricing — https://docs.byteplus.com/en/docs/ModelArk/1544106 (page: updated 19 Oct 2026); Seedance 2.0 tutorial https://docs.byteplus.com/en/docs/ModelArk/seedance-2-0 (updated 2026-09-29); BytePlus blog https://www.byteplus.com/en/blog/dreamina-seedance2-0 ("not available in the United States")
+- Kling API pricing — https://kling.ai/dev/pricing , https://kling.ai/document-api/productBilling/prePaidResourcePackage
+- MiniMax Hailuo pricing — https://platform.minimax.io/docs/guides/pricing-video (read via search excerpt; re-check the page)
+- LoopForge — https://loopforge.net/ , https://loopforge.net/about , https://loopforge.net/guides/make-long-ambient-videos , https://loopforge.net/terms (answer extracted by query; terms not read in full) , https://loopforge.ai ; Superhive https://superhivemarket.com/products/loopforge/docs ; Loopa https://loopa.art/how-to-make-money-on-youtube (pricing/licence not on the page); Melies https://melies.co/ai-video-loop ; nefas.tv https://nefas.tv/ (search excerpt only)
+- Wan 2.2 — https://github.com/Wan-Video/Wan2.2 ; LTX-Video — https://github.com/Lightricks/LTX-Video ; ComfyUI — https://github.com/Comfy-Org/ComfyUI (GPL-3.0)
+- YouTube Data API getting started — https://developers.google.com/youtube/v3/getting-started ; Google API keys — https://docs.cloud.google.com/docs/authentication/api-keys
+- Codex config — https://developers.openai.com/codex/config-reference , https://developers.openai.com/codex/config-file/config-advanced
+- Hetzner Cloud — https://www.hetzner.com/cloud/ ("starting from € 5 / month", list price, excerpt)
+
+From the project files (main checkout, not in git):
+- `docs/2026-10-12-content-factory-research.md` (§2.3 Suno, §2.4 Grok/loops/ffmpeg, §2.5 ComfyUI/bee, §2.6 bot, §2.7 learning, §5 node map, §6 risks, §7 questions)
+- `docs/research-2026-10-12/topic-bot.md`, `topic-comfy.md`
+- `docs/2026-10-12-selling-research.md` (+ reviewer corrections)
+- `docs/niche-analysis-2026-10-16/advertiser-policy-source.md` (fetched 2026-10-16)
+- `docs/2026-10-14-project-context.md` (R1–R47, §10), `docs/2026-10-16-youtube-access-rule.md`
+- plan folder: `01-master-plan.md`, `02-contracts.md` §7–§9 (§9 re-read 2026-10-20 after the lead's update: job ids, `depends_on` ids, idempotency key), `00-prompt.md` Part 6, `context/review-2026-10-20.md` items 5, 19
+
+**Not read / still open:** BytePlus, Kling, MiniMax and LTX-2 terms of service; Suno's reply (questions 6.1–6.4); whether
+Grok API files carry a visible mark or C2PA; bee GPU speed; Seedance region for the owner; how `sendRichMessage`
+renders on clients; Telegram `deleteMessage` scope for incoming private messages; Google console menu names on build day.
+
+---
+
+## Appendix A — fixed owner constraints honoured
+
+| # | Constraint | Where honoured | What would break it |
+|---|---|---|---|
+| 1 | Every LLM step labelled; scheduled → `gpt-5.6-luna` pinned in call **and** scheduler; no fallback; defer on error; bot-button question listed | §4.5, §5.6, D2 | any LLM call without a label; a fallback model; trusting the profile without the wrapper check |
+| 2 | Quota jobs disabled + owner's separate yes; renter's own Google project; no pooled keys | §4.1, §4.3, §6 rows 1, 17 | enabling a job by default; reusing the owner's key for tenants |
+| 3 | One Suno account per channel; human presses Download; stop at captcha; no wrappers; never strip marks; no speed/pitch change; ffmpeg keeps originals and metadata | §5.1, §5.4 | `-map_metadata -1`; automated Download; a second channel on one Suno label |
+| 4 | Browser/computer-use workers in a dedicated fresh profile on bee; no proxies/VPN/stealth/cloud browsers | §4.2, §5.1; YouTube-touching workers: server, fresh profile, no logins, stop on wall — §5.7 | using the owner's Chrome; any IP rotation; deleting `YT_STOP` by a timer; a Suno or Google login in the capture profile |
+| 5 | ComfyUI on 127.0.0.1, core nodes; token/keys/DBs outside ComfyUI; dev ≠ prod bot; token only in `.env` chmod 600; bot writes only to users who pressed Start | §2.1, §4.3, §6 rows 13–15 | `--listen`; secrets in node fields |
+| 6 | No cloud budget; bee is the cloud; VPS only as a priced option | §4.2 (d), D9 | planning around a paid server |
+| 7 | Upload manual; AI use = Yes; sensuality edits show the limited-ads warning | §3.4, §3.5, §5.4 step 8 | auto-upload; hiding the badge |
