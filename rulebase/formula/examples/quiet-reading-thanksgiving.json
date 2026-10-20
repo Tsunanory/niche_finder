@@ -1,0 +1,265 @@
+{
+ "note": "FIXTURE EXAMPLE — not real data (synthetic rule cards and portrait from rulebase/formula/fixtures)",
+ "lane": "quiet_instrumental_reading",
+ "tags": [
+  "thanksgiving",
+  "reading"
+ ],
+ "jobs": [
+  {
+   "id": "j01",
+   "job": "suno_track",
+   "prompt": "quiet instrumental piano, calm, soft piano lead, warm acoustic pad, instrumental, steady volume, 66 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0002",
+    "R-sound-0004",
+    "R-sound-0006",
+    "R-function-0001"
+   ],
+   "depends_on": []
+  },
+  {
+   "id": "j02",
+   "job": "suno_track",
+   "prompt": "quiet instrumental piano, calm, soft piano lead, sparse strings, instrumental, steady volume, 62 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0002",
+    "R-sound-0004",
+    "R-sound-0006",
+    "R-function-0001"
+   ],
+   "depends_on": []
+  },
+  {
+   "id": "j03",
+   "job": "suno_track",
+   "prompt": "quiet instrumental piano, calm, soft piano lead, sparse strings, warm acoustic pad, instrumental, steady volume, 68 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0002",
+    "R-sound-0004",
+    "R-sound-0006",
+    "R-function-0001"
+   ],
+   "depends_on": []
+  },
+  {
+   "id": "j04",
+   "job": "suno_track",
+   "prompt": "quiet instrumental piano, calm, soft piano lead, warm acoustic pad, instrumental, steady volume, 58 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0002",
+    "R-sound-0004",
+    "R-sound-0006",
+    "R-function-0001"
+   ],
+   "depends_on": []
+  },
+  {
+   "id": "j05",
+   "job": "suno_track",
+   "prompt": "quiet instrumental piano, calm, soft piano lead, sparse strings, instrumental, steady volume, 64 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0002",
+    "R-sound-0004",
+    "R-sound-0006",
+    "R-function-0001"
+   ],
+   "depends_on": []
+  },
+  {
+   "id": "j06",
+   "job": "suno_track",
+   "prompt": "quiet instrumental piano, calm, soft piano lead, sparse strings, warm acoustic pad, instrumental, steady volume, 70 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0002",
+    "R-sound-0004",
+    "R-sound-0006",
+    "R-function-0001"
+   ],
+   "depends_on": []
+  },
+  {
+   "id": "j07",
+   "job": "suno_track",
+   "prompt": "quiet instrumental piano, calm, soft piano lead, warm acoustic pad, instrumental, steady volume, 60 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0002",
+    "R-sound-0004",
+    "R-sound-0006",
+    "R-function-0001"
+   ],
+   "depends_on": []
+  },
+  {
+   "id": "j08",
+   "job": "suno_track",
+   "prompt": "quiet instrumental piano, calm, soft piano lead, sparse strings, instrumental, steady volume, 67 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0002",
+    "R-sound-0004",
+    "R-sound-0006",
+    "R-function-0001"
+   ],
+   "depends_on": []
+  },
+  {
+   "id": "j09",
+   "job": "suno_track",
+   "prompt": "quiet instrumental piano, calm, soft piano lead, sparse strings, warm acoustic pad, instrumental, steady volume, 57 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0002",
+    "R-sound-0004",
+    "R-sound-0006",
+    "R-function-0001"
+   ],
+   "depends_on": []
+  },
+  {
+   "id": "j10",
+   "job": "suno_track",
+   "prompt": "quiet instrumental piano, calm, soft piano lead, warm acoustic pad, instrumental, steady volume, 63 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0002",
+    "R-sound-0004",
+    "R-sound-0006",
+    "R-function-0001"
+   ],
+   "depends_on": []
+  },
+  {
+   "id": "j11",
+   "job": "suno_track",
+   "prompt": "quiet instrumental piano, calm, soft piano lead, sparse strings, instrumental, steady volume, 69 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0002",
+    "R-sound-0004",
+    "R-sound-0006",
+    "R-function-0001"
+   ],
+   "depends_on": []
+  },
+  {
+   "id": "j12",
+   "job": "suno_track",
+   "prompt": "quiet instrumental piano, calm, soft piano lead, sparse strings, warm acoustic pad, instrumental, steady volume, 59 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0002",
+    "R-sound-0004",
+    "R-sound-0006",
+    "R-function-0001"
+   ],
+   "depends_on": []
+  },
+  {
+   "id": "j13",
+   "job": "cover",
+   "prompt": "16:9 stylised illustration, not photoreal, no people: an autumn kitchen evening, one lit candle on a wooden table next to an open book with blank pages, a kitchen window with warm evening light, palette warm sand, walnut brown, deep umber, calm and quiet mood, no text, no logo, no watermark",
+   "rule_ids": [
+    "R-visual-0001",
+    "R-visual-0004",
+    "R-positioning-0001"
+   ],
+   "depends_on": []
+  },
+  {
+   "id": "j14",
+   "job": "loop",
+   "prompt": "from the cover still, locked camera, only subtle motion (candle flame flicker, a slow shimmer of warm window light), seamless 30 s",
+   "rule_ids": [
+    "R-visual-0001",
+    "R-visual-0002",
+    "R-visual-0004"
+   ],
+   "depends_on": [
+    "j13"
+   ]
+  },
+  {
+   "id": "j15",
+   "job": "thumbnail",
+   "prompt": "Thumbnail brief: subject one object, a single lit candle on a wooden kitchen table with warm window light behind it; layout center; palette warm sand, walnut brown, deep umber (red share about 0.04, lane median); text 2-3 words of large text, \"Quiet Evening\"; contrast not set (no rule); packaging non-explicit, no people. Test variant (hypothesis, proxy for CTR): red-dominant, red share >= 0.30. Variants: «Осборн-превью» (skill osborn-thumbnail)",
+   "rule_ids": [
+    "R-thumbnail-0003",
+    "R-thumbnail-0004",
+    "R-thumbnail-0006",
+    "R-title-0001"
+   ],
+   "depends_on": []
+  },
+  {
+   "id": "j16",
+   "job": "titles",
+   "prompt": "1. A Quiet Evening Before Thanksgiving | Soft Piano for Reading\n2. Candlelight in the Kitchen | Soft Piano for Reading Before Thanksgiving\n3. A Slow Autumn Dusk | Gentle Piano for Reading, Thanksgiving Week\n4. Warm Window Light | Calm Piano for Reading Before Thanksgiving\n5. A Calm Home Evening | Soft Piano for Reading Before Thanksgiving",
+   "rule_ids": [
+    "R-title-0001",
+    "R-title-0002",
+    "R-title-0003",
+    "R-title-0004",
+    "R-positioning-0001"
+   ],
+   "depends_on": []
+  },
+  {
+   "id": "j17",
+   "job": "description",
+   "prompt": "Soft piano for reading on a quiet Thanksgiving evening: calm, steady music with no vocals.\nChapters (planned times, recompute from the real files before upload):\n0:00 Candle at the Table\n4:50 Window Light\n9:40 Warm Kettle\n14:30 Late Harvest\n19:20 Quiet Kitchen\n24:10 Pages by Lamp\n29:00 Evening Steam\n33:50 Folded Blankets\n38:40 Last Leaves\n43:30 Slow Porch Light\n48:20 Home Before Dark\n53:10 Still Water\nMusic made with AI (Suno); visuals made with AI tools.",
+   "rule_ids": [
+    "R-description-0001",
+    "R-description-0002",
+    "R-channel-0001"
+   ],
+   "depends_on": [
+    "j01",
+    "j02",
+    "j03",
+    "j04",
+    "j05",
+    "j06",
+    "j07",
+    "j08",
+    "j09",
+    "j10",
+    "j11",
+    "j12"
+   ]
+  },
+  {
+   "id": "j18",
+   "job": "montage_spec",
+   "prompt": "Order: tracks 1-12 as in the chapter list, 12 x 4:50 planned = 58 min total. Visual: one 30 s subtle loop over the cover still, repeated for the whole video. Crossfades 3-4 s between tracks, no hard cuts. Export 1920x1080 (default, not a rule); steady loudness, no sudden peaks, applied to the video mix only, Suno files stay unmodified.",
+   "rule_ids": [
+    "R-edit-0001",
+    "R-length-0001",
+    "R-function-0001",
+    "R-visual-0002"
+   ],
+   "depends_on": [
+    "j01",
+    "j02",
+    "j03",
+    "j04",
+    "j05",
+    "j06",
+    "j07",
+    "j08",
+    "j09",
+    "j10",
+    "j11",
+    "j12",
+    "j14"
+   ]
+  }
+ ]
+}
