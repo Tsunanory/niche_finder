@@ -10,7 +10,11 @@ import csv
 import json
 import os
 import re
+import random
 import sys
+import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -345,3 +349,119 @@ def cmd_sample(_args):
         print("%-34s %2d %3d %3d" % (lane, *(counts.get((lane, q), 0) for q in (1, 2, 3))))
     print("total by priority:", {q: sum(c for (l, qq), c in counts.items() if qq == q) for q in (1, 2, 3)})
     return 0
+
+
+# ---------------------------------------------------------------- fetcher
+URL = "https://www.youtube.com/watch?v=%s"
+HEADERS = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
+                         "Chrome/130.0.0.0 Safari/537.36",
+           "Accept-Language": "en-US,en;q=0.9",
+           "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"}
+PACE_S, JITTER_S = 8, 2
+
+
+def http_get(url, timeout=30):
+    """Anonymous GET -> (status, final_url, body). urlopen has no cookie jar; redirects are followed so a consent/sorry
+    redirect shows up in final_url."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=HEADERS), timeout=timeout) as r:
+            return r.status, r.geturl(), r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.geturl(), ""
+
+
+def _utc(now):
+    return now().astimezone(timezone.utc)
+
+
+def _log_state(today):
+    """(pages counted today, ids that need no refetch). neterr never reached a page: not counted, retried later."""
+    n, done = 0, set()
+    log = DATA_DIR / "watch.log"
+    if log.exists():
+        for line in log.read_text().splitlines():
+            f = line.split()
+            if len(f) >= 3 and f[2] != "neterr":
+                n += f[0] == today
+                done.add(f[1])
+    return n, done
+
+
+def _write_json(path, obj):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False))
+    os.replace(tmp, path)
+
+
+def build_atoms():
+    rows = [atoms_row(json.loads(f.read_text())) for f in sorted((DATA_DIR / "watch").glob("*.json"))]
+    if rows:
+        write_csv(DATA_DIR / "atoms_watch.csv", COLUMNS, rows)
+    return len(rows)
+
+
+def fetch_run(max_n, cap, opener=http_get, sleep=time.sleep, now=lambda: datetime.now(timezone.utc)):
+    """Fetch up to max_n pages, never more than cap per UTC day (counted from watch.log), never past a stop signal."""
+    today = _utc(now).strftime("%Y-%m-%d")
+    stop_file, out = DATA_DIR / "YT_STOP", {"fetched": 0, "stopped": None}
+    used, done = _log_state(today)
+    with open(DATA_DIR / "watch_sample.csv", encoding="utf-8", newline="") as f:
+        todo = [r for r in sorted(csv.DictReader(f), key=lambda r: int(r["priority"]))
+                if r["video_id"] not in done and not (DATA_DIR / "watch" / (r["video_id"] + ".json")).exists()]
+    budget = min(max_n, cap - used)
+    out.update(used_today=used, cap=cap, left_in_sample=len(todo))
+    bad = 0
+    for i, r in enumerate(todo[:max(budget, 0)]):
+        if i:
+            sleep(PACE_S + random.uniform(-JITTER_S, JITTER_S))
+        if stop_file.exists():
+            out["stopped"] = "YT_STOP exists: " + stop_file.read_text().strip()
+            break
+        vid, url, stamp = r["video_id"], URL % r["video_id"], _utc(now).strftime("%Y-%m-%dT%H:%M:%SZ")
+        try:
+            status, final, body = opener(url)
+        except OSError as e:
+            status, final, body, err = 0, url, "", e
+        else:
+            err = None
+        page = parse_page(body) if err is None else None
+        wall = (status in (403, 429) or "google.com/sorry" in final or "consent.youtube.com" in final
+                or (err is None and status == 200 and not page["ok"] and "consent.youtube.com" in body))
+        if wall:
+            word = "wall"
+        elif err is not None:
+            word = "neterr"
+        elif status != 200:
+            word = "http%d" % status
+        elif not page["ok"]:
+            word = "noparse"
+        else:
+            word = "ok" if page["playability"] in (None, "OK") else "unplayable"
+        heat_n = len(page["heat"]) if page and page["ok"] else 0
+        chap_n = len(page["chapters"]) if page and page["ok"] else 0
+        with open(DATA_DIR / "watch.log", "a") as f:
+            f.write("%s %s %s %d %d %d\n" % (today, vid, word, len(body.encode()), heat_n, chap_n))
+        if wall:
+            try:  # one line; never overwrite another session's stop
+                with open(stop_file, "x") as f:
+                    f.write("S3 %s %s %s\n" % (stamp, url, status))
+            except FileExistsError:
+                pass
+            out["stopped"] = "wall: HTTP %s %s" % (status, final)
+            break
+        if word in ("ok", "unplayable"):
+            bad = 0
+            out["fetched"] += 1
+            _write_json(DATA_DIR / "watch" / (vid + ".json"), {
+                "video_id": vid, "channel_id": r["channel_id"], "fetched_at": stamp, "http_status": status,
+                "duration_s": page["duration_s"], "playability": page["playability"],
+                "heat_start_ms": [h[0] for h in page["heat"]], "heat_score": [h[1] for h in page["heat"]],
+                "chapters": page["chapters"], "chapters_source": page["chapters_source"], "probe": page["probe"]})
+        else:
+            bad += 1
+            if bad >= 2:
+                out["stopped"] = "two bad pages in a row (last: %s)" % word
+                break
+    out["atoms_rows"] = build_atoms()
+    return out

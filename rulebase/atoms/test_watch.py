@@ -1,6 +1,13 @@
+import csv
+import http.server
 import json
+import re
+import tempfile
+import threading
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 import watch
 
@@ -234,6 +241,182 @@ class LoadVideosTest(unittest.TestCase):
         st = watch.compute_stats(vids, n_lanes)
         self.assertEqual((st["window"], st["hits"], st["replicable_window"], st["premiere_window"]), (4, 3, 3, 1))
         self.assertEqual((st["allcat_window"], st["allcat_hits"]), (5, 4))  # 'cat' counts when category is ignored
+
+
+NOW = lambda: datetime(2026, 10, 20, 10, 0, tzinfo=timezone.utc)
+
+
+class FetchTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+        patcher = mock.patch.object(watch, "DATA_DIR", self.d)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.tmp.cleanup)
+        self.sleeps, self.urls = [], []
+        self.ok_page = fixture("heat_chapters.html")
+
+    def sample(self, ids):
+        watch.write_csv(self.d / "watch_sample.csv", watch.SAMPLE_COLS,
+                        [{"priority": 1, "lane": "L", "pair": i, "role": "hit", "video_id": i, "channel_id": "C" + i,
+                          "age_days": "10", "views": 1, "premiere": 0} for i in ids])
+
+    def opener(self, *responses):
+        """Fake network: one response per call, (status, final_url, body) or an exception instance; the last one repeats."""
+        it = iter(responses)
+        last = [None]
+
+        def op(url):
+            self.urls.append(url)
+            try:
+                last[0] = next(it)
+            except StopIteration:
+                pass
+            if isinstance(last[0], Exception):
+                raise last[0]
+            return last[0]
+        return op
+
+    def run_(self, op, max_n=60, cap=20):
+        return watch.fetch_run(max_n, cap, op, sleep=self.sleeps.append, now=NOW)
+
+    def log_lines(self):
+        return (self.d / "watch.log").read_text().splitlines() if (self.d / "watch.log").exists() else []
+
+    def ok(self, body=None):
+        return (200, "https://www.youtube.com/watch?v=x", body or self.ok_page)
+
+    def test_happy_path(self):
+        self.sample(["v1", "v2", "v3"])
+        r = self.run_(self.opener(self.ok()))
+        self.assertEqual(r["fetched"], 3)
+        self.assertEqual(self.urls, ["https://www.youtube.com/watch?v=%s" % i for i in ("v1", "v2", "v3")])
+        self.assertEqual(len(self.sleeps), 2)
+        self.assertTrue(all(6 <= x <= 10 for x in self.sleeps), self.sleeps)
+        self.assertTrue(all(re.fullmatch(r"2026-10-20 v\d ok \d+ 12 3", l) for l in self.log_lines()), self.log_lines())
+        j = json.loads((self.d / "watch" / "v1.json").read_text())
+        self.assertEqual((j["video_id"], j["channel_id"], j["http_status"], j["duration_s"]), ("v1", "Cv1", 200, 600))
+        self.assertEqual(len(j["heat_score"]), 12)
+        self.assertNotIn("ytInitialData", (self.d / "watch" / "v1.json").read_text())  # extracted fields only, no raw HTML
+        with open(self.d / "atoms_watch.csv", encoding="utf-8", newline="") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual((len(rows), rows[0]["video_id"], rows[0]["heat_n"], rows[0]["track_at_60s"]), (3, "v1", "12", "Alpha Track"))
+
+    def test_daily_cap_counts_todays_log_lines_only(self):
+        self.sample(["v%d" % i for i in range(10)])
+        (self.d / "watch.log").write_text("".join("2026-10-20 old%d ok 1 0 0\n" % i for i in range(17))
+                                          + "2026-10-19 y ok 1 0 0\n2026-10-20 e neterr 0 0 0\n2026-10-20 w wall 0 0 0\n")
+        r = self.run_(self.opener(self.ok()), max_n=60, cap=20)  # 17 ok + 1 wall today = 18 counted (neterr is not a page read)
+        self.assertEqual(r["fetched"], 2)
+
+    def test_cap_reached_no_requests(self):
+        self.sample(["v1"])
+        (self.d / "watch.log").write_text("".join("2026-10-20 o%d ok 1 0 0\n" % i for i in range(20)))
+        self.assertEqual(self.run_(self.opener(self.ok()))["fetched"], 0)
+        self.assertEqual(self.urls, [])
+
+    def test_max_limits_run(self):
+        self.sample(["v1", "v2", "v3"])
+        self.assertEqual(self.run_(self.opener(self.ok()), max_n=1)["fetched"], 1)
+
+    def test_resume_skips_done_and_retries_neterr(self):
+        self.sample(["have", "logged", "retry", "new"])
+        (self.d / "watch").mkdir()
+        (self.d / "watch" / "have.json").write_text(json.dumps(
+            {"video_id": "have", "channel_id": "C", "fetched_at": "x", "http_status": 200, "heat_start_ms": [], "heat_score": [], "chapters": []}))
+        (self.d / "watch.log").write_text("2026-10-19 logged ok 1 0 0\n2026-10-19 retry neterr 0 0 0\n")
+        self.run_(self.opener(self.ok()))
+        self.assertEqual([u.rsplit("=", 1)[1] for u in self.urls], ["retry", "new"])
+
+    def test_stop_file_blocks_everything(self):
+        self.sample(["v1"])
+        (self.d / "YT_STOP").write_text("S2 2026-10-20T09:00:00Z https://i.ytimg.com/x 429\n")
+        r = self.run_(self.opener(self.ok()))
+        self.assertEqual((r["fetched"], self.urls), (0, []))
+        self.assertIn("YT_STOP", r["stopped"])
+
+    def test_stop_file_appearing_mid_run_stops_before_next_request(self):
+        self.sample(["v1", "v2"])
+        op = self.opener(self.ok())
+        first = []
+
+        def op2(url):
+            res = op(url)
+            if not first:
+                first.append(1)
+                (self.d / "YT_STOP").write_text("S4 2026-10-20T10:00:05Z u 403\n")
+            return res
+        self.assertEqual(self.run_(op2)["fetched"], 1)
+
+    def test_walls_write_stop_and_halt(self):
+        for resp in ((403, "https://www.youtube.com/watch?v=v1", ""), (429, "https://www.youtube.com/watch?v=v1", ""),
+                     (200, "https://consent.youtube.com/m?continue=x", "<html>consent</html>"),
+                     (200, "https://www.google.com/sorry/index?continue=x", "<html>captcha</html>"),
+                     (200, "https://www.youtube.com/watch?v=v1", "<html>... https://consent.youtube.com/save ...</html>")):
+            with self.subTest(resp=resp[:2]):
+                (self.d / "YT_STOP").unlink(missing_ok=True)
+                (self.d / "watch.log").unlink(missing_ok=True)
+                self.urls.clear()
+                self.sample(["v1", "v2"])
+                r = self.run_(self.opener(resp))
+                self.assertEqual(len(self.urls), 1)
+                self.assertEqual(r["fetched"], 0)
+                stop = (self.d / "YT_STOP").read_text().splitlines()
+                self.assertEqual(len(stop), 1)
+                self.assertTrue(stop[0].startswith("S3 2026-10-20T10:00:00Z https://www.youtube.com/watch?v=v1 "), stop)
+                self.assertRegex(self.log_lines()[0], r"^2026-10-20 v1 wall ")
+                self.assertFalse((self.d / "watch" / "v1.json").exists())
+
+    def test_noparse_twice_stops_but_one_is_forgiven(self):
+        self.sample(["v1", "v2", "v3"])
+        bad = (200, "https://www.youtube.com/watch?v=x", "<html>empty</html>")
+        self.run_(self.opener(bad))
+        self.assertEqual(len(self.urls), 2)  # v3 never requested
+        self.assertEqual([l.split()[2] for l in self.log_lines()], ["noparse", "noparse"])
+        self.assertFalse((self.d / "YT_STOP").exists())  # not a wall
+        self.urls.clear()
+        (self.d / "watch.log").unlink()
+        self.run_(self.opener(bad, self.ok(), self.ok()))
+        self.assertEqual(len(self.urls), 3)
+
+    def test_neterr_is_logged_and_run_continues(self):
+        self.sample(["v1", "v2"])
+        self.run_(self.opener(OSError("timed out"), self.ok()))
+        self.assertEqual([l.split()[2] for l in self.log_lines()], ["neterr", "ok"])
+
+    def test_unplayable_page_is_recorded(self):
+        self.sample(["v1"])
+        body = page({"playabilityStatus": {"status": "ERROR"}, "videoDetails": {}}, {})
+        self.run_(self.opener(self.ok(body)))
+        self.assertEqual(self.log_lines()[0].split()[2], "unplayable")
+        self.assertEqual(json.loads((self.d / "watch" / "v1.json").read_text())["playability"], "ERROR")
+
+    def test_http_get_sends_no_cookie_and_the_agreed_headers(self):
+        seen = {}
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.update({k.lower(): v for k, v in self.headers.items()})
+                body = b"hello"
+                self.send_response(200)
+                self.send_header("Set-Cookie", "a=b")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        status, final, body = watch.http_get("http://127.0.0.1:%d/watch" % srv.server_port)
+        self.assertEqual((status, body), (200, "hello"))
+        self.assertTrue(final.endswith("/watch"))
+        self.assertNotIn("cookie", seen)
+        self.assertEqual(seen["accept-language"], "en-US,en;q=0.9")
+        self.assertIn("Chrome", seen["user-agent"])
 
 
 if __name__ == "__main__":
