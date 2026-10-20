@@ -6,15 +6,15 @@ matrix judges every atom for the niche family you are in and for the others.
 
 ## Table 1 - questions -> atoms -> collector
 
-Two blocks in the one table (rows numbered A1.. and B1..; the row id carries the block):
+Two blocks in the one table (first column `Block` = A or B, then the row id A1.. / B1..):
 - **A. Disagreements and doubts**: files that contradict each other or a card (channel / hit / video counts that do
   not match, a leaf whose n exceeds the coverage behind it), placeholder or constant columns, undefined labels. State
   which side you used and why (the leaf with its n).
 - **B. Missing atoms**: one row per ATOM, listing every question id (lens log) that needs it; plus one row for each test the stored atoms cannot run at all (an experiment on the owner's own channel). The cheapest collector and blocker are written once per atom.
 
-| Row | Question (lens) | Atom needed | Exists? (file.column, n) | Cheapest collector | Blocker |
-|---|---|---|---|---|---|
-| B1 | does loop length separate hits? (modify) | `loop_s` | no - `atoms_frames.csv`, pilot only | S4 capture (needs the owner's informed yes) or the owner's own channel test | owner decision |
+| Block | Row | Question (lens) | Atom needed | Exists? (file.column, n) | Cheapest collector | Blocker |
+|---|---|---|---|---|---|---|
+| B | B1 | does loop length separate hits? (modify) | `loop_s` | no - `atoms_frames.csv`, pilot only | S4 capture (needs the owner's informed yes) or the owner's own channel test | owner decision |
 
 - "Exists?" names the file and column and the count behind it, or `no`. A leaf that is `null` in the portrait is `no`.
 - An atom outside the contract (e.g. channel size, a demand measure) has no collector in this order: write "new collector (name it)" or "owner's own channel".

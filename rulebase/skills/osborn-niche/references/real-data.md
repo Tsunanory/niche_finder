@@ -15,6 +15,7 @@ front of you; the folder changes as collectors finish.
   compare files (`uploads_per_week`, `tracks_per_video` from two channels). Treat a lane leaf as a pointer, not as a video-level
   count; when it contradicts an atoms or compare file, use the file closer to the raw videos and list the contradiction in
   Table 1 block A. A leaf of `0` or `0.0` next to rows that carry the flag is a doubt, not a measurement.
+- **Lane leaves include 1-video channels.** A lane mean / median is taken over channels whatever their size: a share of 0.2 can be one channel with a single window video, a duration median can include a 21.6-minute one-video channel, `premiere_share` 0.9783 is a median of channel shares. When such a leaf matters, recount without channels under 5 window videos (or state the channel count and their videos).
 - **`n` keys** are flat dotted strings: `n.facets["sound.tracks_per_video"]` = `{videos, channels}` in a lane object.
 - **`independent_units`** is not in `portraits_lane.json`; it is a column of `compare/intersections.csv` and equals `hit_channels`
   while reuse groups are unknown ("provisional" in `intersections.md`). Use a bundle card (`R-positioning-0002`-style) for the real

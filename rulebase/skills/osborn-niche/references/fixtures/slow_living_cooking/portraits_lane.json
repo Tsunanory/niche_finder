@@ -16,7 +16,7 @@
   "coverage": {
    "meta": 60,
    "thumb": 55,
-   "autofr": 50,
+   "autoframes": 50,
    "watch": 10,
    "frames": 0,
    "audio": 0

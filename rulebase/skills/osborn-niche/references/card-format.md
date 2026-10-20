@@ -51,6 +51,8 @@ Ids and validation (`CARDS` = the candidate-cards folder named at run time; defa
   A run is not finished until this exits 0.
 - Never write into `$RULEBASE_ROOT/rulebase/rules/` or the installed skill folder; the lead promotes candidates after review.
 
+Evidence from your own recount outside the repo: write the source as `DATA_DIR/<path under the data folder>:<line or range>` (e.g. `DATA_DIR/osborn/jazz-recount.txt:27-30`); at promotion the lead copies the file to `rulebase/rules/evidence/` and fixes the cites. A count the `n` grammar cannot express (e.g. 2 premiere-free videos outside one channel) goes in as a bare integer N, with what it counts in the `metric` text.
+
 A `test` on the owner's own channel compares views (or views per day) at the same age per arm, not `hit` (10,000 views at 7-30 days is out of reach for a new channel).
 
 Candidate cards use numeric `n` copied from the files (`k/N`, `k1/N1 vs k2/N2`, a bare N). The statement values

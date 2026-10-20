@@ -25,6 +25,6 @@ LANE night_cozy_instrumental_jazz REPLICABLE: window 82 hits 27; premiere-proxy 
   CHANNEL A: hits 15 of window 21; premiere-proxy 20; replicable yes
   CHANNEL B: hits 11 of window 23; premiere-proxy 23; replicable yes
   CHANNEL C: hits 1 of window 23; premiere-proxy 0; replicable yes
-  CHANNEL D: hits 0 of window 17; premiere-proxy 0; replicable no
-  CHANNEL E: hits 0 of window 15; premiere-proxy 14; replicable yes
-  CHANNEL F: hits 0 of window 4; premiere-proxy 0; replicable no
+  CHANNEL D: hits 0 of window 15; premiere-proxy 14; replicable yes
+  CHANNEL N1: hits 0 of window 17; premiere-proxy 0; replicable no
+  CHANNEL N2: hits 0 of window 4; premiere-proxy 0; replicable no
