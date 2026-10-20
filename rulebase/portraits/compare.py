@@ -106,15 +106,18 @@ def head(ctx, title, lane=None):
 
 
 def fmt(val):
+    """One leaf value as markdown cell text; '|' (title templates have it) is escaped so a table row stays intact."""
     if val is None:
         return "—"
     if isinstance(val, dict):
-        return ", ".join(f"{k} {v:.2f}" for k, v in val.items()) or "{}"
-    if isinstance(val, list):
-        return "[" + ", ".join(f"{x:.4g}" for x in val) + "]"
-    if isinstance(val, float):
-        return f"{val:.4g}"
-    return str(val)
+        text = ", ".join(f"{k} {v:.2f}" for k, v in val.items()) or "{}"
+    elif isinstance(val, list):
+        text = "[" + ", ".join(f"{x:.4g}" for x in val) + "]"
+    elif isinstance(val, float):
+        text = f"{val:.4g}"
+    else:
+        text = str(val)
+    return text.replace("|", "\\|")
 
 
 def cells_videos(videos):

@@ -27,6 +27,14 @@ class TestStats(unittest.TestCase):
         self.assertEqual(compare.rate_cell(0, 0), "— (0/0)")
 
 
+class TestFmt(unittest.TestCase):
+    def test_pipes_in_titles_cannot_break_a_table_cell(self):
+        cell = compare.fmt({"night jazz | cafe vol.#": 0.5, "x": 0.25})
+        self.assertNotRegex(cell, r"(?<!\\)\|")  # every | is escaped
+        self.assertEqual(compare.fmt(None), "—")
+        self.assertEqual(compare.fmt([1.0, 2.5]), "[1, 2.5]")
+
+
 class TestPairRule(Tmp):
     def vids(self, meta):
         write_atoms(self.dir, meta)
