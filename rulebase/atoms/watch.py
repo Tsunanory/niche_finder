@@ -4,6 +4,9 @@
 Heatmap = relative replay intensity, a proxy for retention, NOT retention.
 Subcommands: sample | run | atoms | summary   (see --help). Contract: 02-contracts.md §4.3.
 Access rules: plain GET, no cookies/login/browser/API, 1 page / 8 s +- 2 s, 20 pages per UTC day, stop file DATA_DIR/YT_STOP.
+Owner rule 2026-10-21: NO YouTube access from this Mac or any home-network device. `run` (and the HTTP clients themselves)
+refuse unless RULEBASE_REMOTE_COLLECTOR=1 is set AND the hostname is not a home host (tsunanory, bee, MacBookAir.lan,
+Ivans-Mac-mini.local, any *.lan / *.local). sample / atoms / summary read local files only and are not guarded.
 """
 import argparse
 import csv
@@ -11,6 +14,7 @@ import json
 import os
 import re
 import random
+import socket
 import statistics
 import subprocess
 import sys
@@ -365,9 +369,31 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleW
 PACE_S, JITTER_S = 8, 2
 
 
+HOME_HOSTS = {"macbookair.lan", "tsunanory", "ivans-mac-mini.local", "bee"}
+
+
+def remote_collector_problem(host=None, env=None):
+    """None if this machine may talk to YouTube, else the reason it may not (owner rule 2026-10-21: only a remote
+    collector in another network; this Mac and every home-network device are out)."""
+    host = (socket.gethostname() if host is None else host).strip().lower()
+    env = os.environ if env is None else env
+    if env.get("RULEBASE_REMOTE_COLLECTOR") != "1":
+        return "RULEBASE_REMOTE_COLLECTOR=1 is not set (network modes run only on the remote collector)"
+    if not host or host in HOME_HOSTS or host.endswith((".lan", ".local")):
+        return "host %r is on the home network" % host
+    return None
+
+
+def _require_remote_collector():
+    why = remote_collector_problem()
+    if why:  # RuntimeError, not OSError: fetch_run would log an OSError as a retryable neterr
+        raise RuntimeError("YouTube access refused: " + why)
+
+
 def http_get(url, timeout=30):
     """Anonymous GET -> (status, final_url, body). urlopen has no cookie jar; redirects are followed so a consent/sorry
     redirect shows up in final_url."""
+    _require_remote_collector()
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=HEADERS), timeout=timeout) as r:
             return r.status, r.geturl(), r.read().decode("utf-8", "replace")
@@ -378,6 +404,7 @@ def http_get(url, timeout=30):
 def curl_get(url, timeout=30):
     """Same contract as http_get through the system curl (the client the lead verified on 2026-10-20). `-q` = ignore
     ~/.curlrc; no -b/-c = no cookies; no -f = a 403/429 still returns its status."""
+    _require_remote_collector()
     cmd = ["curl", "-q", "-sS", "-L", "--max-time", str(timeout), "-w", "\n__CURL__%{http_code} %{url_effective}"]
     for k, v in HEADERS.items():
         cmd += ["-H", "%s: %s" % (k, v)]
@@ -548,6 +575,11 @@ def summary_lines(js, lane_of):
 
 # ---------------------------------------------------------------- CLI
 def cmd_run(a):
+    why = remote_collector_problem()
+    if why:
+        print("REFUSED (exit 3): %s.\nOwner rule 2026-10-21: no YouTube access from this Mac or any home-network device; "
+              "`run` works only on a remote collector with RULEBASE_REMOTE_COLLECTOR=1." % why)
+        return 3
     r = fetch_run(a.max, a.cap, curl_get if a.client == "curl" else http_get)
     print("fetched %(fetched)d; counted today %(used_today)d of cap %(cap)d before this run; %(left_in_sample)d pages left in "
           "watch_sample.csv; atoms rows %(atoms_rows)d" % r)
@@ -575,7 +607,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("sample", help="check §3 expected values, write pilot_pairs.csv + watch_sample.csv").set_defaults(fn=cmd_sample)
-    r = sub.add_parser("run", help="fetch pages (resumes; daily cap counted from watch.log)")
+    r = sub.add_parser("run", help="fetch pages (resumes; daily cap counted from watch.log). REFUSES (exit 3) unless "
+                                   "RULEBASE_REMOTE_COLLECTOR=1 and the host is not a home-network host")
     r.add_argument("--max", type=int, default=20, help="pages in this call (keep a call under 10 min: <= 60)")
     r.add_argument("--cap", type=int, default=20, help="pages per UTC day; raise only after the lead's 'S3 full: <N>/day'")
     r.add_argument("--client", choices=("curl", "urllib"), default="curl",

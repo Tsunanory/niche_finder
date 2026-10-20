@@ -1,6 +1,9 @@
+import contextlib
 import csv
 import http.server
+import io
 import json
+import os
 import re
 import tempfile
 import threading
@@ -261,9 +264,11 @@ class FetchTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.d = Path(self.tmp.name)
-        patcher = mock.patch.object(watch, "DATA_DIR", self.d)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for patcher in (mock.patch.object(watch, "DATA_DIR", self.d),
+                        mock.patch.dict(os.environ, {"RULEBASE_REMOTE_COLLECTOR": "1"}),
+                        mock.patch.object(watch.socket, "gethostname", return_value="collector-1")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.addCleanup(self.tmp.cleanup)
         self.sleeps, self.urls = [], []
         self.ok_page = fixture("heat_chapters.html")
@@ -529,6 +534,72 @@ class FetchTest(unittest.TestCase):
             self.assertNotIn("cookie", seen)
             self.assertEqual(seen["accept-language"], "en-US,en;q=0.9")
             self.assertIn("Chrome", seen["user-agent"])
+
+
+class RemoteGuardTest(unittest.TestCase):
+    """Owner rule 2026-10-21: no YouTube access from this Mac or any home-network device."""
+    HOME = ["MacBookAir.lan", "tsunanory", "Ivans-Mac-mini.local", "bee", "BEE", "Tsunanory", "other.lan", "x.LOCAL", ""]
+
+    def test_problem_text(self):
+        on = {"RULEBASE_REMOTE_COLLECTOR": "1"}
+        for h in self.HOME:
+            self.assertIn("home network", watch.remote_collector_problem(h, on) or "", h)
+        for h in ("collector-1", "vps-12.example.com", "ubuntu"):
+            self.assertIsNone(watch.remote_collector_problem(h, on), h)
+        for env in ({}, {"RULEBASE_REMOTE_COLLECTOR": "0"}, {"RULEBASE_REMOTE_COLLECTOR": "yes"}):
+            self.assertIn("RULEBASE_REMOTE_COLLECTOR", watch.remote_collector_problem("collector-1", env))
+
+    def run_cli(self, env, host):
+        out = io.StringIO()
+        calls = []
+        with mock.patch.dict(os.environ, env), mock.patch.object(watch.socket, "gethostname", return_value=host), \
+                mock.patch.object(watch, "fetch_run", side_effect=lambda *a, **k: calls.append(a) or
+                                  {"fetched": 0, "used_today": 0, "cap": 20, "left_in_sample": 0, "atoms_rows": 0,
+                                   "stopped": None, "skipped": []}), contextlib.redirect_stdout(out):
+            if "RULEBASE_REMOTE_COLLECTOR" not in env:
+                os.environ.pop("RULEBASE_REMOTE_COLLECTOR", None)  # patch.dict restores the real environment afterwards
+            rc = watch.main(["run", "--max", "1"])
+        return rc, out.getvalue(), calls
+
+    def test_run_refuses_without_the_env_var(self):
+        rc, out, calls = self.run_cli({}, "collector-1")
+        self.assertEqual((rc, calls), (3, []))
+        self.assertIn("REFUSED", out)
+        self.assertIn("RULEBASE_REMOTE_COLLECTOR=1", out)
+
+    def test_run_refuses_on_a_home_host_even_with_the_env_var(self):
+        for h in ("MacBookAir.lan", "tsunanory", "Ivans-Mac-mini.local", "bee", "anything.local"):
+            rc, out, calls = self.run_cli({"RULEBASE_REMOTE_COLLECTOR": "1"}, h)
+            self.assertEqual((rc, calls), (3, []), h)
+            self.assertIn("home network", out)
+
+    def test_run_goes_through_on_a_remote_collector(self):
+        rc, out, calls = self.run_cli({"RULEBASE_REMOTE_COLLECTOR": "1"}, "collector-1")
+        self.assertEqual((rc, len(calls)), (0, 1))
+
+    def test_http_clients_refuse_by_themselves_and_send_nothing(self):
+        hits = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(1)
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        url = "http://127.0.0.1:%d/" % srv.server_port
+        with mock.patch.dict(os.environ, {}, clear=False), mock.patch.object(watch.socket, "gethostname", return_value="tsunanory"):
+            os.environ["RULEBASE_REMOTE_COLLECTOR"] = "1"
+            for client in (watch.http_get, watch.curl_get):
+                with self.assertRaises(RuntimeError):  # not OSError: fetch_run would log that as a retryable neterr
+                    client(url)
+        self.assertEqual(hits, [])
 
 
 class SummaryTest(unittest.TestCase):
