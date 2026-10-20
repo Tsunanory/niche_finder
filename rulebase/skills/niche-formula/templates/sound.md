@@ -5,14 +5,16 @@ audio file: when `portrait.coverage.audio` < 0.1 say "audio coverage <x>, pilot-
 
 1. **Vocal or instrumental.** A card about vocals first; else `portrait.sound.vocal_label` / `vocal_share`; else gap.
    Instrumental -> "Instrumental on, section tags only, no lyrics". Vocal -> "new lyrics written for this video; never a transcript or copy of any song".
-2. **Track count.** `portrait.sound.tracks_per_video` (n) and any `length` card; else gap.
+2. **Track count.** `portrait.sound.tracks_per_video` (n) and any `length` card; else gap. Round to the nearest whole number and say "rounded from <x>".
 3. **BPM per track.** Distinct integers INSIDE `portrait.sound.bpm_range` (say "sampled range, n clips = bpm_n_clips"); a tempo card
-   (season / function) narrows the range - cite both. No `bpm_range` -> gap, no number.
-4. **Key.** `portrait.sound.key_top` for every track unless a card names another key. A key spread is never invented. `key_top` null -> gap.
+   (season / function) narrows the range - cite both. No `bpm_range` -> one gap bullet and no BPM token in any style line
+   (shape: `- BPM: NO RULE — gap (portrait.sound.bpm_range is null)`); a tempo card that names a range still supplies one: use the card's range, cite the card, say "no sampled range"; never write "BPM unknown" inside a style line.
+4. **Key.** `portrait.sound.key_top` for every track unless a card names another key. A key spread is never invented. `key_top` null -> the same: one gap bullet, no key token in the style lines.
 5. **One style line per track**, order: genre / sub-genre, mood, 2-3 instruments, vocal type, production, BPM, key.
    Every word comes from a card or the portrait. Genre with no card: the lane id's own words (quiet instrumental reading -> "quiet instrumental
    piano" only if a card names the piano), cited to `portrait.title.templates` when they appear there, and the track bullet carries
-   `(genre default, not a rule)`; the same for instruments or production with no source. Mood words: see judgement.md. Never an artist name;
+   `(genre default, not a rule)`; the same for instruments or production with no source. Mood word: the requested `--mood` when a selected card carries that tag; with no mood requested, the top entry of `portrait.axes.mood`
+   (cite it, say "lane habit"); neither -> gap. Never an artist name;
    never "in the style of", "sounds like", "inspired by". `Exclude:` words come from cards that say "no X" (the pack carries statements, not the `direction` field)
    (then X is not repeated in the style line). The sheet shows the style line and, in its own bullet, the `Exclude:` words; the `Lyrics box:`
    text lives only in the JSON job prompt (`jobs.md`).

@@ -13,12 +13,12 @@
   "n_hit_channels": 3,
   "n_channels_all": 6,
   "coverage": {
-   "meta": 1.0,
-   "thumb": 0.0,
-   "autoframes": 0.0,
-   "watch": 0.0,
-   "frames": 0.04,
-   "audio": 0.04
+   "meta": 190,
+   "thumb": 0,
+   "autoframes": 0,
+   "watch": 0,
+   "frames": 8,
+   "audio": 8
   },
   "facets": {
    "sound": {
@@ -257,8 +257,8 @@
      "channels": 3
     },
     "sound.tracks_per_video": {
-     "videos": 40,
-     "channels": 3
+     "videos": 4,
+     "channels": 1
     },
     "visual.static_share": {
      "videos": 40,
@@ -273,8 +273,8 @@
      "channels": 3
     },
     "visual.loop_s_median": {
-     "videos": 40,
-     "channels": 3
+     "videos": 4,
+     "channels": 1
     },
     "thumbnail.red_share_median": {
      "videos": 40,
@@ -321,24 +321,21 @@
   "n_hit_channels": 2,
   "n_channels_all": 8,
   "coverage": {
-   "meta": 1.0,
-   "thumb": 0.0,
-   "autoframes": 0.0,
-   "watch": 0.0,
-   "frames": 0.0,
-   "audio": 0.0
+   "meta": 120,
+   "thumb": 0,
+   "autoframes": 0,
+   "watch": 0,
+   "frames": 0,
+   "audio": 0
   },
   "facets": {
    "sound": {
     "vocal_label": "vocal",
     "vocal_share": 0.9,
-    "bpm_median": 72,
-    "bpm_range": [
-     62,
-     86
-    ],
-    "bpm_n_clips": 14,
-    "key_top": "A minor",
+    "bpm_median": null,
+    "bpm_range": null,
+    "bpm_n_clips": null,
+    "key_top": null,
     "tracks_per_video": 11,
     "lyric_themes": {
      "love": 0.4,
@@ -415,13 +412,10 @@
    "sound": {
     "vocal_label": "vocal",
     "vocal_share": 0.9,
-    "bpm_median": 70,
-    "bpm_range": [
-     60,
-     84
-    ],
-    "bpm_n_clips": 4,
-    "key_top": "A minor",
+    "bpm_median": null,
+    "bpm_range": null,
+    "bpm_n_clips": null,
+    "key_top": null,
     "tracks_per_video": 11,
     "lyric_themes": {
      "love": 0.4,
@@ -497,16 +491,16 @@
   "n": {
    "facets": {
     "sound.bpm_median": {
-     "videos": 60,
-     "channels": 5
+     "videos": 0,
+     "channels": 0
     },
     "sound.bpm_range": {
-     "videos": 60,
-     "channels": 5
+     "videos": 0,
+     "channels": 0
     },
     "sound.key_top": {
-     "videos": 60,
-     "channels": 5
+     "videos": 0,
+     "channels": 0
     },
     "sound.tracks_per_video": {
      "videos": 60,
@@ -559,16 +553,16 @@
    },
    "facets_hit": {
     "sound.bpm_median": {
-     "videos": 5,
-     "channels": 2
+     "videos": 0,
+     "channels": 0
     },
     "sound.bpm_range": {
-     "videos": 5,
-     "channels": 2
+     "videos": 0,
+     "channels": 0
     },
     "sound.key_top": {
-     "videos": 5,
-     "channels": 2
+     "videos": 0,
+     "channels": 0
     },
     "sound.tracks_per_video": {
      "videos": 5,

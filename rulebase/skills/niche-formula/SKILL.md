@@ -11,11 +11,13 @@ Rule cards decide, the portrait supplies numbers, nothing else does. `pack.py` s
 and no portrait number is a gap, never a guess. Your own choices are marked `default, not a rule` and listed under Gaps.
 Read `templates/judgement.md` before filling anything: line endings, n and coverage, disagreements.
 
-## Setup (the lead sets the path at install time)
+## Setup (the lead sets both variables at install time; neither has a default)
 ```bash
-RULEBASE_ROOT=/Users/tsunanory/Desktop/niche_finder   # change to the integration checkout
+: "${RULEBASE_ROOT:?set RULEBASE_ROOT to the integration checkout}"   # holds rulebase/formula/pack.py
+: "${RULEBASE_DATA:?set RULEBASE_DATA to the data folder}"            # holds portraits_lane.json, portraits/
 test -f "$RULEBASE_ROOT/rulebase/formula/pack.py" || echo "RULEBASE_ROOT is wrong"
 ```
+If either is unset, stop and say so; never fall back to the main checkout.
 
 ## Steps
 1. Pack: `python3 "$RULEBASE_ROOT/rulebase/formula/pack.py" --lane L [--channel CID] [--season S] [--function F] [--mood M] > OUT/NAME.pack.json`
@@ -33,7 +35,8 @@ test -f "$RULEBASE_ROOT/rulebase/formula/pack.py" || echo "RULEBASE_ROOT is wron
 - First section `Owner rules` (every pack `owner_rules` entry); `Gaps` second last; `Ad-safety check` LAST.
 - Conflict losers named in `gaps` may be mentioned only under `Gaps`.
 - Never write an artist's name anywhere (sheet, JSON, Gaps).
-- Proxies keep their label: "static proxy (3 auto-frames)", "proxy for CTR". Numbers carry their n.
+- Proxies keep their label: "static proxy (3 auto-frames)", "proxy for CTR".
+- A number with a unit (%, min, BPM, s, videos) carries `n=`, `no n in pack`, a rule id or `default, not a rule` on the same line; `--check` flags it otherwise.
 
 ## Red flags - stop and fix
 | Thought | Reality |

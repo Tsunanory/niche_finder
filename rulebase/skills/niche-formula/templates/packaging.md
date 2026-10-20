@@ -13,7 +13,7 @@ When a sensual lever is present, variant 5 is the calmer fallback. One bullet pe
 
 ## Description
 - First line: one sentence promise (card or gap).
-- Chapters: one intro bullet ("planned times, recompute from the real files before upload"), then one bullet per chapter, the first `0:00`, at least 3,
+- Chapters: one intro bullet ("planned times, recompute from the real files before upload"), then one bullet per chapter, the first `0:00`, at least 3, written `M:SS` below one hour and `H:MM:SS` from one hour on,
   names = the working titles from the sound section. Times are cumulative PLANNED track lengths (ignore crossfade overlap).
 - AI disclosure line, always, citing the owner rule: music made with AI (name the tool) and visuals made with AI tools.
 - No artist names, no links to other people's songs.

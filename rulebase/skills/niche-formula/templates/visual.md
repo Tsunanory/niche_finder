@@ -4,7 +4,7 @@ Sources: pack modules `visual`, `season` (scene), `positioning`; portrait `visua
 auto-frames `coverage.autoframes`; say it when < 0.1).
 
 1. **Kind:** still | subtle loop | slideshow. A card first; else `portrait.visual.visual_kind_top` (n) or `static_share`; if only
-   `static_proxy_share` exists, write "static proxy (3 auto-frames)"; none -> gap.
+   `static_proxy_share` exists, write "static proxy (3 auto-frames)"; none -> `still`, labelled `(kind default, not a rule)` and listed under Gaps (never "subtle loop" by default).
 2. **Loop length** (only for a loop): card, else `portrait.visual.loop_s_median` ("pilot rows only"); else gap plus one
    `default, not a rule` value.
 3. **Scene.** ONE named scene for THIS video, in one line. A season wrap is a scene (take it from the season / visual cards of the

@@ -9,7 +9,9 @@
 
 ## n and coverage
 - A number's n is the pack `portrait.n[<facet>.<key>]` = `{videos, channels}`: write "n=<videos> videos, <channels> channels". No entry -> write "no n in pack".
-- Coverage label "coverage <x>, pilot-sized" when the value in `portrait.coverage` is below 0.1:
+- `portrait.coverage[<source>]` is a COUNT of videos that have that source file (meta 212 = all 212 eligible videos), not a fraction; 0 = no data.
+  Write "coverage <x> videos, pilot-sized" when the count is below 10. The pack already chose facets_hit or facets per leaf (`portrait.leaf_source`);
+  a leaf that fell back to `facets` while `portrait.source` is `facets_hit` gets "(all-video value)" beside it.
 
 | portrait keys | coverage key |
 |---|---|
@@ -24,8 +26,8 @@
 - Conflicts `pack.py` already resolved (its gap line says which card was dropped): copy that line, do not re-decide.
 - Card vs card, `pack.py` kept both: the stronger wins (status, then confidence; equal -> the card whose tags match a requested tag; still equal -> both stay as labelled test variants).
   The loser is listed under Gaps as "not applied: disagrees with <id>".
-- Card vs a portrait number (a portrait number has no status): the brief follows the stronger CARD; a card that contradicts the portrait median is
-  kept as ONE labelled test variant ("hypothesis, proxy for CTR") and shown with both numbers. Doing both is allowed.
+- Card vs a portrait number (one rule): the portrait number drives the main brief, unless an `owner_rule` or `supported` card says otherwise (then that card
+  drives it). A `hypothesis` card that contradicts the portrait number becomes ONE labelled test variant ("hypothesis, proxy for CTR") shown with both numbers.
 - A sensual-tagged card applies to its own facet only (a thumbnail lever shapes the thumbnail, not the cover); a requested mood word goes into
   a prompt only when a selected card carries that tag; sensual wording stays non-explicit.
 

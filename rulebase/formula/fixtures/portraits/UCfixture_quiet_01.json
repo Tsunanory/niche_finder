@@ -9,12 +9,12 @@
  "n_window": 120,
  "hits": 12,
  "coverage": {
-  "meta": 1.0,
-  "thumb": 0.0,
-  "autoframes": 0.0,
-  "watch": 0.0,
-  "frames": 0.04,
-  "audio": 0.04
+  "meta": 190,
+  "thumb": 0,
+  "autoframes": 0,
+  "watch": 0,
+  "frames": 8,
+  "audio": 8
  },
  "facets": {
   "sound": {
