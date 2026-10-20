@@ -367,13 +367,52 @@ class FetchTest(unittest.TestCase):
         (self.d / "watch.log").write_text("2026-10-19 have ok 1 0 0\n2026-10-19 walled wall 0 0 0\n2026-10-19 noparse noparse 5 0 0\n"
                                           "2026-10-19 http500 http500 0 0 0\n2026-10-19 retry neterr 0 0 0\n")
         self.run_(self.opener(self.ok()))
-        self.assertEqual([u.rsplit("=", 1)[1] for u in self.urls], ["walled", "noparse", "http500", "retry", "new"])
+        self.assertEqual([u.rsplit("=", 1)[1] for u in self.urls], ["walled", "retry", "new", "noparse", "http500"])  # all retried; ids that failed to parse go behind the untried ones
 
     def test_first_sample_id_walled_yesterday_is_the_first_request_today(self):
         self.sample(["first", "second"])
         (self.d / "watch.log").write_text("2026-10-19 first wall 0 0 0\n")
         self.run_(self.opener(self.ok()), max_n=1)
         self.assertEqual([u.rsplit("=", 1)[1] for u in self.urls], ["first"])
+
+    def test_persistent_bad_ids_do_not_block_the_queue_and_are_skipped_after_three(self):
+        self.sample(["bad1", "bad2", "good1", "good2"])
+        bad = (200, "https://www.youtube.com/watch?v=x", "<html>empty</html>")
+
+        def op(url):
+            self.urls.append(url)
+            return bad if "bad" in url else self.ok()
+
+        def day(d):
+            self.urls.clear()
+            r = watch.fetch_run(60, 20, op, sleep=self.sleeps.append,
+                                now=lambda: datetime(2026, 10, d, 10, 0, tzinfo=timezone.utc))
+            return [u.rsplit("=", 1)[1] for u in self.urls], r
+        asked, r = day(20)
+        self.assertEqual(asked, ["bad1", "bad2"])  # day 1: nothing tried yet, sample order; 2 bad in a row -> stop
+        asked, r = day(21)
+        self.assertEqual(asked, ["good1", "good2", "bad1", "bad2"])  # untried ids first, failed ones behind them
+        self.assertEqual(r["fetched"], 2)
+        asked, r = day(22)
+        self.assertEqual(asked, ["bad1", "bad2"])  # third failure for both
+        asked, r = day(23)
+        self.assertEqual(asked, [])  # skipped after 3 noparse lines
+        self.assertEqual(r["skipped"], ["bad1", "bad2"])
+
+    def test_skipped_ids_are_named_in_the_stop_message(self):
+        self.sample(["bad", "a", "b"])
+        (self.d / "watch.log").write_text("".join("2026-10-1%d bad noparse 5 0 0\n" % i for i in (7, 8, 9)))
+        bad = (200, "https://www.youtube.com/watch?v=x", "<html>empty</html>")
+        r = self.run_(self.opener(bad))  # a and b both fail -> stop
+        self.assertEqual(r["skipped"], ["bad"])
+        self.assertIn("bad", r["stopped"])
+        self.assertEqual([u.rsplit("=", 1)[1] for u in self.urls], ["a", "b"])
+
+    def test_http5xx_counts_like_noparse_but_wall_and_neterr_do_not_demote(self):
+        self.sample(["w", "n", "h", "z"])
+        (self.d / "watch.log").write_text("2026-10-19 w wall 0 0 0\n2026-10-19 n neterr 0 0 0\n2026-10-19 h http503 0 0 0\n")
+        self.run_(self.opener(self.ok()))
+        self.assertEqual([u.rsplit("=", 1)[1] for u in self.urls], ["w", "n", "z", "h"])  # only h (http5xx) moves back
 
     def test_stop_file_blocks_everything(self):
         self.sample(["v1"])

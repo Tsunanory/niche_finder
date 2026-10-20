@@ -393,11 +393,21 @@ def _utc(now):
     return now().astimezone(timezone.utc)
 
 
-def _used_today(today):
-    """Every log line dated today counts toward the cap, whatever its status (a timed-out request may have reached
-    YouTube). Resume is separate: only a stored watch/<id>.json marks a page done."""
+MAX_HARD = 3  # an id with this many noparse / http5xx log lines is skipped (it never parses; do not burn requests on it)
+
+
+def _read_log(today):
+    """(lines dated today, {id: noparse/http5xx lines}). Every line of today counts toward the cap, whatever its status
+    (a timed-out request may have reached YouTube). Resume is separate: only a stored watch/<id>.json marks a page done."""
+    used, hard = 0, {}
     log = DATA_DIR / "watch.log"
-    return sum(l.split()[0] == today for l in log.read_text().splitlines() if l.split()) if log.exists() else 0
+    for line in (log.read_text().splitlines() if log.exists() else []):
+        f = line.split()
+        if len(f) >= 3:
+            used += f[0] == today
+            if f[2] == "noparse" or re.fullmatch(r"http5\d\d", f[2]):  # wall / neterr / other 4xx are not "never parses"
+                hard[f[1]] = hard.get(f[1], 0) + 1
+    return used, hard
 
 
 def _write_json(path, obj):
@@ -425,12 +435,14 @@ def fetch_run(max_n, cap, opener=http_get, sleep=time.sleep, now=lambda: datetim
     """Fetch up to max_n pages, never more than cap per UTC day (counted from watch.log), never past a stop signal."""
     today = _utc(now).strftime("%Y-%m-%d")
     stop_file, out = DATA_DIR / "YT_STOP", {"fetched": 0, "stopped": None}
-    used = _used_today(today)
+    used, hard = _read_log(today)
     with open(DATA_DIR / "watch_sample.csv", encoding="utf-8", newline="") as f:
-        todo = [r for r in sorted(csv.DictReader(f), key=lambda r: int(r["priority"]))
-                if not (DATA_DIR / "watch" / (r["video_id"] + ".json")).exists()]  # wall/noparse/httpNNN/neterr stay retryable
+        rows = [r for r in csv.DictReader(f) if not (DATA_DIR / "watch" / (r["video_id"] + ".json")).exists()]  # stored = done
+    skipped = [r["video_id"] for r in rows if hard.get(r["video_id"], 0) >= MAX_HARD]
+    # priority tiers stay; inside a tier untried ids go before ids that failed to parse (stable sort = sample order)
+    todo = sorted((r for r in rows if r["video_id"] not in skipped), key=lambda r: (int(r["priority"]), hard.get(r["video_id"], 0)))
     budget = min(max_n, cap - used)
-    out.update(used_today=used, cap=cap, left_in_sample=len(todo))
+    out.update(used_today=used, cap=cap, left_in_sample=len(todo), skipped=skipped)
     bad = 0
     for i, r in enumerate(todo[:max(budget, 0)]):
         if i:
@@ -483,6 +495,8 @@ def fetch_run(max_n, cap, opener=http_get, sleep=time.sleep, now=lambda: datetim
             if bad >= 2:
                 out["stopped"] = "two bad pages in a row (last: %s)" % word
                 break
+    if skipped and out["stopped"]:
+        out["stopped"] += "; skipped after %d noparse/http5xx lines: %s" % (MAX_HARD, ", ".join(skipped))
     out["atoms_rows"] = build_atoms()  # also when nothing new was fetched
     return out
 
@@ -537,6 +551,8 @@ def cmd_run(a):
     r = fetch_run(a.max, a.cap, curl_get if a.client == "curl" else http_get)
     print("fetched %(fetched)d; counted today %(used_today)d of cap %(cap)d before this run; %(left_in_sample)d pages left in "
           "watch_sample.csv; atoms rows %(atoms_rows)d" % r)
+    if r["skipped"]:
+        print("SKIPPED (%d noparse/http5xx lines each, not asked again): %s" % (MAX_HARD, ", ".join(r["skipped"])))
     if r["stopped"]:
         print("STOPPED:", r["stopped"])
     return 0
