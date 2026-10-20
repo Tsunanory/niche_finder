@@ -6,9 +6,11 @@
 
 Exit codes: 0 ok · 1 broken rule card / failed check · 2 unknown lane, channel or argument.
 """
+import argparse
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 # Duplicated on purpose (02-contracts.md §1): no shared module.
@@ -17,6 +19,14 @@ RULES_DIR = Path(__file__).resolve().parent.parent / "rules"
 
 FACETS = ("sound", "visual", "edit", "thumbnail", "title", "description", "length", "cadence",
           "season", "function", "positioning", "channel")  # §7
+# §6 axis vocabulary (extend only via the lead).
+SEASON = ("new_year", "new_years_eve", "mlk_day", "valentines", "presidents_day", "st_patricks", "easter", "mothers_day",
+          "memorial_day", "fathers_day", "juneteenth", "july_4th", "summer", "back_to_school", "labor_day", "autumn",
+          "halloween", "thanksgiving", "black_friday", "winter", "christmas_eve", "christmas", "hanukkah", "kwanzaa", "spring")
+FUNCTION = ("sleep", "study", "reading", "work_focus", "driving", "relax", "morning_coffee", "late_night", "rain_cozy",
+            "cooking", "workout", "meditation_yoga", "date_night", "party", "gaming", "cleaning", "spa_massage", "baby_sleep")
+MOOD = ("calm", "sad", "romantic", "sensual", "dark", "dreamy", "happy", "uplifting", "nostalgic", "energetic",
+        "playful_slow", "mysterious", "epic")
 STATUS_RANK = {"owner_rule": 0, "supported": 1, "hypothesis": 2, "rejected": 3}
 CONF_RANK = {"high": 0, "medium": 1, "low": 2}
 OPPOSITE = {"increase": "decrease", "decrease": "increase", "include": "exclude", "exclude": "include"}
@@ -252,3 +262,33 @@ def build_pack(lane, channel, tags, rules_dir, data_dir):
         "modules": modules,
         "gaps": gaps + pgaps,
     }
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--lane", help="decision_group id (02-contracts.md section 3)")
+    ap.add_argument("--channel", help="channel id: use portraits/<id>.json instead of the lane portrait")
+    ap.add_argument("--season", choices=SEASON)
+    ap.add_argument("--function", choices=FUNCTION)
+    ap.add_argument("--mood", choices=MOOD)
+    ap.add_argument("--rules", default=str(RULES_DIR), help="rule cards folder (default: rulebase/rules)")
+    a = ap.parse_args(argv)
+    if not a.lane:
+        ap.error("--lane is required")
+    if a.channel and not re.fullmatch(r"[A-Za-z0-9_-]+", a.channel):
+        ap.error("--channel must be a plain channel id")
+    try:
+        out = build_pack(a.lane, a.channel, {"season": a.season, "function": a.function, "mood": a.mood},
+                         a.rules, DATA_DIR)
+    except UsageError as e:
+        print(f"pack.py: {e}", file=sys.stderr)
+        return 2
+    except (CardError, ValueError) as e:  # ValueError = unreadable portrait JSON
+        print(f"pack.py: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(out, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

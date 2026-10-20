@@ -296,6 +296,42 @@ class TestPortrait(Base):
             self.build(channel="UCmissing")
 
 
+class TestCli(Base):
+    def run_cli(self, *args):
+        env = dict(os.environ, RULEBASE_DATA=str(self.data))
+        return subprocess.run([sys.executable, PACK, "--rules", str(self.rules), *args],
+                              capture_output=True, text=True, env=env)
+
+    def test_unknown_facet_exits_1(self):
+        self.put(id="R-bogus-0001", facet="bogus")
+        r = self.run_cli("--lane", "lane_a")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("bogus", r.stderr)
+
+    def test_unknown_lane_exits_2_with_the_list(self):
+        r = self.run_cli("--lane", "nope")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("lane_a", r.stderr)
+        self.assertIn("lane_b", r.stderr)
+
+    def test_bad_arguments_exit_2(self):
+        for args in (["--lane", "lane_a", "--season", "foo"], ["--lane", "lane_a", "--channel", "../x"], []):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_cli(*args).returncode, 2)
+
+    def test_ok_run_prints_the_target(self):
+        self.put(id="R-season-0001", facet="season", tags=["christmas"])
+        r = self.run_cli("--lane", "lane_a", "--season", "christmas", "--mood", "calm")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["target"], {"lane": "lane_a", "channel": None, "season": "christmas",
+                                         "function": None, "mood": "calm"})
+        self.assertEqual(out["modules"]["season"], ["R-season-0001"])
+
+    def test_help_works(self):
+        self.assertEqual(self.run_cli("--help").returncode, 0)
+
+
 class TestBrokenCards(Base):
     def test_duplicate_id(self):
         self.put(id="R-sound-0001")
