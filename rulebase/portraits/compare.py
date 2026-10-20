@@ -17,15 +17,38 @@ from itertools import combinations, product
 import portrait
 from portrait import DATA_DIR, LEAF_KEYS, LEAF_SOURCE, leaves
 
-# contract §3 "Known limits", copied verbatim into the head of every compare file
-KNOWN_LIMITS = (
-    "survivor set (110 of 385 Sheet channels never fetched → no failing-channel control group); views are cumulative, "
-    "not the owner's keyword-relative VPH; 99.4 % of uploads are from 2026-07-01..10-15 (Jul 626, Aug 3,265, Sep 5,320, "
-    "Oct 2,800), so no prior-year or winter/spring curve; season words with data in titles: christmas 334, autumn 250, "
-    "summer 210, halloween 76, winter 17 — valentines, thanksgiving, st_patricks, mothers_day, memorial_day, july_4th, "
-    "labor_day, hanukkah = 0 (rules on them are hypotheses with no corpus n); 1–12 channels per lane except out_of_ta "
-    "(32) and electronic_dance (19); no lo-fi lane, no dance-R&B lane; tracklists only on 22.5 % of eligible videos "
-    "(9 of 212 in bedroom_dark_rnb).")
+# contract §6 season vocabulary (duplicated on purpose; only used to name the tags that have no video)
+SEASONS = ("new_year new_years_eve mlk_day valentines presidents_day st_patricks easter mothers_day memorial_day "
+           "fathers_day juneteenth july_4th summer back_to_school labor_day autumn halloween thanksgiving black_friday "
+           "winter christmas_eve christmas hanukkah kwanzaa spring").split()
+
+
+def known_limits(vs):
+    """Contract §3 'Known limits' with every countable number computed from the table (the contract's own counts came
+    from a cruder regex than S1's axis lists)."""
+    el = [v for v in vs if v["eligible"] == 1]
+    months = Counter(v["published"].strftime("%Y-%m") for v in vs if v["published"])
+    recent = sum(c for m, c in months.items() if m >= "2026-07")
+    season = Counter(t for v in el for t in set(v["season"]))
+    lanes = defaultdict(set)
+    for v in vs:
+        lanes[v["lane"]].add(v["channel_id"])
+    sizes = sorted(len(c) for c in lanes.values())
+    big = max(lanes, key=lambda ln: (len(lanes[ln]), ln))
+    chap = sum(v["has_chapters"] == 1 for v in el)
+    bed = [v for v in el if v["lane"] == "bedroom_dark_rnb"]
+    return (
+        "survivor set (110 of 385 Sheet channels never fetched → no failing-channel control group); views are "
+        "cumulative, not the owner's keyword-relative VPH; uploads by publish month: "
+        + ", ".join(f"{m} {c}" for m, c in sorted(months.items()))
+        + f" ({recent}/{len(vs)} uploads from 2026-07 on), so no prior-year or winter/spring curve; season tags found "
+        "in titles of eligible videos: "
+        + (", ".join(f"{t} {season[t]}" for t in sorted(season, key=lambda t: (-season[t], t))) or "none")
+        + "; no eligible video tagged: " + ", ".join(t for t in SEASONS if not season[t])
+        + " (rules on those are hypotheses with no corpus n); "
+        f"channels per lane: smallest {sizes[0]}, median {sizes[len(sizes) // 2]}, largest {sizes[-1]} ({big}); "
+        f"no lo-fi lane, no dance-R&B lane; tracklists (≥ 3 timestamp lines) on {chap}/{len(el)} eligible videos"
+        f" ({len(bed) and sum(v['has_chapters'] == 1 for v in bed)}/{len(bed)} in bedroom_dark_rnb).")
 
 
 def wilson(k, n, z=1.96):
@@ -118,7 +141,7 @@ def head(ctx, title, lane=None):
               "premiere = live-metadata proxy.", "", "Sources used:"]
     lines += [f"- atoms_{k}.csv: {s['rows']:,} rows, mtime {s['mtime']}" for k, s in ctx["sources"].items()]
     lines += ["", "† = leaf comes from a non-meta atom file: provisional until W2 re-runs. `—` = no source rows.",
-              "", f"Known limits: {KNOWN_LIMITS}", "", "---", ""]
+              "", f"Known limits (counts computed from atoms_meta.csv): {known_limits(ctx['all'])}", "", "---", ""]
     return "\n".join(lines)
 
 

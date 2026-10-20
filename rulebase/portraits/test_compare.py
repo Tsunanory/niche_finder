@@ -422,6 +422,30 @@ class TestKeywords(CompareBase):
             self.assertRegex(ln, r"\d+/\d+", ln)
 
 
+class TestKnownLimits(CompareBase):
+    def test_counts_come_from_the_table_not_from_the_contract_text(self):
+        meta = [mk("a1", "A", season="autumn", has_chapters=1), mk("a2", "A", season="autumn;christmas"),
+                mk("b1", "B", lane="L2", age=40), mk("b2", "B", lane="L2", age=45, season="halloween", eligible=0),
+                mk("c1", "C", lane="bedroom_dark_rnb", has_chapters=1)]
+        write_atoms(self.dir, meta)
+        videos, _ = portrait.load_table(self.dir)
+        text = compare.known_limits(videos)
+        self.assertIn("survivor set", text)
+        self.assertIn("autumn 2", text)
+        self.assertIn("christmas 1", text)
+        self.assertNotIn("halloween", text.split("no eligible video tagged:")[0])  # b2 is not eligible
+        self.assertIn("valentines", text.split("no eligible video tagged:")[1])
+        self.assertIn("2026-08 1, 2026-09 4", text)       # as-of 10-15: b2 (45 d) is 08-31, b1 (40 d) and three 15-d videos in Sep
+        self.assertIn("2/4 eligible videos", text)                                 # has_chapters on a1 and c1; b2 not eligible
+        self.assertIn("1/1 in bedroom_dark_rnb", text)
+        self.assertIn("channels per lane: smallest 1", text)
+
+    def test_head_prints_the_computed_limits(self):
+        text = compare.render_split_hit(self.ctx([mk("a1", "A", views=20000, season="autumn")]), "L1")
+        self.assertIn("Known limits (counts computed from atoms_meta.csv):", text)
+        self.assertNotIn("christmas 334", text)                                    # the old contract text is gone
+
+
 class TestCli(CompareBase):
     def run_cli(self, *args, uploads=None):
         cmd = [sys.executable, str(Path(compare.__file__)), "--no-check", *args]
