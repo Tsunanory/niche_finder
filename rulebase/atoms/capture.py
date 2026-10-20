@@ -2,15 +2,19 @@
 DORMANT functionality (owner decision 2026-10-20: real capture runs on a server later): built and proven offline only.
 
   python3 rulebase/atoms/capture.py sample            # build DATA_DIR/capture_sample.csv (offline, prints the §3 expected values)
-  python3 rulebase/atoms/capture.py run --go <machine> [--max N]   # real capture: ONLY after the lead's "S4 pilot: <machine>"
+  RULEBASE_REMOTE_COLLECTOR=1 python3 rulebase/atoms/capture.py run --go <machine> [--max N]
+                                                      # real capture: ONLY on a remote collector, ONLY after the lead's "S4 pilot: <machine>"
   python3 rulebase/atoms/capture.py summary           # descriptive hit-vs-partner tables from the written atoms
 
+OWNER RULE 2026-10-21: no YouTube access from this Mac or ANY device on the home network (his own channel will live here). `run`
+exits 3 unless RULEBASE_REMOTE_COLLECTOR=1 AND the hostname is not a home-network name (denylist + any *.lan / *.local);
+loopback URLs (the offline browser tests) are exempt. This is in addition to the --go gate.
 DATA_DIR = $RULEBASE_DATA, default the notes folder's data/ (contract §1); every subcommand refuses a DATA_DIR inside the owner's checkout.
 Rules baked in (master plan Global Constraints 3, 5, 6): no owner browser/profile/cookies; a fresh temp profile; YT_STOP is checked
 before every video and tripped on google.com/sorry, consent wall, 403, 429; <= 20 videos per UTC day; clips live in one temp dir
 that is removed in `finally`; frames stay in memory; the transcript is never printed, logged or saved.
 `run` needs only Pillow/numpy/Playwright here; BPM/key/tags run in a `uv run` subprocess (analyze_rb.py), lyrics via the whisper CLI:
-  RULEBASE_DATA=<dir> uv run --with pillow --with numpy --with playwright python rulebase/atoms/capture.py run --go <machine>
+  RULEBASE_REMOTE_COLLECTOR=1 uv run --with pillow --with numpy --with playwright python rulebase/atoms/capture.py run --go <machine>
 """
 import argparse
 import base64
@@ -21,6 +25,7 @@ import os
 import random
 import re
 import shutil
+import socket
 import sys
 import tempfile
 import statistics
@@ -33,6 +38,8 @@ from urllib.parse import urlparse
 DATA_DIR = Path(os.environ.get("RULEBASE_DATA", "/Users/tsunanory/Library/Application Support/Claude/side-session-notes/local_45b0899d-795b-48fd-99f0-72aedb2a3956/data"))
 ROOT = Path("/Users/tsunanory/Desktop/niche_finder")  # inputs, read-only (RULEBASE_ROOT is the skills' code root, not this)
 OWNER_CHECKOUT = Path("/Users/tsunanory/Desktop/niche_finder")  # no output may land here (hard-coded: the env cannot lift it)
+REMOTE_ENV = "RULEBASE_REMOTE_COLLECTOR"
+HOME_HOSTS = {"macbookair.lan", "tsunanory", "ivans-mac-mini.local", "bee"}  # the owner's devices (owner rule 2026-10-21)
 AS_OF = datetime(2026, 10, 15, 13, 30, tzinfo=timezone.utc)
 
 PILOT_LANES = ["bedroom_dark_rnb", "quiet_instrumental_reading", "coffee_neosoul_chill_rnb", "night_cozy_instrumental_jazz",
@@ -251,6 +258,28 @@ def check_data_dir():
         print(f"refusing to run: DATA_DIR {DATA_DIR} is inside {OWNER_CHECKOUT}; set RULEBASE_DATA to a folder outside it",
               file=sys.stderr)
         raise SystemExit(2)
+
+
+def collector_refusal(url):
+    """None if this machine may open `url`, else the reason. Owner rule 2026-10-21: no YouTube access from this Mac or any device
+    on the home network; only a remote collector (RULEBASE_REMOTE_COLLECTOR=1, not a home-network hostname). Loopback URLs
+    (the offline browser tests) are always fine: they cannot reach YouTube."""
+    if (urlparse(url).hostname or "") in ("127.0.0.1", "localhost", "::1"):
+        return None
+    if os.environ.get(REMOTE_ENV) != "1":
+        return f"{REMOTE_ENV}=1 is not set: capture runs only on a remote collector in another network"
+    host = socket.gethostname().strip().lower()
+    if not host or host in HOME_HOSTS or host.split(".")[0] in {h.split(".")[0] for h in HOME_HOSTS} or host.endswith((".lan", ".local")):
+        return f"this machine ({socket.gethostname() or 'unknown host'}) is on the home network"
+    return None
+
+
+def require_remote_collector(url):
+    why = collector_refusal(url)
+    if why:
+        print(f"refusing to open {urlparse(url).hostname or url}: {why}. Owner rule 2026-10-21: no YouTube access from this Mac or "
+              f"any device on the home network.", file=sys.stderr)
+        raise SystemExit(3)
 
 
 def is_wall_error(exc):
@@ -476,6 +505,7 @@ def process_video(page, row, analyze, url, check_signed_out=False, t_motion=None
     Clips live in ONE temp dir removed in `finally`; frames stay in memory; no transcript leaves the analyzer."""
     import audio_atoms
     import frames
+    require_remote_collector(url)  # defence in depth: no caller can navigate a home-network machine to YouTube
     vid, started = row["video_id"], _utc()
     tmp = tempfile.mkdtemp(prefix="s4clips-")
     try:
@@ -532,7 +562,9 @@ def process_video(page, row, analyze, url, check_signed_out=False, t_motion=None
 
 
 def cmd_run(args, analyze=None):
-    """The real capture. Exit codes: 0 done / nothing to do / cap reached, 2 no --go, 3 not signed out, 4 YT_STOP, 5 wall."""
+    """The real capture. Exit codes: 0 done / nothing to do / cap reached, 2 no --go (or DATA_DIR refused), 3 not a remote collector,
+    4 YT_STOP, 5 wall, 6 not signed out."""
+    require_remote_collector(args.base_url)
     if not args.go:
         print("waiting for owner: `run` needs --go <machine>, given only after the lead's message 'S4 pilot: <machine>'")
         return 2
@@ -563,7 +595,7 @@ def cmd_run(args, analyze=None):
                 status, stop = f"wall:{w}", 5
                 print(f"STOP: wall ({w}); YT_STOP written. Only the lead removes it.", file=sys.stderr)
             except SignedInError:
-                status, stop = "not_signed_out", 3
+                status, stop = "not_signed_out", 6
                 print("STOP: the page is not signed out", file=sys.stderr)
             except Exception as e:  # ponytail: the class name only; a message could echo page text
                 status = "error:" + type(e).__name__
@@ -661,7 +693,8 @@ def main(argv=None):
     m = sub.add_parser("summary", help="descriptive tables from the written atoms")
     m.add_argument("--out", help="also write the markdown to this file")
     m.set_defaults(fn=cmd_summary)
-    r = sub.add_parser("run", help="real capture of the sampled videos (only after the lead's go)")
+    r = sub.add_parser("run", help="real capture of the sampled videos: only on a remote collector (RULEBASE_REMOTE_COLLECTOR=1, "
+                       "not a home-network host; exit 3 otherwise) and only after the lead's go (--go)")
     r.add_argument("--go", metavar="MACHINE", help="required; the machine named in the lead's 'S4 pilot: <machine>'")
     r.add_argument("--max", type=int, default=DAILY_CAP, help="videos in this call (the UTC-day cap still applies)")
     r.add_argument("--base-url", default="https://www.youtube.com")
