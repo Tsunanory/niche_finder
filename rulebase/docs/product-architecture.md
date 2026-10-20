@@ -38,7 +38,7 @@ to YouTube stays manual; AI use = Yes on every video.
 renters' own API keys."* Default taken: **yes**. Reason: the rental question is legal, not technical (§4, §6 row 1),
 and B0–B3 do not need it.
 
-**Four findings that shape everything**
+**Five findings that shape everything**
 1. Split the product in two. **Generation** (cards, Suno pack, visuals, montage) needs *no Google key at all* and can be
    rented first. **Research** (the renter runs niche analyses with their own YouTube Data API key) is the part that
    collides with Developer Policies III.D.1.b/c, III.E.2.a, III.E.4.h — it goes last and only after Google answers.
