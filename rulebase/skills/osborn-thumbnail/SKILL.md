@@ -17,7 +17,7 @@ testing one rule card, plus candidate cards in facet `thumbnail`. Everything you
 
 ## Run
 1. Input: a lane id or `niche:<slug>`. Read every `owner_rule` card first (not negotiable, below). `null` in a portrait = not measured, never zero.
-2. Describe the baseline from `facets_hit.thumbnail` beside `facets.thumbnail` (with the leaf n) and what the top thumbnails share. Check whether two levers move together in the sample (say so; a variant must separate them).
+2. Describe the baseline from `facets_hit.thumbnail` beside `facets.thumbnail` (with the leaf n) and what the top thumbnails share. **If those thumbnail leaves are all `null` (the thumbnail atoms were not built yet), stop before the briefs:** write only the header, the asks table and *Data needs* (which atom, which collector), say "no baseline - nothing to vary", and write no cards. Check whether two levers move together in the sample (say so; a variant must separate them).
 3. Run the ten lenses (`references/lenses.md`). Every lens is used or parked with a reason.
 4. Write the variants file in the exact shape of `references/variant-brief.md`: header, asks table, baseline, control C0, N briefs, lens log, *Rejected but interesting*, *Data needs*.
 5. One candidate card per tested lever (`facet: thumbnail`, `hypothesis`, `low`, `osborn: <lens>`, numeric `n` from the files, a `test`); validate until exit 0.

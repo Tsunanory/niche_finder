@@ -22,6 +22,8 @@
    "audio": 0
   },
   "n_channels": 5,
+  "n_hit_channels": 3,
+  "n_channels_all": 5,
   "facets": {
    "sound": {
     "vocal_label": null,
@@ -178,66 +180,240 @@
   },
   "n": {
    "facets": {
-    "visual.static_share": 55,
-    "visual.static_proxy_share": 55,
-    "visual.visual_kind_top": 55,
-    "visual.cuts_per_min": 55,
-    "visual.animated_share": 55,
-    "visual.persona_label": 55,
-    "thumbnail.red_share_median": 55,
-    "thumbnail.palette_top": 55,
-    "thumbnail.text_share": 55,
-    "thumbnail.layout_top": 55,
-    "thumbnail.reuse_inside": 55,
-    "thumbnail.reuse_cross_group": 55,
-    "title.len_median": 55,
-    "title.year_share": 55,
-    "title.templates": 55,
-    "length.duration_median_min": 55,
-    "length.duration_iqr_min": 55,
-    "cadence.uploads_per_week": 55,
-    "cadence.weekday_mode": 55,
-    "cadence.hour_mode_utc": 55,
-    "axes.base": 55,
-    "axes.season": 55,
-    "axes.function": 55,
-    "axes.mood": 55,
-    "engagement.heat_intro_drop_median": 55,
-    "engagement.heat_peak_rel_median": 55,
-    "engagement.likes_per_1k": 55,
-    "engagement.comments_per_1k": 55,
-    "engagement.premiere_share": 55
+    "visual.static_share": {
+     "videos": 55,
+     "channels": 5
+    },
+    "visual.static_proxy_share": {
+     "videos": 55,
+     "channels": 5
+    },
+    "visual.visual_kind_top": {
+     "videos": 55,
+     "channels": 5
+    },
+    "visual.cuts_per_min": {
+     "videos": 55,
+     "channels": 5
+    },
+    "visual.animated_share": {
+     "videos": 55,
+     "channels": 5
+    },
+    "visual.persona_label": {
+     "videos": 55,
+     "channels": 5
+    },
+    "thumbnail.red_share_median": {
+     "videos": 55,
+     "channels": 5
+    },
+    "thumbnail.palette_top": {
+     "videos": 55,
+     "channels": 5
+    },
+    "thumbnail.text_share": {
+     "videos": 55,
+     "channels": 5
+    },
+    "thumbnail.layout_top": {
+     "videos": 55,
+     "channels": 5
+    },
+    "thumbnail.reuse_inside": {
+     "videos": 55,
+     "channels": 5
+    },
+    "thumbnail.reuse_cross_group": {
+     "videos": 55,
+     "channels": 5
+    },
+    "title.len_median": {
+     "videos": 55,
+     "channels": 5
+    },
+    "title.year_share": {
+     "videos": 55,
+     "channels": 5
+    },
+    "title.templates": {
+     "videos": 55,
+     "channels": 5
+    },
+    "length.duration_median_min": {
+     "videos": 55,
+     "channels": 5
+    },
+    "length.duration_iqr_min": {
+     "videos": 55,
+     "channels": 5
+    },
+    "cadence.uploads_per_week": {
+     "videos": 55,
+     "channels": 5
+    },
+    "cadence.weekday_mode": {
+     "videos": 55,
+     "channels": 5
+    },
+    "cadence.hour_mode_utc": {
+     "videos": 55,
+     "channels": 5
+    },
+    "axes.base": {
+     "videos": 55,
+     "channels": 5
+    },
+    "axes.season": {
+     "videos": 55,
+     "channels": 5
+    },
+    "axes.function": {
+     "videos": 55,
+     "channels": 5
+    },
+    "axes.mood": {
+     "videos": 55,
+     "channels": 5
+    },
+    "engagement.heat_intro_drop_median": {
+     "videos": 55,
+     "channels": 5
+    },
+    "engagement.heat_peak_rel_median": {
+     "videos": 55,
+     "channels": 5
+    },
+    "engagement.likes_per_1k": {
+     "videos": 55,
+     "channels": 5
+    },
+    "engagement.comments_per_1k": {
+     "videos": 55,
+     "channels": 5
+    },
+    "engagement.premiere_share": {
+     "videos": 55,
+     "channels": 5
+    }
    },
    "facets_hit": {
-    "visual.static_share": 17,
-    "visual.static_proxy_share": 17,
-    "visual.visual_kind_top": 17,
-    "visual.cuts_per_min": 17,
-    "visual.animated_share": 17,
-    "visual.persona_label": 17,
-    "thumbnail.red_share_median": 17,
-    "thumbnail.palette_top": 17,
-    "thumbnail.text_share": 17,
-    "thumbnail.layout_top": 17,
-    "thumbnail.reuse_inside": 17,
-    "thumbnail.reuse_cross_group": 17,
-    "title.len_median": 17,
-    "title.year_share": 17,
-    "title.templates": 17,
-    "length.duration_median_min": 17,
-    "length.duration_iqr_min": 17,
-    "cadence.uploads_per_week": 17,
-    "cadence.weekday_mode": 17,
-    "cadence.hour_mode_utc": 17,
-    "axes.base": 17,
-    "axes.season": 17,
-    "axes.function": 17,
-    "axes.mood": 17,
-    "engagement.heat_intro_drop_median": 17,
-    "engagement.heat_peak_rel_median": 17,
-    "engagement.likes_per_1k": 17,
-    "engagement.comments_per_1k": 17,
-    "engagement.premiere_share": 17
+    "visual.static_share": {
+     "videos": 17,
+     "channels": 3
+    },
+    "visual.static_proxy_share": {
+     "videos": 17,
+     "channels": 3
+    },
+    "visual.visual_kind_top": {
+     "videos": 17,
+     "channels": 3
+    },
+    "visual.cuts_per_min": {
+     "videos": 17,
+     "channels": 3
+    },
+    "visual.animated_share": {
+     "videos": 17,
+     "channels": 3
+    },
+    "visual.persona_label": {
+     "videos": 17,
+     "channels": 3
+    },
+    "thumbnail.red_share_median": {
+     "videos": 17,
+     "channels": 3
+    },
+    "thumbnail.palette_top": {
+     "videos": 17,
+     "channels": 3
+    },
+    "thumbnail.text_share": {
+     "videos": 17,
+     "channels": 3
+    },
+    "thumbnail.layout_top": {
+     "videos": 17,
+     "channels": 3
+    },
+    "thumbnail.reuse_inside": {
+     "videos": 17,
+     "channels": 3
+    },
+    "thumbnail.reuse_cross_group": {
+     "videos": 17,
+     "channels": 3
+    },
+    "title.len_median": {
+     "videos": 17,
+     "channels": 3
+    },
+    "title.year_share": {
+     "videos": 17,
+     "channels": 3
+    },
+    "title.templates": {
+     "videos": 17,
+     "channels": 3
+    },
+    "length.duration_median_min": {
+     "videos": 17,
+     "channels": 3
+    },
+    "length.duration_iqr_min": {
+     "videos": 17,
+     "channels": 3
+    },
+    "cadence.uploads_per_week": {
+     "videos": 17,
+     "channels": 3
+    },
+    "cadence.weekday_mode": {
+     "videos": 17,
+     "channels": 3
+    },
+    "cadence.hour_mode_utc": {
+     "videos": 17,
+     "channels": 3
+    },
+    "axes.base": {
+     "videos": 17,
+     "channels": 3
+    },
+    "axes.season": {
+     "videos": 17,
+     "channels": 3
+    },
+    "axes.function": {
+     "videos": 17,
+     "channels": 3
+    },
+    "axes.mood": {
+     "videos": 17,
+     "channels": 3
+    },
+    "engagement.heat_intro_drop_median": {
+     "videos": 17,
+     "channels": 3
+    },
+    "engagement.heat_peak_rel_median": {
+     "videos": 17,
+     "channels": 3
+    },
+    "engagement.likes_per_1k": {
+     "videos": 17,
+     "channels": 3
+    },
+    "engagement.comments_per_1k": {
+     "videos": 17,
+     "channels": 3
+    },
+    "engagement.premiere_share": {
+     "videos": 17,
+     "channels": 3
+    }
    }
   }
  }
