@@ -21,7 +21,7 @@ import capture
 
 try:
     import playwright  # noqa: F401
-    HAVE_BROWSER = Path("/Applications/Google Chrome.app").exists()
+    HAVE_BROWSER = Path("/Applications/Google Chrome.app").exists() and bool(shutil.which("ffmpeg"))
 except ImportError:
     HAVE_BROWSER = False
 

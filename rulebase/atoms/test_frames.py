@@ -53,6 +53,7 @@ def pan_seq(n=60, step=4):
     return [wide[:, step * t: step * t + W] for t in range(n)]
 
 
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
 class FramesOnVideos(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
