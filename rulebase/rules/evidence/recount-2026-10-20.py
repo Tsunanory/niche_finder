@@ -1,5 +1,6 @@
 # S5 recount (2026-10-20): lane hit rates per 02-contracts.md section 3, by channel_id through classification-272.csv.
-# Reads inputs only (never runs a project script). Channels are printed as letters (A = most hits in the lane): no handles/titles.
+# Reads inputs only (never runs a project script). Channels are printed without handles/titles: letters A.. = REPLICABLE channels of the lane
+# (target + ai_original) ordered by hits; N1.. = non-replicable channels of the lane (shown for completeness, never counted in REPLICABLE rows).
 # usage: python3 -I rulebase/rules/evidence/recount-2026-10-20.py > rulebase/rules/evidence/recount-2026-10-20.txt
 import collections
 import csv
@@ -50,9 +51,17 @@ def lane_block(lane, top_n=0):
         b[1] += r["h"]
         b[2] += r["prem"]
         b[3] = r["rep"]
-    order = sorted(by.items(), key=lambda x: (-x[1][1], -x[1][0]))
-    for i, (c, (n, h, p, rp)) in enumerate(order):
-        print(f"  CHANNEL {chr(65 + i)}: hits {h} of window {n}; premiere-proxy {p}; replicable {'yes' if rp else 'no'}")
+    order = sorted(by.items(), key=lambda x: (not x[1][3], -x[1][1], -x[1][0]))
+    names, a, nr = {}, 0, 0
+    for c, v in order:
+        if v[3]:
+            names[c] = chr(65 + a)
+            a += 1
+        else:
+            nr += 1
+            names[c] = f"N{nr}"
+    for c, (n, h, p, rp) in order:
+        print(f"  CHANNEL {names[c]}: hits {h} of window {n}; premiere-proxy {p}; replicable {'yes' if rp else 'no'}")
     if top_n:
         n_top = sum(v[0] for _, v in order[:top_n])
         h_top = sum(v[1] for _, v in order[:top_n])

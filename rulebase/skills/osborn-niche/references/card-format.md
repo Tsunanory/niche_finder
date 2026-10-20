@@ -44,12 +44,14 @@ comment; `evidence:` is the only block list with `source`, `n`, `metric` per ite
 
 Ids and validation (`CARDS` = the candidate-cards folder named at run time; default `$DATA_DIR/osborn/<lane>-cards`):
 - Next id: `python3 "$RULEBASE_ROOT/rulebase/rules/index.py" --rules "$CARDS" --base "$RULEBASE_ROOT/rulebase/rules" [--base <sibling candidate folder> ...] --next-id <facet>`.
-  It counts the candidate folder, the real rule base and every extra `--base` (pass the candidate folders of other lanes so parallel runs do not collide). Ids stay provisional: the lead renumbers at promotion. It returns the same id until the card file exists, so write each
+  It counts the candidate folder, the real rule base and every extra `--base` (pass the current candidate folders `$DATA_DIR/osborn/*-cards`, not scratch or old test copies, so parallel runs collide less; the validator still catches a clash only afterwards). Ids stay provisional: the lead renumbers at promotion. It returns the same id until the card file exists, so write each
   card file before asking for the next id.
 - Validate the batch: `python3 "$RULEBASE_ROOT/rulebase/rules/index.py" --rules "$CARDS" --base "$RULEBASE_ROOT/rulebase/rules" --no-write`
   (exit 0 = valid; otherwise it prints the failing file and why). `--base` lets `conflicts` name cards of the real rule base.
   A run is not finished until this exits 0.
 - Never write into `$RULEBASE_ROOT/rulebase/rules/` or the installed skill folder; the lead promotes candidates after review.
+
+Evidence from your own recount outside the repo: write the source as `DATA_DIR/<path under the data folder>:<line or range>` (e.g. `DATA_DIR/osborn/jazz-recount.txt:27-30`); at promotion the lead copies the file to `rulebase/rules/evidence/` and fixes the cites. A count the `n` grammar cannot express (e.g. 2 premiere-free videos outside one channel) goes in as a bare integer N, with what it counts in the `metric` text.
 
 A `test` on the owner's own channel compares views (or views per day) at the same age per arm, not `hit` (10,000 views at 7-30 days is out of reach for a new channel).
 
