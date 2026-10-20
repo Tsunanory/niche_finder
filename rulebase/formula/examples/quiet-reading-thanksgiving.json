@@ -1,0 +1,255 @@
+{
+ "note": "FIXTURE EXAMPLE — not real data (synthetic rule cards and portrait from rulebase/formula/fixtures)",
+ "lane": "quiet_instrumental_reading",
+ "tags": [
+  "thanksgiving",
+  "reading"
+ ],
+ "jobs": [
+  {
+   "job": "suno_track",
+   "n": 1,
+   "prompt": "quiet instrumental piano, calm home evening, soft piano lead, sparse strings, warm acoustic pad, instrumental only, steady volume, 66 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0004",
+    "R-sound-0006",
+    "R-season-0001",
+    "R-function-0001",
+    "R-sound-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 2,
+   "prompt": "quiet instrumental piano, calm home evening, soft piano lead, sparse strings, instrumental only, steady volume, 62 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0004",
+    "R-season-0001",
+    "R-function-0001",
+    "R-sound-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 3,
+   "prompt": "quiet instrumental piano, calm home evening, soft piano lead, warm acoustic pad, instrumental only, steady volume, 58 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0004",
+    "R-sound-0006",
+    "R-season-0001",
+    "R-function-0001",
+    "R-sound-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 4,
+   "prompt": "quiet instrumental piano, calm home evening, soft piano lead, sparse strings, instrumental only, steady volume, 68 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0004",
+    "R-season-0001",
+    "R-function-0001",
+    "R-sound-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 5,
+   "prompt": "quiet instrumental piano, calm home evening, soft piano lead, sparse strings, warm acoustic pad, instrumental only, steady volume, 60 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0004",
+    "R-sound-0006",
+    "R-season-0001",
+    "R-function-0001",
+    "R-sound-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 6,
+   "prompt": "quiet instrumental piano, calm home evening, soft piano lead, warm acoustic pad, instrumental only, steady volume, 64 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0004",
+    "R-sound-0006",
+    "R-season-0001",
+    "R-function-0001",
+    "R-sound-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 7,
+   "prompt": "quiet instrumental piano, calm home evening, soft piano lead, sparse strings, instrumental only, steady volume, 57 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0004",
+    "R-season-0001",
+    "R-function-0001",
+    "R-sound-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 8,
+   "prompt": "quiet instrumental piano, calm home evening, soft piano lead, sparse strings, warm acoustic pad, instrumental only, steady volume, 70 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0004",
+    "R-sound-0006",
+    "R-season-0001",
+    "R-function-0001",
+    "R-sound-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 9,
+   "prompt": "quiet instrumental piano, calm home evening, soft piano lead, warm acoustic pad, instrumental only, steady volume, 63 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0004",
+    "R-sound-0006",
+    "R-season-0001",
+    "R-function-0001",
+    "R-sound-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 10,
+   "prompt": "quiet instrumental piano, calm home evening, soft piano lead, sparse strings, instrumental only, steady volume, 59 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0004",
+    "R-season-0001",
+    "R-function-0001",
+    "R-sound-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 11,
+   "prompt": "quiet instrumental piano, calm home evening, soft piano lead, sparse strings, warm acoustic pad, instrumental only, steady volume, 67 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0004",
+    "R-sound-0006",
+    "R-season-0001",
+    "R-function-0001",
+    "R-sound-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 12,
+   "prompt": "quiet instrumental piano, calm home evening, soft piano lead, warm acoustic pad, instrumental only, steady volume, 56 BPM, C major\nLyrics box: [Intro] [Verse] [Interlude] [Verse] [Outro]\nExclude: drums, vocals, lyrics, sudden peaks",
+   "rule_ids": [
+    "R-sound-0004",
+    "R-sound-0006",
+    "R-season-0001",
+    "R-function-0001",
+    "R-sound-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "cover",
+   "n": 1,
+   "prompt": "16:9 stylised illustration, an autumn kitchen evening at dusk, one lit candle on a wooden table beside a steaming tea cup and a folded linen cloth, warm window light, palette of warm sand beige, walnut brown and deep umber, no people, no text, no logo",
+   "rule_ids": [
+    "R-visual-0004",
+    "R-visual-0001"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "loop",
+   "n": 1,
+   "prompt": "from the cover still, locked camera, only subtle motion (candle flame flicker, thin steam rising from the tea cup), seamless 30 s",
+   "rule_ids": [
+    "R-visual-0002"
+   ],
+   "depends_on": [
+    "cover:1"
+   ]
+  },
+  {
+   "job": "thumbnail",
+   "n": 1,
+   "prompt": "Subject: one object, the lit candle on the kitchen table. Layout: center. Palette: warm (#d9c3a5, #7a5c3e, #2b2118). Text: \"Quiet Evening\", 2 large words, no swearing. Test variant (hypothesis, proxy for CTR): red-dominant, red share >= 0.30. Variants: «Осборн-превью»",
+   "rule_ids": [
+    "R-thumbnail-0004",
+    "R-thumbnail-0003",
+    "R-title-0001"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "titles",
+   "n": 1,
+   "prompt": "1. A Quiet Evening Before Thanksgiving | Gentle Piano for Reading\n2. One Candle in the Autumn Kitchen | Soft Piano for Reading Before Thanksgiving\n3. Warm Window Light on a Thanksgiving Evening | Quiet Piano for Reading\n4. A Quiet Autumn Kitchen at Dusk | Gentle Piano for Reading, Thanksgiving Week\n5. The Last Slow Pages Before Thanksgiving | Soft Piano for Reading",
+   "rule_ids": [
+    "R-title-0002",
+    "R-title-0003",
+    "R-title-0004",
+    "R-title-0001"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "description",
+   "n": 1,
+   "prompt": "Soft instrumental piano for reading through a calm evening before Thanksgiving.\n\nChapters (planned times):\n0:00 First Candle\n4:50 Window Light\n9:40 Kitchen Hush\n14:30 Warm Tea\n19:20 Folded Linen\n24:10 Slow Steam\n29:00 Late Page\n33:50 Amber Hour\n38:40 Quiet Table\n43:30 Open Book\n48:20 Soft Dusk\n53:10 Last Page\n\nMusic made with AI (Suno); visuals made with AI tools.",
+   "rule_ids": [
+    "R-description-0001",
+    "R-description-0002",
+    "R-channel-0001"
+   ],
+   "depends_on": [
+    "suno_track:1",
+    "suno_track:2",
+    "suno_track:3",
+    "suno_track:4",
+    "suno_track:5",
+    "suno_track:6",
+    "suno_track:7",
+    "suno_track:8",
+    "suno_track:9",
+    "suno_track:10",
+    "suno_track:11",
+    "suno_track:12"
+   ]
+  },
+  {
+   "job": "montage_spec",
+   "n": 1,
+   "prompt": "Order: tracks 1-12 as listed, each planned 4:50, total 58:00. Crossfades: slow 3-4 s between tracks, no hard cuts. Visual: cover still with the 30 s seamless loop repeated under the whole mix. Export: 1920x1080, loudness -14 LUFS on the video mix only, original Suno files unmodified.",
+   "rule_ids": [
+    "R-edit-0001",
+    "R-length-0001",
+    "R-visual-0002"
+   ],
+   "depends_on": [
+    "loop:1",
+    "suno_track:1",
+    "suno_track:2",
+    "suno_track:3",
+    "suno_track:4",
+    "suno_track:5",
+    "suno_track:6",
+    "suno_track:7",
+    "suno_track:8",
+    "suno_track:9",
+    "suno_track:10",
+    "suno_track:11",
+    "suno_track:12"
+   ]
+  }
+ ]
+}

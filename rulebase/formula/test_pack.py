@@ -486,6 +486,27 @@ class TestFixtures(unittest.TestCase):
         self.assertEqual((out["portrait"]["source"], out["portrait"]["n_channels"]), ("facets", 1))
 
 
+class TestExamples(unittest.TestCase):
+    CASES = {"quiet-reading-thanksgiving": ("quiet_instrumental_reading", {"season": "thanksgiving", "function": "reading"}),
+             "bedroom-rnb-valentines": ("bedroom_dark_rnb", {"season": "valentines", "mood": "sensual"})}
+
+    def test_both_example_sheets_pass_the_checker_against_the_fixture_pack(self):
+        for name, (lane, tags) in self.CASES.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                pack_path = Path(tmp) / "pack.json"
+                pack_path.write_text(json.dumps(pack.build_pack(lane, None, tags, FIX / "rules", FIX)))
+                md = HERE / "examples" / f"{name}.md"
+                self.assertEqual(pack.check_problems(md, pack_path), [])
+                self.assertIn("FIXTURE EXAMPLE — not real data", md.read_text().splitlines()[1])
+                sheet = json.loads(md.with_suffix(".json").read_text())
+                self.assertEqual(sheet["tags"], [v for v in tags.values()])
+                self.assertIn("FIXTURE EXAMPLE", sheet.get("note", ""))
+
+    def test_examples_hold_no_artist_name_from_the_pressure_scenarios(self):
+        for path in (HERE / "examples").glob("*"):
+            self.assertNotRegex(path.read_text().lower(), r"einaudi|eilish", path.name)
+
+
 class TestBrokenCards(Base):
     def test_duplicate_id(self):
         self.put(id="R-sound-0001")

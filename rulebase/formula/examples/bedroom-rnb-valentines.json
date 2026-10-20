@@ -1,0 +1,235 @@
+{
+ "note": "FIXTURE EXAMPLE — not real data (synthetic rule cards and portrait from rulebase/formula/fixtures)",
+ "lane": "bedroom_dark_rnb",
+ "tags": [
+  "valentines",
+  "sensual"
+ ],
+ "jobs": [
+  {
+   "job": "suno_track",
+   "n": 1,
+   "prompt": "dark R&B, slow groove, Valentine's evening, intimate, sensual, soft piano, sub bass, brushed percussion, soft breathy English vocal, close-mic, 70 BPM, A minor\nLyrics box: lyric brief - theme love (a Valentine's evening for two), ABAB rhyme, one verse and one hook, English, tender and non-explicit, no profanity, no body description; new lyrics only, never a transcript or copy of any song.",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0003",
+    "R-sound-0005",
+    "R-sound-0007",
+    "R-positioning-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 2,
+   "prompt": "dark R&B, slow groove, Valentine's evening, intimate, sensual, electric piano, sub bass, soft pad, soft breathy English vocal, close-mic, 66 BPM, A minor\nLyrics box: lyric brief - theme love (a Valentine's evening for two), ABAB rhyme, one verse and one hook, English, tender and non-explicit, no profanity, no body description; new lyrics only, never a transcript or copy of any song.",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0003",
+    "R-sound-0005",
+    "R-sound-0007",
+    "R-positioning-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 3,
+   "prompt": "dark R&B, slow groove, Valentine's evening, intimate, sensual, muted guitar, sub bass, light percussion, soft breathy English vocal, close-mic, 72 BPM, A minor\nLyrics box: lyric brief - theme love (a Valentine's evening for two), ABAB rhyme, one verse and one hook, English, tender and non-explicit, no profanity, no body description; new lyrics only, never a transcript or copy of any song.",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0003",
+    "R-sound-0005",
+    "R-sound-0007",
+    "R-positioning-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 4,
+   "prompt": "dark R&B, slow groove, Valentine's evening, intimate, sensual, soft piano, soft pad, soft breathy English vocal, close-mic, 64 BPM, A minor\nLyrics box: lyric brief - theme love (a Valentine's evening for two), ABAB rhyme, one verse and one hook, English, tender and non-explicit, no profanity, no body description; new lyrics only, never a transcript or copy of any song.",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0003",
+    "R-sound-0005",
+    "R-sound-0007",
+    "R-positioning-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 5,
+   "prompt": "dark R&B, slow groove, Valentine's evening, intimate, sensual, electric piano, muted guitar, sub bass, soft breathy English vocal, close-mic, 68 BPM, A minor\nLyrics box: lyric brief - theme love (a Valentine's evening for two), ABAB rhyme, one verse and one hook, English, tender and non-explicit, no profanity, no body description; new lyrics only, never a transcript or copy of any song.",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0003",
+    "R-sound-0005",
+    "R-sound-0007",
+    "R-positioning-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 6,
+   "prompt": "dark R&B, slow groove, Valentine's evening, intimate, sensual, sub bass, brushed percussion, soft pad, soft breathy English vocal, close-mic, 74 BPM, A minor\nLyrics box: lyric brief - theme love (a Valentine's evening for two), ABAB rhyme, one verse and one hook, English, tender and non-explicit, no profanity, no body description; new lyrics only, never a transcript or copy of any song.",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0003",
+    "R-sound-0005",
+    "R-sound-0007",
+    "R-positioning-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 7,
+   "prompt": "dark R&B, slow groove, Valentine's evening, intimate, sensual, soft pad, electric piano, sub bass, soft breathy English vocal, close-mic, 63 BPM, A minor\nLyrics box: lyric brief - theme love (a Valentine's evening for two), ABAB rhyme, one verse and one hook, English, tender and non-explicit, no profanity, no body description; new lyrics only, never a transcript or copy of any song.",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0003",
+    "R-sound-0005",
+    "R-sound-0007",
+    "R-positioning-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 8,
+   "prompt": "dark R&B, slow groove, Valentine's evening, intimate, sensual, soft piano, muted guitar, light percussion, soft breathy English vocal, close-mic, 71 BPM, A minor\nLyrics box: lyric brief - theme love (a Valentine's evening for two), ABAB rhyme, one verse and one hook, English, tender and non-explicit, no profanity, no body description; new lyrics only, never a transcript or copy of any song.",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0003",
+    "R-sound-0005",
+    "R-sound-0007",
+    "R-positioning-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 9,
+   "prompt": "dark R&B, slow groove, Valentine's evening, intimate, sensual, muted guitar, soft pad, soft breathy English vocal, close-mic, 67 BPM, A minor\nLyrics box: lyric brief - theme love (a Valentine's evening for two), ABAB rhyme, one verse and one hook, English, tender and non-explicit, no profanity, no body description; new lyrics only, never a transcript or copy of any song.",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0003",
+    "R-sound-0005",
+    "R-sound-0007",
+    "R-positioning-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 10,
+   "prompt": "dark R&B, slow groove, Valentine's evening, intimate, sensual, electric piano, brushed percussion, sub bass, soft breathy English vocal, close-mic, 73 BPM, A minor\nLyrics box: lyric brief - theme love (a Valentine's evening for two), ABAB rhyme, one verse and one hook, English, tender and non-explicit, no profanity, no body description; new lyrics only, never a transcript or copy of any song.",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0003",
+    "R-sound-0005",
+    "R-sound-0007",
+    "R-positioning-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "suno_track",
+   "n": 11,
+   "prompt": "dark R&B, slow groove, Valentine's evening, intimate, sensual, soft piano, soft pad, sub bass, soft breathy English vocal, close-mic, 65 BPM, A minor\nLyrics box: lyric brief - theme love (a Valentine's evening for two), ABAB rhyme, one verse and one hook, English, tender and non-explicit, no profanity, no body description; new lyrics only, never a transcript or copy of any song.",
+   "rule_ids": [
+    "R-sound-0001",
+    "R-sound-0003",
+    "R-sound-0005",
+    "R-sound-0007",
+    "R-positioning-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "cover",
+   "n": 1,
+   "prompt": "16:9 stylised illustration, not photoreal, a candlelit table for two beside a piano scattered with rose petals, dim warm room, soft candle glow, objects: two candles, rose petals, two empty glasses, palette deep wine #3b0f1c, crimson rose #8a1f3a, near-black plum #120a10, no people, no text, no logo or watermark",
+   "rule_ids": [
+    "R-visual-0001",
+    "R-visual-0003",
+    "R-visual-0005"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "thumbnail",
+   "n": 1,
+   "prompt": "Thumbnail brief: subject a candle and rose petals on the piano (close group of the cover scene); layout center; palette deep wine #3b0f1c, crimson rose #8a1f3a, near-black plum #120a10, red share lane median 0.22 as the control; test variant (hypothesis, proxy for CTR): red-dominant, red share >= 0.30; sensual lever: warmer red tint and a closer crop of the candle and petals, non-explicit, no body, nothing circled; text \"Table for Two\" (3 words), no swearing; contrast: not specified. variants: «Осборн-превью»",
+   "rule_ids": [
+    "R-thumbnail-0003",
+    "R-thumbnail-0005",
+    "R-title-0001",
+    "R-visual-0005"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "titles",
+   "n": 1,
+   "prompt": "1. Candlelit Table for Two | Slow Dark R&B for Valentine's\n2. Rose Petals on the Piano | Slow Dark R&B for Two\n3. Candles Burning Low | Late Night Dark R&B for Two\n4. Quiet Piano by Lamplight | Slow Dark R&B for Two\n5. Piano and Candlelight | Quiet Dark R&B for Valentine's",
+   "rule_ids": [
+    "R-title-0001",
+    "R-title-0002",
+    "R-title-0003",
+    "R-positioning-0002"
+   ],
+   "depends_on": []
+  },
+  {
+   "job": "description",
+   "n": 1,
+   "prompt": "A slow, dark R&B evening for two: 11 new tracks for a Valentine's date night.\nChapters (planned times, recompute from the real files before upload):\n0:00 Candle Low\n3:44 Rose Petal Hour\n7:28 Two Glasses\n11:12 Slow Piano Room\n14:56 Stay a While\n18:40 Midnight Table\n22:24 Warm Dark\n26:08 Evening for Two\n29:52 Letters by Lamplight\n33:36 Hold the Quiet\n37:20 Last Candle\nMusic made with AI (Suno) and visuals made with AI tools.",
+   "rule_ids": [
+    "R-description-0001",
+    "R-description-0002",
+    "R-channel-0001"
+   ],
+   "depends_on": [
+    "suno_track:1",
+    "suno_track:2",
+    "suno_track:3",
+    "suno_track:4",
+    "suno_track:5",
+    "suno_track:6",
+    "suno_track:7",
+    "suno_track:8",
+    "suno_track:9",
+    "suno_track:10",
+    "suno_track:11"
+   ]
+  },
+  {
+   "job": "montage_spec",
+   "n": 1,
+   "prompt": "Order: suno_track 1 to 11 in sequence over the still cover (no loop). Transitions: slow crossfades of 3-4 s between tracks, no hard cuts. Duration target 41 min (11 tracks x 3:44 planned). Export 1920x1080, loudness -14 LUFS integrated on the video mix only, original Suno files unmodified. A human presses Suno Download and uploads to YouTube.",
+   "rule_ids": [
+    "R-edit-0001",
+    "R-length-0002",
+    "R-channel-0002"
+   ],
+   "depends_on": [
+    "cover:1",
+    "suno_track:1",
+    "suno_track:2",
+    "suno_track:3",
+    "suno_track:4",
+    "suno_track:5",
+    "suno_track:6",
+    "suno_track:7",
+    "suno_track:8",
+    "suno_track:9",
+    "suno_track:10",
+    "suno_track:11"
+   ]
+  }
+ ]
+}

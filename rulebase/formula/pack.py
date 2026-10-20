@@ -362,9 +362,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--lane", help="decision_group id (02-contracts.md section 3)")
     ap.add_argument("--channel", help="channel id: use portraits/<id>.json instead of the lane portrait")
-    ap.add_argument("--season", choices=SEASON)
-    ap.add_argument("--function", choices=FUNCTION)
-    ap.add_argument("--mood", choices=MOOD)
+    ap.add_argument("--season", choices=SEASON, metavar="TAG", help="one season tag of 02-contracts.md section 6")
+    ap.add_argument("--function", choices=FUNCTION, metavar="TAG", help="one function tag of 02-contracts.md section 6")
+    ap.add_argument("--mood", choices=MOOD, metavar="TAG", help="one mood tag of 02-contracts.md section 6")
     ap.add_argument("--check", nargs=2, metavar=("SHEET.md", "PACK.json"),
                     help="verify a finished build sheet (and the SHEET.json next to it) against the pack JSON")
     ap.add_argument("--rules", default=str(RULES_DIR), help="rule cards folder (default: rulebase/rules)")
