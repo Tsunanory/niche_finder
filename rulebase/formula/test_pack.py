@@ -236,6 +236,66 @@ class TestAdsafety(Base):
         self.assertEqual(self.build()["modules"]["adsafety"], ["R-sound-0001", "R-title-0001"])
 
 
+class TestPortrait(Base):
+    def lane_file(self, hits, channels=3, **extra):
+        p = {"lane": "lane_a", "hits": hits, "n_channels": channels, "as_of": "2026-10-15T13:30:00Z",
+             "coverage": {"meta": 1},
+             "facets": {"sound": {"bpm_median": 70}, "visual": {"static_share": 0.5}},
+             "facets_hit": {"sound": {"bpm_median": 64}, "visual": {"static_share": 0.9}},
+             "n": {"facets": {"sound.bpm_median": 90}, "facets_hit": {"sound.bpm_median": 40}}}
+        p.update(extra)
+        (self.data / "portraits_lane.json").write_text(json.dumps({"lane_a": p}))
+
+    def test_forty_hits_three_channels_uses_facets_hit(self):
+        self.lane_file(40, 3)
+        po = self.build()["portrait"]
+        self.assertEqual((po["source"], po["n_hit_videos"], po["n_channels"]), ("facets_hit", 40, 3))
+        self.assertEqual(po["sound"]["bpm_median"], 64)
+        self.assertEqual(po["n"]["sound.bpm_median"], 40)
+        self.assertEqual(po["as_of"], "2026-10-15T13:30:00Z")
+        self.assertFalse(any(g.startswith("no hit-based portrait") for g in self.build()["gaps"]))
+
+    def test_five_hits_falls_back_to_facets_with_the_exact_gap(self):
+        self.lane_file(5, 3)
+        out = self.build()
+        self.assertEqual(out["portrait"]["source"], "facets")
+        self.assertEqual(out["portrait"]["sound"]["bpm_median"], 70)
+        self.assertEqual(out["portrait"]["n"]["sound.bpm_median"], 90)
+        self.assertIn("no hit-based portrait: n_hit_videos=5", out["gaps"])
+
+    def test_hits_from_two_channels_is_not_enough(self):
+        self.lane_file(40, 4, hit_channels=2)
+        out = self.build()
+        self.assertEqual(out["portrait"]["source"], "facets")
+        self.assertIn("no hit-based portrait: n_hit_videos=40", out["gaps"])
+
+    def test_all_null_facet_is_a_gap(self):
+        self.lane_file(5, 3, facets={"sound": {"bpm_median": None, "key_top": None}, "visual": {"static_share": 0.5}})
+        gaps = self.build()["gaps"]
+        self.assertIn("portrait: facet sound has no data", gaps)
+        self.assertNotIn("portrait: facet visual has no data", gaps)
+
+    def test_known_lane_without_portrait_is_a_gap_not_a_crash(self):
+        (self.data / "portraits_lane.json").write_text(json.dumps({"lane_b": {}}))
+        out = self.build()
+        self.assertEqual(out["portrait"], {"source": "none"})
+        self.assertIn("no portrait for lane lane_a", out["gaps"])
+        self.assertIn("portraits_lane.json not found: no portrait numbers", pack.build_pack(
+            "lane_a", None, {}, self.rules, self.data / "nowhere")["gaps"])
+
+    def test_channel_portrait_is_read_from_portraits_dir(self):
+        (self.data / "portraits").mkdir()
+        ch = {"channel_id": "UCx", "lane": "lane_b", "hits": 60, "facets": {"sound": {"bpm_median": 55}},
+              "facets_hit": {"sound": {"bpm_median": 50}}, "n": {"facets": {"sound.bpm_median": 12}}}
+        (self.data / "portraits" / "UCx.json").write_text(json.dumps(ch))
+        out = self.build(channel="UCx")
+        po = out["portrait"]
+        self.assertEqual((po["source"], po["n_channels"], po["sound"]["bpm_median"]), ("facets", 1, 55))
+        self.assertTrue(any("lane_b" in g and "lane_a" in g for g in out["gaps"]))
+        with self.assertRaises(pack.UsageError):
+            self.build(channel="UCmissing")
+
+
 class TestBrokenCards(Base):
     def test_duplicate_id(self):
         self.put(id="R-sound-0001")

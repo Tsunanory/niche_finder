@@ -180,12 +180,38 @@ def _read_json(path):
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
+PORTRAIT_FACETS = ("sound", "visual", "thumbnail", "title", "length", "cadence", "axes", "engagement")  # §5
+
+
 def portrait_block(lane, channel, lane_portraits, data_dir):
-    if lane_portraits is None:
+    """§8 portrait: --channel -> portraits/<cid>.json, else portraits_lane.json[lane]; (block, gaps)."""
+    gaps = []
+    if channel:
+        p = _read_json(Path(data_dir) / "portraits" / f"{channel}.json")
+        if p is None:
+            raise UsageError(f"no portrait for channel {channel!r} in {Path(data_dir) / 'portraits'}")
+        if p.get("lane") not in (None, lane):
+            gaps.append(f"channel portrait lane {p['lane']!r} differs from --lane {lane!r}")
+    elif lane_portraits is None:
         return {"source": "none"}, ["portraits_lane.json not found: no portrait numbers"]
-    if lane not in lane_portraits:
+    elif lane not in lane_portraits:
         return {"source": "none"}, [f"no portrait for lane {lane}"]
-    return {"source": "none"}, ["portrait not implemented"]
+    else:
+        p = lane_portraits[lane]
+    hits = p.get("hits") if isinstance(p.get("hits"), int) else None
+    chans = p.get("hit_channels", p.get("n_channels"))
+    # §8: facets_hit only with >= 30 hit videos from >= 3 channels (a one-channel portrait never qualifies).
+    use_hit = (hits is not None and isinstance(chans, int) and hits >= 30 and chans >= 3
+               and isinstance(p.get("facets_hit"), dict))
+    src = "facets_hit" if use_hit else "facets"
+    if not use_hit:
+        gaps.append(f"no hit-based portrait: n_hit_videos={hits or 0}")
+    blocks = p.get(src) or {}
+    gaps += [f"portrait: facet {f} has no data" for f in PORTRAIT_FACETS
+             if not any(v is not None for v in (blocks.get(f) or {}).values())]
+    return {"source": src, "n_hit_videos": hits, "n_channels": 1 if channel else p.get("n_channels"),
+            "as_of": p.get("as_of"), "coverage": p.get("coverage"), "n": (p.get("n") or {}).get(src) or {},
+            **blocks}, gaps
 
 
 def build_pack(lane, channel, tags, rules_dir, data_dir):
