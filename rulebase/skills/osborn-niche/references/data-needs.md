@@ -1,6 +1,6 @@
 # data-needs.md - template and the starter relevance matrix
 
-The run writes `DATA_DIR/osborn/<lane>-data-needs.md` with exactly these two tables, in this order. This is the
+The run writes `$DATA_DIR/osborn/<lane>-data-needs.md` with exactly these two tables, in this order. This is the
 data-collection method built on the go: the questions you could not answer decide what to collect next, and the
 matrix judges every atom for the niche family you are in and for the others.
 

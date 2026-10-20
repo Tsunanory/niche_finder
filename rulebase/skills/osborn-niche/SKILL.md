@@ -9,14 +9,14 @@ Osborn's ten lenses turn a niche's atoms into testable channel rules. Output: ca
 a data-needs file. Everything you need is in this folder; no other skill is called.
 
 ## Paths
-- `RULEBASE_ROOT` = the checkout that holds `rulebase/` (the lead sets it at install). If it is unset or `rulebase/rules/INDEX.md` is missing, stop and say so.
+- `RULEBASE_ROOT` = the checkout that holds `rulebase/` (the lead sets it at install). If it is unset or `$RULEBASE_ROOT/rulebase/rules/INDEX.md` is missing, stop and say so.
 - `DATA_DIR` = env `RULEBASE_DATA`, else `/Users/tsunanory/Library/Application Support/Claude/side-session-notes/local_45b0899d-795b-48fd-99f0-72aedb2a3956/data`.
 - Reads: `$DATA_DIR/portraits_lane.json`, `$DATA_DIR/compare/*`, `$RULEBASE_ROOT/rulebase/rules/INDEX.md` and the cards. Self-test: set `DATA_DIR` to a folder in `references/fixtures/` (SYNTHETIC data).
 - Writes: `$DATA_DIR/osborn/<lane>-ranked.md`, `<lane>-data-needs.md` (lane slug: `niche:x` becomes `niche-x`); candidate cards to the path given at run time (default `$DATA_DIR/osborn/<lane>-cards/`). Never into the rules folder or this skill folder.
 - Validator and ids: `python3 "$RULEBASE_ROOT/rulebase/rules/index.py"` - commands in `references/card-format.md`.
 
 ## Run
-1. Input: a lane id (see `rulebase/rules/lanes.txt`) or `niche:<slug>`. Open the lane's portrait: `null` = not measured, never zero.
+1. Input: a lane id (see `$RULEBASE_ROOT/rulebase/rules/lanes.txt`) or `niche:<slug>`. Open the lane's portrait: `null` = not measured, never zero.
 2. Read every `owner_rule` card first. They are not negotiable (below).
 3. Channel-ops filter on every idea, replacing a startup filter: one person can make it weekly (Suno + one image or loop, at most about 2 long uploads a week); inside the owner rules; not templated or repetitive content (each video its own scene and music); testable on the atoms or on the owner's own channel.
 4. Run all ten lenses (`references/lenses.md`): 3-6 niche questions each, every answer `A: ... [file/leaf, n]` or `UNKNOWN: needs <atom>`. Combine = rows of `compare/intersections.csv` labelled `amplifies`.

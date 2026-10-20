@@ -9,7 +9,7 @@ Osborn's ten lenses applied to the thumbnail only. Output: N variation briefs (d
 testing one rule card, plus candidate cards in facet `thumbnail`. Everything you need is in this folder; no other skill is called.
 
 ## Paths
-- `RULEBASE_ROOT` = the checkout that holds `rulebase/` (the lead sets it at install). If it is unset or `rulebase/rules/INDEX.md` is missing, stop and say so.
+- `RULEBASE_ROOT` = the checkout that holds `rulebase/` (the lead sets it at install). If it is unset or `$RULEBASE_ROOT/rulebase/rules/INDEX.md` is missing, stop and say so.
 - `DATA_DIR` = env `RULEBASE_DATA`, else `/Users/tsunanory/Library/Application Support/Claude/side-session-notes/local_45b0899d-795b-48fd-99f0-72aedb2a3956/data`.
 - Reads: `$DATA_DIR/portraits_lane.json` (`facets.thumbnail`, `facets_hit.thumbnail`, `n.*`), `$DATA_DIR/atoms_thumb.csv`, `$DATA_DIR/atoms_meta.csv`, `$DATA_DIR/top_thumbnails.txt` (video ids), `$DATA_DIR/compare/*`, the rule base (`$RULEBASE_ROOT/rulebase/rules/INDEX.md` and cards); cached images `$DATA_DIR/thumbs/<id>.jpg` only if they exist - view them locally, never fetch. Self-test: set `DATA_DIR` to a folder in `references/fixtures/` (SYNTHETIC data).
 - Writes: `$DATA_DIR/osborn/<lane>-thumbnail-variants.md` (lane slug: `niche:x` becomes `niche-x`); candidate cards to the path given at run time (default `$DATA_DIR/osborn/<lane>-cards/`). Never into the rules folder or this skill folder.

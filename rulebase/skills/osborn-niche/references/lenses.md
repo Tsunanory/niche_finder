@@ -6,7 +6,7 @@ number. Leaf paths below are the portrait shape of the contract: `facets.<block>
 `facets_hit.<block>.<key>` (hit videos only); `n.facets.<block>.<key>` holds the count behind each leaf; `null` = not
 measured. A lane portrait, `compare/intersections.csv` and `compare/lane-<lane>-hit.md` are the inputs.
 
-Read first: the owner_rule cards in `rulebase/rules/INDEX.md`. A lens answer that breaks one is not a card; it goes to
+Read first: the owner_rule cards in `$RULEBASE_ROOT/rulebase/rules/INDEX.md`. A lens answer that breaks one is not a card; it goes to
 "Rejected but interesting" with the rule it breaks.
 
 Question tags: **(music)** needs a sound atom - for a non-music niche, rewrite it to voice or ambience (see `data-needs.md`).

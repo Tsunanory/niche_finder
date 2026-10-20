@@ -7,7 +7,7 @@ prop) - then write `lever: [none]` in the card and add the element to the data-n
 
 Baseline values come from `portraits_lane.json[lane].facets_hit.thumbnail` (hit videos) beside `facets.thumbnail` (all),
 `n.facets_hit.thumbnail.<key>` gives the count behind each leaf, `null` means not measured. Look at the lane's top
-thumbnails (`top_thumbnails.txt`; cached images under `DATA_DIR/thumbs/<id>.jpg` only if the file exists - read it
+thumbnails (`top_thumbnails.txt`; cached images under `$DATA_DIR/thumbs/<id>.jpg` only if the file exists - read it
 locally, never fetch it) before you write a brief.
 
 | # | Lens | Question for a thumbnail | Typical lever |

@@ -33,7 +33,7 @@ comment; `evidence:` is the only block list with `source`, `n`, `metric` per ite
 | Key | Allowed |
 |---|---|
 | `facet` | sound, visual, edit, thumbnail, title, description, length, cadence, season, function, positioning, channel |
-| `scope` | `any`; `music`; a lane id from `rulebase/rules/lanes.txt`; `niche:<slug>` for a non-music niche. Music-only atoms (bpm, key, vocals, lyrics) => `music` or a lane. A non-music niche => `any` or `niche:<slug>`, never `music`. |
+| `scope` | `any`; `music`; a lane id from `$RULEBASE_ROOT/rulebase/rules/lanes.txt`; `niche:<slug>` for a non-music niche. Music-only atoms (bpm, key, vocals, lyrics) => `music` or a lane. A non-music niche => `any` or `niche:<slug>`, never `music`. |
 | `tags` | season / function / mood tags of the fixed vocabulary; `[]` = applies regardless; required (non-empty) for facet `season` and `function` |
 | `lever` | atom column names (e.g. `red_share`, `static_proxy`, `bpm`, `loop_s`, `vocal_label`, `season`) or exactly `[none]` |
 | `direction` | increase, decrease, set, include, exclude |
