@@ -61,12 +61,16 @@ and B0–B3 do not need it.
 4. **The "add more eroticism" button is a money button.** Sexualised titles/thumbnails → *limited* ad earnings;
    arousing thumbnails → *no* ad earnings; image tools refuse or still bill. Design: a capped ladder (default cap L2)
    with a warning and a word list (§3.4).
-5. **YouTube-touching workers are a separate, dormant class on a server** (owner decision 2026-10-20; this Mac's IP
-   already met a 429 / `google.com/sorry`). One global `YT_STOP` file stops everything at the first wall, only a human
-   deletes it, no retry from another IP, never for tenants (§5.7). The job queue follows the contract's job ids and
-   `depends_on` (§5.5).
+5. **YouTube-touching workers run only on a remote server in another network — never on bee, the Mac, the Mac mini or any
+   home device** (owner rule 2026-10-21: his own channel will live on that network; this Mac already met a 429 /
+   `google.com/sorry`). They are a separate, dormant class: a guard refuses to run without `RULEBASE_REMOTE_COLLECTOR=1`
+   on a non-home hostname, one global `YT_STOP` file stops everything at the first wall, only a human deletes it, results
+   come back as pulled CSV files, never for tenants (§5.7). bee keeps bot, queue, ComfyUI and montage. The job queue follows
+   the contract's job ids and `depends_on` (§5.5).
 
-**Cost lines (read 2026-10-20):** B0 marginal cost $0 beyond the Suno plan the owner already pays for. One 10 s loop at
+**Cost lines (read 2026-10-20 / 2026-10-21):** B0 marginal cost $0 beyond the Suno plan the owner already pays for.
+The remote box for YouTube work is separate and **needs owner budget**: ≈ € 6/month for a Hetzner CX23 (EU only, shown
+"currently unavailable") up to $24/month for a DigitalOcean 4 GiB box; $0 while the class is dormant (§5.7). One 10 s loop at
 720p: Grok lite $0.30, Kling 3.0 $0.84, Hailuo 2.3-Fast $0.32, Seedance 2.0 Mini ≈ $0.76–0.80 (region-limited), local
 Wan/LTX $0 (speed unmeasured). A 1-hour video with 4 loops ≈ $1.2–3.4 with Grok lite, Hailuo, Seedance 2.0 Mini or
 Kling; more with the premium models.
@@ -97,7 +101,7 @@ flowchart LR
   suno["Suno website<br/>human logs in and presses Download"]
   api["Optional animation API<br/>Grok, Seedance, Kling, Hailuo"]
   yt["YouTube Studio<br/>manual upload"]
-  subgraph srv["Capture server: dormant, later, own IP, no logins"]
+  subgraph srv["Remote capture server: another network, dormant, own IP, no logins"]
     capw["yt-class workers<br/>watch page, thumbnails, capture"]
     wall["YT_STOP file<br/>first wall stops all"]
   end
@@ -118,12 +122,14 @@ flowchart LR
   user -. "pastes prompts, downloads songs" .-> suno
   suno -. "audio files" .-> files
   files -. "upload-ready folder" .-> yt
-  queue -. "yt jobs disabled until owner ENABLE" .-> capw
+  queue -. "job file over ssh, only after owner ENABLE" .-> capw
+  capw -. "CSV files pulled over ssh, no YouTube traffic home" .-> files
   capw --> wall
   capw -. "anonymous reads" .-> ytpub
 ```
 
 Why each box exists (ponytail check — one line each):
+
 | Box | Why it must exist | What replaces it if cut |
 |---|---|---|
 | Bot process | the only UI; buttons, whitelist, outbox | nothing |
@@ -135,7 +141,7 @@ Why each box exists (ponytail check — one line each):
 | GPU worker + one lock | LLM/diffusion/video encode must not overlap on the shared-memory Arc GPU [report] | — |
 | ComfyUI | picture and (later) clip generation only — 3 of ~20 steps [report] | ffmpeg-only motion for B0 |
 | Optional animation API | paid clip source, off by default | local Wan/LTX or ffmpeg motion |
-| Capture server (dormant) | the only place YouTube pages are read by a machine; own IP, no login, global stop file (§5.7); owner corpus only, never tenants | nothing in B0–B5; the rule base keeps using its stored data |
+| Remote capture server (dormant) | the **only** place YouTube pages are read by a machine — never bee or any home device (owner rule 2026-10-21); own IP in another network, no login, code guard, global stop file (§5.7); owner corpus only, never tenants | nothing in B0–B5; the rule base keeps using its stored data |
 
 **Boxes deliberately not drawn** (the factory report already rejected them [report] §3.4): FastAPI, Redis, Docker,
 Telegram webhook, tunnels, APScheduler, n8n, Telegram nodes inside ComfyUI, RSS. (An LLM controller on bee is a
@@ -291,6 +297,7 @@ and shows the warning on card v1. All wording is "may", as in the rule cards (R-
 none)") — the policy page does not promise an outcome.
 
 **Ladder behind the button `Thumbnail ▸ more sensual`:**
+
 | Level | Meaning | Warning shown on the raise | Policy effect |
 |---|---|---|---|
 | L0 | neutral | — (default) | none |
@@ -406,8 +413,9 @@ with the rules and the owner must say so.
 | (a) one bot, one process; per-tenant folder + SQLite file + secret slot; workers get the tenant dir as their only writable path | file-level; separate OS user per tenant is an upgrade | $0 | **recommended** |
 | (b) one bot token and process per tenant | process-level | N BotFather bots, N pollers | only if a tenant demands its own bot name |
 | (c) container/VM per tenant | strong | Docker was rejected in the factory report [report]; heavier on a Windows mini PC | no |
-| (d) VPS per tenant | strong | **needs owner budget** — Hetzner Cloud shared plans list "from € 5 / month" [read hetzner.com/cloud, 2026-10-20] per server; GPU work stays on bee, so a VPS could host only bot + queue and bee would pull jobs outbound | marked option, not recommended now |
+| (d) VPS per tenant | strong | **needs owner budget** — e.g. Hetzner CX23 € 5.99/month excl. VAT [read hetzner.com/cloud/cost-optimized, 2026-10-21] per server; GPU work stays on bee, so a VPS could host only bot + queue and bee would pull jobs outbound | marked option, not recommended now. (A *different* remote box, for YouTube-touching work only, is covered in §5.7.) |
 
+bee hosts the bot, queue, ComfyUI, montage and Suno prompt packs — **no YouTube traffic of any kind leaves bee** (§5.7).
 Layout (outside `~/Desktop` on the Mac because of the launchd TCC trap [report]):
 ```
 factory/                 (code, shared, read-only for tenants)
@@ -551,6 +559,7 @@ Common rules: cost shown on the card before Approve; **budget guard** per card (
 ### 5.3 Loop sources and what "Loopforge" is
 
 The name matches at least seven unrelated products (searched 2026-10-20):
+
 | Product | What it is | Fit |
 |---|---|---|
 | **loopforge.net** | web **audio** looper: upload one track (30 s–60 min), get 10 min–8 h audio or an MP4 with **your own still image**; 1 free render ≤ 1 h; 8 h / 4K are paid; files deleted after 24 h; "no animated scenes, pans or zooms"; the user keeps rights to Output, no guarantee about monetisation or Content ID; sign-in needed [read loopforge.net, /terms] | Does the same job as our ffmpeg concat/crossfade — **redundant**; useful only as a manual cross-check |
@@ -684,31 +693,85 @@ nothing below runs on a button either until Luna is reachable.
 Agents in the sense of the prompt ("prompts sent to agents that work in parallel") are, in B0–B3, plain **workers**
 claiming jobs; LLM agents are the B-parking-lot items.
 
-### 5.7 YouTube-touching workers: a server, dormant, stop on the first wall
+### 5.7 YouTube-touching workers: a remote server in another network only, dormant, stop on the first wall
 
-Owner decision 2026-10-20 (relayed by the lead): YouTube audio/frame capture will run on a **server later; dormant now**.
-The same day the first anonymous watch-page request from this Mac's IP got HTTP 429 / `google.com/sorry`. These workers
-are therefore designed for a server and for meeting a wall.
+**Owner rules.**
+1. 2026-10-20: YouTube audio/frame capture runs on a server later; dormant now.
+2. **2026-10-21, critical:** no YouTube access of any kind — watch pages, `i.ytimg.com`, audio/frame capture, `yt-dlp`, RSS,
+   `curl` probes — from the owner's Mac or **any device on his home network, including bee and the Mac mini**. His own
+   channel will live there; automated YouTube traffic from that network could get the channel flagged or removed. (On
+   2026-10-20 the first anonymous watch-page request from this Mac got HTTP 429 / `google.com/sorry`; `YT_STOP` stays in
+   place there.) Conservative reading used here: the owner's phone hotspot counts as the home network.
+
+So every YouTube-touching worker runs on a **remote server in a different network, which the owner picks and pays for**.
+**bee keeps all non-YouTube work** — bot, queue, ComfyUI, montage, Suno prompt packs — and never talks to YouTube.
 
 **Scope.** "YouTube-touching" = S2 thumbnails and auto-frames from `i.ytimg.com`, S3 anonymous watch-page reads, S4 capture
 (fresh headless browser, frames in memory, temporary audio clips). This is **corpus-building for the owner's rule base,
-not a tenant feature**: no `yt` job is ever created for a tenant, a tenant's key is never used by one, and the product's
-Research path (§4.3) uses the official API only. Developer Policies III.E.6 / III.I p.14 / III.E.1.a and the YouTube ToS
-still apply; the "capture, then delete" objection remains the owner's accepted risk (master decision 1) — these jobs stay
-`disabled` until his informed yes.
+not a tenant feature**: no `yt` job is ever created for a tenant and a tenant's key is never used by one. Developer
+Policies III.E.6 / III.I p.14 / III.E.1.a and the YouTube ToS still apply; the "capture, then delete" objection remains the
+owner's accepted risk (master decision 1) — these jobs stay `disabled` until his informed yes **and** a budgeted box.
+What the *product* does about YouTube: nothing from bee. The upload is a person using YouTube Studio on his own device; the
+card's evidence/reference links are url-buttons a person taps; the bot never fetches, embeds or caches YouTube media (not even
+a thumbnail URL passed to Telegram).
 
-| Requirement | Design |
+| Topic | Design |
 |---|---|
-| Machine | a server with **its own public IP**, ssh-only access from bee/the Mac; not the owner's daily Mac; **no Google or YouTube login anywhere on it**; **no YouTube Data API key on it** (a wall on this box then cannot be tied to the finder key — that link is unproven [report] but avoiding it costs nothing); dedicated OS user; browser profile created fresh by the worker and deleted after the run; the Suno profile lives on another machine/profile, never here |
-| Which server | **bee** (home IP, free, already the box for the bot and ComfyUI) · **priced VPS** (clean separate IP; Hetzner Cloud from about € 5/month [read hetzner.com/cloud, 2026-10-20 excerpt]; **needs owner budget**; datacenter IPs may be challenged more than home IPs — a hypothesis, unmeasured here) · Mac mini (**rejected**: another project's host, and it could not reach youtube.com — HTTP 000, master plan decision 1). Default: none chosen; the class stays dormant (D15) |
-| Dormant | every `yt` job ships `disabled`; no scheduler (constraint 5); enabled only by the owner's typed `ENABLE yt <N>` for one finite foreground run (`run --max N`, resume from disk, each Bash call under 10 minutes); one worker, concurrency 1; counter `yt_budget(day, class, used, cap)`; **caps are per class, not one number:** S3 watch pages 20/day until the owner sets a number (master decision 2); S4 capture = the owner's 10–20 videos/day (master decision 1); S2 CDN images (`i.ytimg.com`) have no daily cap — a finite run, S2 plans ≈ 12k requests ≈ 1.7 h — but obey the same stop file |
-| **Wall rule** | A wall = the first `google.com/sorry`, consent wall, HTTP 403 or 429 from `youtube.com` or `i.ytimg.com`. The worker writes **`YT_STOP`** in the server's data dir (one line: worker, UTC time, URL, status), stops and exits non-zero. **Every `yt` script checks the file before each request**; the dispatcher checks it before leasing any `yt` job and parks all queued `yt` jobs in `blocked_wall` (not `failed`, attempts unchanged). The bot alerts the owner once (direct HTTP). |
-| After a wall | nothing retries, rotates the IP, toggles a VPN, uses a proxy, stealth plugin or cloud browser, or solves a captcha. **Only a human deletes `YT_STOP`**, by hand, after deciding; no timer removes it. The next run after deletion starts with a one-video canary; a second wall → the file is written again and the owner is told the IP is burned |
+| **Placement** | The `yt` class exists only on the remote box. The queue on bee **never leases a `yt` job to a home worker**; it exports a job file and the box runs it (below). The box has **its own public IP in a different network**, no route into the home LAN, no login to anything Google/YouTube/Suno, **no YouTube Data API key** (a wall on this box then cannot be tied to the finder key — an unproven link [report] that costs nothing to avoid), a dedicated OS user, and a browser profile created fresh by the worker and deleted after each run. The Suno profile lives on bee, never here. |
+| **Which box** | The owner's choice and budget (D15). Options and list prices below. Mac mini, bee, the Mac, any home device: **forbidden**. Default: none chosen; the class stays dormant and costs nothing. |
+| **Code guard** | Every YouTube-touching script refuses to run unless `RULEBASE_REMOTE_COLLECTOR=1` **and** the hostname is not a home machine (sketch below). |
+| **Job in** | The owner types `ENABLE yt <class> <N>` on bee. bee writes one small `jobs/<run_id>.json` (class, list of `video_id`s from the corpus, cap, UTC time of the ENABLE; it expires after 24 h) and copies it to the box over ssh. The box refuses to start without a valid file. Direction is always **home → box**; the box never connects into the home network. |
+| **Results back** | The box writes `outbox/<run_id>/`: the atom CSVs (S2/S3/S4 contract shapes), `manifest.json` (file names, sha256, row counts, UTC start/end, guard host id, wall status) and a `run.log` without response bodies. bee **pulls** it over ssh (`rsync -a` or `scp`, a dedicated read-only key and an unprivileged account on the box), verifies the sha256, then a local script merges the CSVs into `DATA_DIR`. That ssh session carries **files only — no YouTube traffic**. After a verified pull the box deletes the run folder. |
+| **Forbidden plumbing** | No `ssh -D`/`-L`/`-R`, no SOCKS or HTTP proxy, no VPN or tunnel between home and the box, in either direction; home devices never browse YouTube *through* the box; the box is not a "proxy-like server" for anything. |
+| Dormant | every `yt` job ships `disabled`; no scheduler (constraint 5); one finite foreground run per ENABLE (`run --max N`, resume from disk, each shell call under 10 minutes); one worker, concurrency 1; `yt_budget(day, class, used, cap)`; **caps per class:** S3 watch pages 20/day until the owner sets a number (master decision 2); S4 capture the owner's 10–20 videos/day (master decision 1); S2 CDN images no daily cap — a finite run, S2 plans ≈ 12k requests ≈ 1.7 h — but the same stop file |
+| **Wall rule** | A wall = the first `google.com/sorry`, consent wall, HTTP 403 or 429 from `youtube.com` or `i.ytimg.com`. The worker writes **`YT_STOP`** in the box's data dir (one line: worker, UTC time, URL, status), stops and exits non-zero. **Every `yt` script checks the file before each request.** Before pushing any job, bee reads the box's stop file (`ssh box test -e …`, a file check, not YouTube traffic) and parks all queued `yt` jobs in `blocked_wall` (not `failed`; attempts unchanged). The bot alerts the owner once (direct HTTP). The **local** `YT_STOP` (from the Mac, 2026-10-20) stays where it is and keeps every home script refused; the box has its own file. |
+| After a wall | nothing retries, rotates the IP, toggles a VPN, uses a proxy, stealth plugin or cloud browser, or solves a captcha. **No script re-provisions a box to get a fresh IP** — that is IP rotation; a new box after a wall is the owner's explicit decision. **Only a human deletes `YT_STOP`**, by hand, after deciding; no timer removes it. The next run after deletion starts with a one-video canary; a second wall → file again, the owner is told the IP is burned. |
 | Not a wall | timeouts and 5xx are retried with backoff (max 3); only the wall conditions stop everything |
-| Data out | numbers only: CSV rows keyed by `video_id`; no media, no HTML, no transcript or lyric text (constraints 6, 8); temporary audio in one `mkdtemp` directory removed in `finally`; bee/the Mac **pull** the CSVs by ssh — the server holds no credentials for anything else |
-| Observability | `job_runs` + `yt_budget`; `/status` shows one line: `yt: dormant` · `yt: enabled 7/20` · `yt: WALL since <UTC time>` |
+| Data kept | numbers only: CSV rows keyed by `video_id`; no media, no HTML, no transcript or lyric text (constraints 6, 8); temporary audio in one `mkdtemp` directory removed in `finally`; cached thumbnails (S2) stay **on the box** and are deleted after 30 days (decision 4) — images never travel home |
+| Observability | `job_runs` + `yt_budget` on bee (mirrored from `manifest.json`); `/status` shows one line: `yt: dormant` · `yt: box ready` · `yt: enabled 7/20` · `yt: WALL since <UTC time>` |
 
-`# ponytail: a plain file is the stop flag — every script can read it, the dispatcher and a human can see it; no daemon.`
+**Cheapest suitable remote box — all "needs owner budget"** (list prices read 2026-10-21; VAT and tax not included unless a
+provider says so; hourly billing and "destroy after use" not verified today):
+
+| Box | Spec | List price | Fit for |
+|---|---|---|---|
+| Hetzner CX23 [read hetzner.com/cloud/cost-optimized] | 2 vCPU, 4 GB RAM, 40 GB NVMe, 20 TB traffic | **€ 5.99 / month**, excl. VAT; page lists **EU locations only** (NBG1, HEL1) and its button says "currently unavailable" | S2, S3 and S4 (4 GB is enough for Playwright + ffmpeg + librosa; a whisper step may need CX33) |
+| Hetzner CX33 | 4 vCPU, 8 GB, 80 GB | € 8.99 / month excl. VAT, EU only listed | S4 with comfortable headroom |
+| DigitalOcean Basic [read digitalocean.com/pricing/droplets] | 1 GiB / 1 vCPU / 25 GiB / 1,000 GiB transfer | **$6 / month** | S2 + S3 only (plain HTTP, no browser) — tight |
+| DigitalOcean Basic | 2 GiB / 1 vCPU / 50 GiB / 2,000 GiB | $12 / month | S2 + S3 comfortably |
+| DigitalOcean Basic | 4 GiB / 2 vCPU / 80 GiB / 4,000 GiB | $24 / month | S4 |
+Cheapest that fits all three classes on one box: **≈ € 6 / month (Hetzner CX23, EU only, availability to check)** or
+**$24 / month (DigitalOcean 4 GiB, region not read)**; the light classes alone: $6–12. **Dormant = no box = $0**; the
+cost starts only when the owner approves a box. Location matters: anonymous requests from EU addresses are commonly sent to
+a cookie-consent page, and the stop rule counts a consent wall as a wall — an EU box may therefore stop on its first
+request (known behaviour of YouTube, **not tested here**); US locations exist at Hetzner (Ashburn, Hillsboro) but their
+plans and prices are not on the pages I read. Datacenter IPs may also be challenged more than home IPs (hypothesis,
+unmeasured). Expect that the box may be walled at once; the answer is then "class stays dormant", never a workaround.
+
+**Code guard (design sketch, not run).** Duplicated at the top of `main()` of every script that touches a YouTube host
+(S2, S3, S4, S7 probes; no shared module — contracts §1), so it is the first thing that runs:
+```
+1  if os.environ.get("RULEBASE_REMOTE_COLLECTOR") != "1":                      exit 3  "refused: not a remote collector"
+2  if socket.gethostname().lower().split(".")[0] in HOME_HOSTS:                exit 3  "refused: home machine"
+3  if (DATA_DIR / "YT_STOP").exists():                                         exit 4  "refused: stop file present"
+HOME_HOSTS = constant tuple with the host names of the owner's Mac, bee and Mac mini (the lead fills the names)
+```
+- The variable is set **only** in the box's runner script or service unit — never in a shell profile, `.env` or repo file on a
+  home machine. An optional line 2b (recommended): accept only if the hostname equals the box name recorded at provisioning
+  (`RULEBASE_COLLECTOR_HOST`).
+- Honest limit: a hostname list is a **tripwire against accidents, not a security boundary** (renaming a machine or a VPN on a
+  home laptop passes it). It stops "I ran the collector on the wrong machine", which is the realistic failure.
+- One stdlib test per script: run it with no variable → exit 3; with the variable and a home hostname (patched) → exit 3;
+  with a stop file → exit 4. A repo-wide grep test lists every file that mentions `youtube.com`, `ytimg.com`, `googlevideo`,
+  `yt-dlp` or `playwright` and fails if the file lacks the guard. S8 writes no code; this is a **contract request** to the lead.
+
+**Open question (D18).** The official **YouTube Data API** (key-based, `googleapis.com`) is not named in the owner's list. The
+product's Research path (§4.3) calls it with the renter's key from bee (T2) or from the renter's own machine (T1); the owner's
+daily finder already runs from a cloud session. Default taken: the API is **not** covered by the 2026-10-21 rule (it names
+pages, images, capture, yt-dlp, RSS — parsing). If the owner reads "any kind" to include the API, the `research` class moves
+to a remote box too, and the "no API key on the capture box" rule above must then be re-decided.
+
+`# ponytail: a plain file is the stop flag and a plain env var is the guard — every script can read them, a human can see them; no daemon.`
 
 ---
 
@@ -721,7 +784,7 @@ still apply; the "capture, then delete" objection remains the owner's accepted r
 | 1 | Renters' own API keys vs one-project-per-client, own-credentials, no quota sharing | Dev. Policies III.D.1.b/c, Policies Guide, API ToS §15 [report]; reviewer: "text points against" | Split Generation (no key) from Research; T1 first, T2 only after Google answers; T3 rejected; no pooled keys | key never leaves the tenant's side in T1; ledger and 90 % stop in T2 | D1, D6 |
 | 2 | Sharing derived data (hit rates, portraits, medians, scores) with renters = aggregation + derived metrics | III.E.2.a, III.E.4.h, Derived Metrics page [report]; master plan decision 4 | Generation tenants see rule *statements* and prompt packs, not per-channel/lane tables; evidence numbers owner-only | review by lead before any renter sees a number | D7 |
 | 3 | 30-day storage of non-authorised API data | III.E.4.b–d [report]; corpus expires 2026-11-14 | `expires_at` on every foreign stat; `purge_expired` at worker start; thumbnails 30 d | tested purge; research tabs raw only | master decision 4 |
-| 4 | Scraping / other technology to get YouTube data; walls (the first anonymous watch-page request from this Mac's IP got 429 / `google.com/sorry`, 2026-10-20) | III.E.6, III.I p.14, YouTube ToS/robots [report]; owner access rule 2026-10-16 [read]; lead message 2026-10-20 | product and tenant paths use only the official API with the tenant's key, no RSS; owner-corpus capture is a separate **dormant `yt` class on a server** with its own IP, no login, no API key on the box, and a global `YT_STOP` (§5.7) | allowed domains per worker class (product workers: Suno + vendor sites only); the dispatcher refuses `yt` jobs while the stop file exists | D15, D16 |
+| 4 | Scraping / other technology to get YouTube data; walls (the first anonymous watch-page request from this Mac's IP got 429 / `google.com/sorry`, 2026-10-20) | III.E.6, III.I p.14, YouTube ToS/robots [report]; owner access rule 2026-10-16 [read]; lead message 2026-10-20 | product and tenant paths use only the official API with the tenant's key, no RSS; owner-corpus capture is a separate **dormant `yt` class on a remote server** with its own IP, no login, no API key on the box, and a global `YT_STOP` (§5.7) | allowed domains per worker class (product workers: Suno + vendor sites only); the dispatcher never leases `yt` jobs to a home worker; code guard | D15, D16 |
 | 5 | Templated / repetitive / "inauthentic" content → demonetisation of the whole channel; cluster termination of linked channels | YouTube monetisation policy page; S-CTS paper (secondary) [report] | per-video new world, 3–6 rotating loops, human layer (own selection, titles, comments), cadence ≤ 2 long uploads/week/channel, a tenant's channels must differ; cover sameness guard in QC; no auto-upload | refuse a second channel with the same template for one tenant; checklist | D12 |
 | 6 | AI disclosure and metadata | "Disclosing use of GenAI" page; C2PA [report] | `AI use = Yes` line locked in the description and checklist; no metadata stripping; stylised non-photoreal visuals | checklist; recipe forbids `-map_metadata -1` | — |
 | 7 | Suno terms: robots, hCaptcha, licence loss on violation, results may coincide, one account per channel | Suno terms 2026-08-10/-09-03 [report] | S0 manual; S1 gated by written reply; stop at captcha; counters per account | receipts + hashes in `manifest.json`; private upload first | D5 |
@@ -739,6 +802,8 @@ still apply; the "capture, then delete" objection remains the owner's accepted r
 | 19 | Cross-tenant leakage | — | per-tenant folder/DB/secret; workers get only the tenant dir; isolation test in B4 | OS user per tenant upgrade | — |
 | 20 | Product name / brand | selling research: no "YouTube"/"YT" in name or domain [report] | neutral name; attribution wording | check before launch | D10 |
 | 21 | Promising income | YPP thresholds change 2027-02-01 [report] | no income claims in the bot or marketing | — | — |
+| 22 | **YouTube traffic from the owner's network could flag or remove his own channel** | owner rule 2026-10-21 (lead message; project memory `youtube-no-local-scraping`) | no YouTube access from the Mac, bee, the Mac mini or any home device; bee's role is bot, queue, ComfyUI, montage; YouTube-touching work only on a remote box in another network; results return as pulled files; no tunnels or proxies between home and box | the guard (`RULEBASE_REMOTE_COLLECTOR=1` + non-home hostname + no stop file) in every YouTube-touching script; a repo grep test; the local `YT_STOP` stays | D15, D18 |
+| 23 | The remote box is walled at once (datacenter or EU address; consent page counts as a wall) | master rule 3 (stop rule); YouTube consent behaviour for EU IPs, untested here | class stays dormant; non-EU region preferred; no workaround | one-video canary after any stop | D15 |
 
 ---
 
@@ -752,7 +817,7 @@ still apply; the "capture, then delete" objection remains the owner's accepted r
 | **B3** learning | `rollup` → candidate rule cards, vote lift; owner review flow | candidates are sensible and not just taste noise (≥ 30 cards of data) | enough cards; D2 not needed |
 | **B4** Generation rental pilot (no Google key) | tenant folders, onboarding for Telegram users, one-Suno-account-per-channel check, isolation tests, ToS/privacy screen | isolation, onboarding in 15 min, support load for 1–2 friends | owner yes; D7 (what renters may see); Suno answer 6.4 |
 | **B5** Research tenants with own key | T1 first: key store, quota ledger, TTL purge, raw-only tabs, §4.4 onboarding | the key path is safe and quota-bounded | **Google's/owner's answer on BYO keys** (master decision 5), D6 |
-| parking lot — each only on its own owner yes | SSH multi-machine workers; Suno S1 computer-use; Codex/Luna agents; Qwen; VPS; **YouTube capture server (dormant `yt` class, §5.7)** | — | D2, D5, D9, **D15** (server) + the owner's informed yes (master decision 1) |
+| parking lot — each only on its own owner yes | SSH multi-machine workers; Suno S1 computer-use; Codex/Luna agents; Qwen; VPS; **YouTube capture on a remote box (dormant `yt` class, §5.7)** | — | D2, D5, D9, **D15** (box, **owner budget**) + the owner's informed yes (master decision 1) |
 
 Effort sizes are my guesses, not measurements: B0 ≈ L (a week+; plus one authoring session per card), B1 ≈ M (+ the filler, unknown), B2 ≈ S–M, B3 ≈ S, B4 ≈ M, B5 ≈ L.
 
@@ -770,14 +835,15 @@ Effort sizes are my guesses, not measurements: B0 ≈ L (a week+; plus one autho
 | D6 | Research tenants: T1 renter-hosted first, T2 after Google? | yes |
 | D7 | What may a Generation tenant see? | rule statements + prompt packs; no per-channel/lane numbers |
 | D8 | Seedance region for the owner's location | not used until confirmed |
-| D9 | VPS | none; bee only (a VPS needs owner budget) |
+| D9 | VPS for bot / queue / tenants | none; bee only (a VPS needs owner budget). The remote box for YouTube-touching work is a separate item: D15 |
 | D10 | Product name without "YouTube/YT" | owner picks |
 | D11 | Key entry through a Telegram chat message (`/setkey`) | **no** — constraint 5 (keys never in chat). T1: hidden input on the renter's machine; T2: local form via SSH port-forward or file drop, designed only if T2 is approved. Any chat paste would need the owner's explicit yes |
 | D17 | Is a human-run Claude Code session that fills a sheet "interactive" (not covered by the Luna rule)? | yes; if the bot ever triggers the fill it counts as scheduled → Luna-pinned → deferred |
+| D18 | Does the official YouTube Data API (key-based) count as "YouTube access" under the 2026-10-21 rule? | **no** — the rule names pages, images, capture, yt-dlp, RSS; if yes, the `research` class moves to a remote box (§5.7) |
 | D12 | Max uploads advice per channel | ≤ 2 long videos/week |
 | D13 | Redo cap per card | 5 |
 | D14 | Which "Loopforge"? | loopforge.net as an optional manual tool |
-| **D15** | Which machine is the YouTube capture server (bee / priced VPS)? | none chosen; the `yt` class stays dormant; a VPS needs owner budget |
+| **D15** | Which **remote** box, provider and location for YouTube-touching work? (bee, the Mac and the Mac mini are forbidden — owner rule 2026-10-21) | none chosen; the `yt` class stays dormant at $0; a box needs owner budget (≈ € 6–24/month, §5.7) and a non-EU location is preferred |
 | D16 | Daily caps for `yt` classes | S3 watch pages 20/day until the owner sets a number (master decision 2); S4 the owner's 10–20 videos/day; S2 thumbnails: finite runs only |
 
 ---
@@ -793,7 +859,8 @@ Read on 2026-10-20 (web):
 - Wan 2.2 — https://github.com/Wan-Video/Wan2.2 ; LTX-Video — https://github.com/Lightricks/LTX-Video ; ComfyUI — https://github.com/Comfy-Org/ComfyUI (GPL-3.0)
 - YouTube Data API getting started — https://developers.google.com/youtube/v3/getting-started ; Google API keys — https://docs.cloud.google.com/docs/authentication/api-keys
 - Codex config — https://developers.openai.com/codex/config-reference , https://developers.openai.com/codex/config-file/config-advanced
-- Hetzner Cloud — https://www.hetzner.com/cloud/ ("starting from € 5 / month", list price, excerpt)
+- Hetzner Cloud — https://www.hetzner.com/cloud/ and https://www.hetzner.com/cloud/cost-optimized/ (read 2026-10-21: CX23 € 5.99/month excl. VAT, EU locations listed, "currently unavailable"); DigitalOcean Droplets — https://www.digitalocean.com/pricing/droplets (read 2026-10-21, "Regular" CPU plans)
+- Owner rule 2026-10-21 (lead message; project memory `youtube-no-local-scraping`)
 
 From the project files (main checkout, not in git):
 - `docs/2026-10-12-content-factory-research.md` (§2.3 Suno, §2.4 Grok/loops/ffmpeg, §2.5 ComfyUI/bee, §2.6 bot, §2.7 learning, §5 node map, §6 risks, §7 questions)
@@ -818,7 +885,7 @@ renders on clients; Telegram `deleteMessage` scope for incoming private messages
 | 1 | Every LLM step is labelled interactive (a human pressed a button) or scheduled. Scheduled, token-heavy or digest steps run only on `gpt-5.6-luna`, pinned in the model call AND in the scheduler/task setting; no Sol/Terra/Astra/Claude/Qwen/Gemini fallback; if Luna is unavailable, log the error and defer the job. Luna runs via Codex, which is not installed here; Qwen-on-bee is a deferred intention, not an exception. Default: no LLM in the bot/scheduler path. Owner decision to list: does a bot-button LLM step count as scheduled? | §4.5, §5.6 (the **sheet fill is an LLM step**: B0 interactive, outside the bot), D2, D17 | any LLM call without a label; a fallback model; the bot starting the sheet fill on a schedule before Luna works |
 | 2 | Quota-spending jobs ship DISABLED and need the owner's separate yes; each renter has their own Google project; no pooled keys. | §4.1, §4.3, §6 rows 1, 17 | enabling a job by default; reusing the owner's key for tenants |
 | 3 | One paid Suno account per channel; a human presses Download; stop at any captcha; no unofficial wrappers; never strip or alter Suno/Grok metadata or watermarks; no speed/pitch change to disguise a song; the ffmpeg recipe keeps originals and metadata (no `-map_metadata -1`). | §5.1, §5.4 | `-map_metadata -1`; automated Download; a second channel on one Suno label |
-| 4 | Browser/computer-use workers run in a dedicated fresh profile on bee, never in the owner's daily Chrome (it holds Google/YouTube logins); no proxies, VPN toggling, stealth plugins or cloud browsers to avoid captchas. | §4.2, §5.1; YouTube-touching workers: since the owner's 2026-10-20 decision they run on a **server** (not bee, not this Mac) with the same fresh-profile / no-login / no-proxy rules and the stop-on-wall file — §5.7 | using the owner's Chrome; any IP rotation; deleting `YT_STOP` by a timer; a Suno or Google login in the capture profile |
+| 4 | Browser/computer-use workers run in a dedicated fresh profile on bee, never in the owner's daily Chrome (it holds Google/YouTube logins); no proxies, VPN toggling, stealth plugins or cloud browsers to avoid captchas. | §4.2, §5.1 (Suno browser work on bee); **YouTube-touching workers run only on a remote server in another network** (owner rules 2026-10-20 and 2026-10-21: never bee, the Mac, the Mac mini or any home device) with the same fresh-profile / no-login / no-proxy rules, the code guard and the stop-on-wall file — §5.7 | using the owner's Chrome; any IP rotation; deleting `YT_STOP` by a timer; a Suno or Google login in the capture profile |
 | 5 | ComfyUI on 127.0.0.1 only, core nodes only; bot token, keys and DBs outside the ComfyUI process; dev and prod bots separate; token only in `.env` (chmod 600); keys never in URLs, logs or chat; the bot writes only to users who pressed Start. | §2.1, §4.3 (**keys never go through Telegram**: no `/setkey`), §6 rows 13–15, D11 = no | a chat paste of a key; `--listen`; secrets in node fields; keys in a URL or log |
-| 6 | No cloud budget: bee is the cloud; a VPS appears only as a priced option marked "needs owner budget". | §4.2 (d), §5.7, D9, D15 | planning around a paid server |
+| 6 | No cloud budget: bee is the cloud; a VPS appears only as a priced option marked "needs owner budget". | §4.2 (d), §5.7 cost table, D9, D15. The 2026-10-21 rule makes a remote box **mandatory for any YouTube-touching work**, so it appears as a priced option marked "needs owner budget" and the class stays dormant until the owner approves it | planning around a paid server; running YouTube work on bee "because it is free" |
 | 7 | Upload to YouTube is manual; AI use = Yes on every video; any edit that raises sensuality shows the limited-ads warning. | §3.4 (warning on **every** raise incl. L0→L1, "may" wording), §3.5, §5.4 step 8 | auto-upload; hiding the badge; a raise without a warning |
