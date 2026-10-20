@@ -50,6 +50,13 @@ class TestPairRule(Tmp):
         got = [(h["video_id"], p["video_id"] if p else None) for h, p in compare.pair_rule(vs)]
         self.assertEqual(got, [("h1", "n1"), ("h2", None)])
 
+    def test_boundary_pair_uses_exact_age_not_rounded_csv_age(self):
+        # exact gap 4.99997 d (paired); the rounded csv ages 12.3456 / 17.3456 differ by 5.000000000000002 in floats
+        vs = self.vids([mk("h1", "A", age=12.34564, age_days=12.3456, views=20000),
+                        mk("n1", "A", age=17.34561, age_days=17.3456, views=10)])
+        self.assertEqual([(h["video_id"], p["video_id"] if p else None) for h, p in compare.pair_rule(vs)],
+                         [("h1", "n1")])
+
 
 def window_lines(text):
     """Body lines (after the head's closing '---') that print a percent sign."""

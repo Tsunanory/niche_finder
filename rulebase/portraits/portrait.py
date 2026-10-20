@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from statistics import median, quantiles
 
+AS_OF = datetime(2026, 10, 15, 13, 30, tzinfo=timezone.utc)
 DATA_DIR = Path(os.environ.get("RULEBASE_DATA", "/Users/tsunanory/Desktop/niche_finder/analysis_inputs/rulebase"))
 
 
@@ -66,6 +67,8 @@ def load_table(data_dir):
             "vocal_hint": r["vocal_hint"], "track_count": num(r["track_count"]),
             "has_chapters": whole(r["has_chapters"]),
         }
+        if v["published"]:  # §3 float age from `published`; the csv age_days is rounded to 4 places (flips |Δage| <= 5 ties)
+            v["age_days"] = (AS_OF - v["published"]).total_seconds() / 86400
         v["vocal"] = {"vocal": 1, "instrumental": 0}.get(v["vocal_hint"])  # fallback; audio overrides below
         videos.append(v)
         by_id[v["video_id"]] = v
