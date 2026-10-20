@@ -1,0 +1,27 @@
+---
+id: R-sound-0003
+facet: sound
+scope: any
+tags: []
+statement: "No artist names in Suno, image or title prompts; describe era, instruments and recording instead"
+lever: [none]
+direction: exclude
+value: "no artist names"
+status: owner_rule
+confidence: high
+evidence:
+  - source: "PLAN:GC11"
+    n: "owner statement"
+    metric: "red line in the master plan Global Constraint 11 (no direct owner message found; owner confirms in W2)"
+  - source: "docs/2026-10-12-content-factory-research.md:275"
+    n: "vendor statement"
+    metric: "Suno community rules forbid imitating artists; describe sound in words"
+  - source: "docs/2026-10-12-content-factory-research.md:587"
+    n: "vendor statement"
+    metric: "research red lines H: no artist names"
+osborn: none
+test: "Grep every generated prompt, title and description against a list of artist names; none may appear."
+conflicts: []
+created: 2026-10-20
+---
+Applies to competitor channel names too when they are artist-like handles. 'Sounds like' phrasing counts as a name.
