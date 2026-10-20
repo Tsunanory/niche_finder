@@ -47,6 +47,19 @@ def rate_cell(k, n):
     return f"{100 * k / n:.1f} % ({k}/{n}; 95 % CI {100 * lo:.1f}–{100 * hi:.1f})"
 
 
+def nopremiere(vs):
+    """(hits, window videos) without the premiere proxy (a live-metadata proxy, contract §3)."""
+    w = [v for v in vs if v["window"] == 1 and v["premiere"] != 1]
+    return sum(v["hit"] == 1 for v in w), len(w)
+
+
+def no_premiere_cell(vs):
+    return rate_cell(*nopremiere(vs))
+
+
+NOPREM = "hit rate without premieres (premiere proxy)"
+
+
 def pair_rule(vs):
     """§3 pair rule. vs = window videos (any scope). Hits in video_id order; the partner of a hit is the not-yet-used
     window non-hit of the SAME channel with the closest age_days, only if |Δage| <= 5 (tie: smaller video_id).
@@ -90,7 +103,8 @@ def head(ctx, title, lane=None):
     chans = channels_of(pool)
     n_rep = sum(replicable(vs[0]) for vs in chans.values())
     win = lambda vs: [v for v in vs if v["window"] == 1]
-    counts = lambda vs: f"window videos {len(win(vs))}, hit rate {rate_cell(sum(v['hit'] == 1 for v in win(vs)), len(win(vs)))}"
+    counts = lambda vs: (f"window videos {len(win(vs))}, hit rate {rate_cell(sum(v['hit'] == 1 for v in win(vs)), len(win(vs)))}; "
+                         f"without premieres (premiere proxy) {no_premiere_cell(vs)}")
     where = f"Lane {lane}: {len(chans)} channels in lane, {n_rep} replicable" if lane \
         else f"Corpus: {len(chans)} channels, {n_rep} replicable"
     scoped = [v for v in pool if ctx["scope"] == "all" or replicable(v)]
@@ -164,11 +178,12 @@ def facet_table(headers, cols, skip=()):
 
 def channel_table(chans):
     """Per-channel hit table: chans = {cid: [videos]}"""
-    lines = ["| channel | replicable | window videos | hits | hit rate |", "|---|---|---|---|---|"]
+    lines = [f"| channel | replicable | window videos | hits | hit rate | {NOPREM} |", "|---|---|---|---|---|---|"]
     for cid in sorted(chans):
         w = [v for v in chans[cid] if v["window"] == 1]
         h = sum(v["hit"] == 1 for v in w)
-        lines.append(f"| {cid} | {'yes' if replicable(chans[cid][0]) else 'no'} | {len(w)} | {h} | {rate_cell(h, len(w))} |")
+        lines.append(f"| {cid} | {'yes' if replicable(chans[cid][0]) else 'no'} | {len(w)} | {h} | {rate_cell(h, len(w))} | "
+                     f"{no_premiere_cell(chans[cid])} |")
     return lines
 
 
@@ -182,7 +197,8 @@ def render_split_hit(ctx, lane):
     if not win:
         return out[0] + f"Lane `{lane}` has no window videos in this scope: no hit verdict, nothing to compare.\n"
     hits = [v for v in win if v["hit"] == 1]
-    out.append(f"Lane hit rate in this scope: {rate_cell(len(hits), len(win))}\n")
+    out.append(f"Lane hit rate in this scope: {rate_cell(len(hits), len(win))}; "
+               f"without premieres (premiere proxy): {no_premiere_cell(win)}\n")
     out += channel_table(channels_of(vs)) + [""]
     if not hits:
         return "\n".join(out) + "\nNo hit video in this lane/scope: nothing to compare.\n"
@@ -223,9 +239,11 @@ def render_split_channel(ctx, lane):
                                   f"({len(qual)}): no thirds to compare.\n")
     k = max(1, len(qual) // 3)
     top, bottom = qual[:k], qual[::-1][:k]
-    out += ["| channel | window videos | hits | hit rate |", "|---|---|---|---|"]
-    out += [f"| {c} | {stats[c][0]} | {stats[c][1]} | {rate_cell(stats[c][1], stats[c][0])} |" for c in qual]
-    pooled = lambda g: rate_cell(sum(stats[c][1] for c in g), sum(stats[c][0] for c in g))
+    out += [f"| channel | window videos | hits | hit rate | {NOPREM} |", "|---|---|---|---|---|"]
+    out += [f"| {c} | {stats[c][0]} | {stats[c][1]} | {rate_cell(stats[c][1], stats[c][0])} | {no_premiere_cell(chans[c])} |"
+            for c in qual]
+    pooled = lambda g: (f"{rate_cell(sum(stats[c][1] for c in g), sum(stats[c][0] for c in g))}; without premieres "
+                        f"(premiere proxy): {no_premiere_cell([v for c in g for v in chans[c]])}")
     out += ["", f"Top third ({k} channels): {', '.join(top)} — pooled {pooled(top)}",
             f"Bottom third ({k} channels): {', '.join(bottom)} — pooled {pooled(bottom)}"]
     if stats[top[-1]][1] / stats[top[-1]][0] <= stats[bottom[-1]][1] / stats[bottom[-1]][0]:
@@ -256,9 +274,11 @@ def render_lanes(ctx, lanes):
             out.append(f"Lane `{ln}`: no channels in this scope — no column.\n")
     if not have:
         return "\n".join(out)
-    out += ["| lane | channels in scope | channels with a hit | window videos | hits | hit rate |", "|---|---|---|---|---|---|"]
+    out += [f"| lane | channels in scope | channels with a hit | window videos | hits | hit rate | {NOPREM} |",
+            "|---|---|---|---|---|---|---|"]
     out += [f"| {ln} | {built[ln]['n_channels']} | {built[ln]['n_hit_channels']} | {built[ln]['n_window']} | "
-            f"{built[ln]['hits']} | {rate_cell(built[ln]['hits'], built[ln]['n_window'])} |" for ln in have]
+            f"{built[ln]['hits']} | {rate_cell(built[ln]['hits'], built[ln]['n_window'])} | "
+            f"{no_premiere_cell([v for v in ctx['vs'] if v['lane'] == ln])} |" for ln in have]
     out += ["", "Cells: value over the lane's channels (median / top-3 / mode) with (channels with a value / videos). "
             "Equal weight per channel.", "", "## Eligible videos"]
     out += facet_table(have, [cells_lane(built[ln]) for ln in have])
@@ -538,9 +558,9 @@ def render_keywords(ctx, uploads_path, thr=0.3, max_groups=25, facet_min=3):
         cnt = Counter(t for c in g for t in tokens[c])
         shared = sorted((t for t in cnt if cnt[t] >= 2), key=lambda t: (-cnt[t], t))[:12]
         out.append("Shared tokens: " + (", ".join(f"{t} ({cnt[t]}/{len(g)})" for t in shared) or "none") + "\n")
-        out += ["| channel | lane | replicable | window videos | hits | hit rate |", "|---|---|---|---|---|---|"]
+        out += [f"| channel | lane | replicable | window videos | hits | hit rate | {NOPREM} |", "|---|---|---|---|---|---|---|"]
         out += [f"| {c} | {chans[c][0]['lane']} | {'yes' if replicable(chans[c][0]) else 'no'} | {stats[c][0]} | "
-                f"{stats[c][1]} | {rate_cell(stats[c][1], stats[c][0])} |" for c in g]
+                f"{stats[c][1]} | {rate_cell(stats[c][1], stats[c][0])} | {no_premiere_cell(chans[c])} |" for c in g]
         qual = sorted((c for c in g if stats[c][0] >= 5), key=lambda c: (-stats[c][1] / stats[c][0], -stats[c][0], c))
         if len(qual) >= 2:
             k = max(1, len(qual) // 3)

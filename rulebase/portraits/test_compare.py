@@ -126,6 +126,19 @@ class TestSplitHit(CompareBase):
         self.assertIn("REFERENCE, NOT REPLICABLE", text)
         self.assertIn("3 channels in lane, 2 replicable", text)
 
+    def test_premiere_free_rate_next_to_every_lane_hit_rate(self):
+        meta = [dict(r, premiere=1) if r["video_id"] in ("a_h1", "a_h2") else r for r in hit_world()]
+        text = compare.render_split_hit(self.ctx(meta), "L1")
+        scope_line = next(ln for ln in text.splitlines() if ln.startswith("Scope:"))
+        lane_line = next(ln for ln in text.splitlines() if ln.startswith("Lane hit rate in this scope"))
+        chan_row = next(ln for ln in text.splitlines() if ln.startswith("| A |"))
+        for line, with_p, without_p in ((scope_line, "(4/12;", "(2/10;"), (lane_line, "(4/12;", "(2/10;"),
+                                        (chan_row, "(3/6;", "(1/4;")):
+            self.assertIn("without premieres", text)
+            self.assertIn(with_p, line)
+            self.assertIn(without_p, line)                      # premiere proxy removed: 12 -> 10 videos, 4 -> 2 hits
+        self.assertIn("premiere proxy", lane_line)
+
     def test_channel_level_leaves_are_not_compared_video_by_video(self):
         text = compare.render_split_hit(self.ctx(hit_world()), "L1")
         for leaf in ("cadence.uploads_per_week", "sound.vocal_label", "visual.persona_label"):
@@ -153,6 +166,7 @@ class TestSplitChannel(CompareBase):
         self.assertIn("Top third (2 channels): c5, c4", text)
         self.assertIn("Bottom third (2 channels): c0, c1", text)
         self.assertIn("small", text)                               # listed as too small, not silently dropped
+        self.assertIn("without premieres", next(ln for ln in text.splitlines() if ln.startswith("Top third")))
         row = next(ln for ln in text.splitlines() if ln.startswith("| title.len_median"))
         self.assertIn("55 (2 ch / 10 v)", row)                     # top: channel medians 60 and 50 -> 55
         self.assertIn("15 (2 ch / 10 v)", row)                     # bottom: 10 and 20 -> 15
@@ -185,6 +199,7 @@ class TestLanesAndCross(CompareBase):
         self.assertIn("120 (1 ch / 2 v)", row)
         self.assertIn("L3", text.split("---", 1)[1])               # missing lane is named, not silently dropped
         self.assertIn("no channels in this scope", text)
+        self.assertIn("hit rate without premieres", next(ln for ln in text.splitlines() if ln.startswith("| lane |")))
         hit = text.split("## Hit videos only", 1)[1]
         self.assertIn("(2 ch / 2 v)", next(ln for ln in hit.splitlines() if ln.startswith("| length.duration_median_min")))
         for ln in window_lines(text):
@@ -381,6 +396,7 @@ class TestKeywords(CompareBase):
         text = compare.render_keywords(self.ctx(meta), up)
         self.assertIn("Best (1 of 3 qualifying channels): Y", text)
         self.assertIn("Rest (2): ", text)
+        self.assertIn("hit rate without premieres", next(ln for ln in text.splitlines() if ln.startswith("| channel |")))
         self.assertIn("jazz (3/3)", text)           # shared token with its channel count
         self.assertIn("night jazz (3/3)", text)
         self.assertNotIn("workout", text)           # the gym channel is a singleton: no group section
