@@ -67,6 +67,24 @@ class TestPairRule(Tmp):
         got = [(h["video_id"], p["video_id"] if p else None) for h, p in compare.pair_rule(vs)]
         self.assertEqual(got, [("h1", "n1"), ("h2", None)])
 
+    def test_hits_are_walked_by_video_id_whatever_the_input_order(self):
+        # one non-hit, two hits equally far from it: the smaller hit id must win it, in any input order
+        rows = [mk("h_b", "A", age=10.2, views=20000), mk("n1", "A", age=10.1, views=10), mk("h_a", "A", age=10, views=20000)]
+        for order in (rows, rows[::-1], [rows[1], rows[0], rows[2]]):
+            got = [(h["video_id"], p["video_id"] if p else None) for h, p in compare.pair_rule(self.vids(order))]
+            self.assertEqual(got, [("h_a", "n1"), ("h_b", None)])
+
+    def test_tie_goes_to_smaller_video_id_even_when_listed_second(self):
+        rows = [mk("h1", "A", age=10, views=20000), mk("n_z", "A", age=9, views=10), mk("n_a", "A", age=11, views=10)]
+        got = [p["video_id"] for h, p in compare.pair_rule(self.vids(rows))]
+        self.assertEqual(got, ["n_a"])
+
+    def test_gap_of_exactly_five_days_pairs_and_more_does_not(self):
+        rows = [mk("h1", "A", age=10, views=20000), mk("n1", "A", age=15, views=10),
+                mk("h2", "B", age=10, views=20000), mk("n2", "B", age=15.5, views=10)]
+        got = {h["video_id"]: p["video_id"] if p else None for h, p in compare.pair_rule(self.vids(rows))}
+        self.assertEqual(got, {"h1": "n1", "h2": None})
+
     def test_boundary_pair_uses_exact_age_not_rounded_csv_age(self):
         # exact gap 4.99997 d (paired); the rounded csv ages 12.3456 / 17.3456 differ by 5.000000000000002 in floats
         vs = self.vids([mk("h1", "A", age=12.34564, age_days=12.3456, views=20000),
@@ -233,6 +251,23 @@ class TestLanesAndCross(CompareBase):
         for ln in window_lines(text):
             self.assertRegex(ln, r"\d+/\d+", ln)
 
+    def test_facet_cross_thumb_and_frame_flags(self):
+        meta, thumb, auto, frames = [], [], [], []
+        for i in range(60):
+            vid = f"v{i}"
+            meta.append(mk(vid, "AB"[i % 2], age=10 + i % 10, views=20000 if i % 4 == 0 else 100))
+            thumb.append(dict(video_id=vid, channel_id="AB"[i % 2], red_share=0.30 if i < 30 else 0.29))  # >= 0.30 is the flag
+            auto.append(dict(video_id=vid, channel_id="AB"[i % 2], static_proxy=int(i < 20)))
+            frames.append(dict(video_id=vid, channel_id="AB"[i % 2], static=int(i < 25)))
+        text = compare.render_facet_cross(self.ctx(meta, thumb=thumb, auto=auto, frames=frames), "L1")
+        single = lambda flag, val: next(ln for ln in text.splitlines() if ln.startswith(f"| {flag} | {val} |"))
+        self.assertIn("/30;", single("red_share>=0.30", 1))        # exactly 0.30 counts, 0.29 does not
+        self.assertIn("/30;", single("red_share>=0.30", 0))
+        self.assertIn("/20;", single("static_proxy", 1))           # 3 auto-frames only
+        self.assertIn("/25;", single("static", 1))                 # frames atoms, not merged with the proxy
+        self.assertIn("### static_proxy × static", text)
+        self.assertIn("### red_share>=0.30 × static_proxy", text)
+
     def test_facet_cross_flags_from_missing_sources_are_skipped(self):
         text = compare.render_facet_cross(self.ctx(self.cross_world()), "L1")
         line = next(ln for ln in text.splitlines() if ln.startswith("Flags with no data"))
@@ -293,6 +328,22 @@ class TestIntersections(Tmp):
         t = combo(rows, "lane=L1 × season=autumn × function=study")
         self.assertEqual((t["n_videos"], t["hits"]), (30, 12))
         self.assertIn("amplifies", t["label"])                     # best single is the 25 % tag, 40 % > 25 %
+
+    def test_lift_with_a_single_unit_is_not_amplifies(self):
+        # autumn x calm: 15/25 = 60 % beats both singles (30 %), but every hit is from channel A
+        meta = (spread("a", 25, 15, "A", season="autumn", mood="calm") + spread("b", 25, 0, "B", season="autumn")
+                + spread("c", 25, 0, "C", mood="calm"))
+        r = combo(self.rows(meta), "season=autumn × mood=calm")
+        self.assertGreater(r["lift_over_best_single"], 0.2)
+        self.assertEqual(r["independent_units"], 1)
+        self.assertEqual(r["label"], "one_channel")
+
+    def test_ranking_uses_gap_to_baseline_not_the_raw_hit_rate(self):
+        high_rate_small_gap = {"combo": "x", "n_videos": 30, "hit_rate": 0.5, "independent_units": 3, "_raw_gap": 0.05}
+        low_rate_big_gap = {"combo": "y", "n_videos": 30, "hit_rate": 0.4, "independent_units": 3, "_raw_gap": 0.30}
+        two_units = {"combo": "z", "n_videos": 30, "hit_rate": 0.9, "independent_units": 2, "_raw_gap": 0.80}
+        got = [r["combo"] for r in compare.top_ranked([high_rate_small_gap, two_units, low_rate_big_gap])]
+        self.assertEqual(got, ["y", "x"])
 
     def test_below_min_n_not_listed(self):
         rows = self.rows(spread("x", 19, 5, "AB", season="autumn", function="study"))
