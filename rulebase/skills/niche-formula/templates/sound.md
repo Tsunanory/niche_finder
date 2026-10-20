@@ -1,7 +1,7 @@
 # Sound — fill in this order
 
 Sources: pack modules `sound`, `function`, `season` (tempo, mood); portrait `sound` and `length` blocks. Sound numbers come from the
-audio file: when `portrait.coverage.audio` (a COUNT of videos) is below 10 say "audio coverage <x> videos, pilot-sized" next to them.
+audio file: when `portrait.coverage.audio` / `portrait.coverage.meta` (counts of videos) is below 10 % say "audio coverage <x> of <meta> videos (<share>%), pilot-sized" next to them.
 
 1. **Vocal or instrumental.** A card about vocals first; else `portrait.sound.vocal_label` / `vocal_share`; else gap.
    Instrumental -> "Instrumental on, section tags only, no lyrics". Vocal -> "new lyrics written for this video; never a transcript or copy of any song".

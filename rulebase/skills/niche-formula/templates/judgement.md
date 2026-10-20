@@ -9,9 +9,10 @@
 
 ## n and coverage
 - A number's n is the pack `portrait.n[<facet>.<key>]` = `{videos, channels}`: write "n=<videos> videos, <channels> channels". No entry -> write "no n in pack".
-- `portrait.coverage[<source>]` is a COUNT of videos that have that source file (meta 212 = all 212 eligible videos), not a fraction; 0 = no data.
-  Write "coverage <x> videos, pilot-sized" when the count is below 10. The pack already chose facets_hit or facets per leaf (`portrait.leaf_source`);
-  a leaf that fell back to `facets` while `portrait.source` is `facets_hit` gets "(all-video value)" beside it.
+- `portrait.coverage[<source>]` is a COUNT of videos that have that source file; `coverage.meta` = all eligible videos. Compute the share = `coverage.<source>` / `coverage.meta`
+  and write "<source> coverage <x> of <meta> videos (<share>%)"; add "pilot-sized" when the share is below 10 %. Share 0 = no data (the leaf is null: use the card or a gap).
+  The pack already chose facets_hit or facets per leaf (`portrait.leaf_source`); a leaf that fell back to `facets` while `portrait.source` is `facets_hit` gets "(all-video value)" beside it.
+- A `--channel` portrait's n was a plain number; the pack already turns it into `{videos: n, channels: 1}`.
 
 | portrait keys | coverage key |
 |---|---|
