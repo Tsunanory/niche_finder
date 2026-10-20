@@ -8,7 +8,7 @@ lever: [none]
 direction: exclude
 value: "no deletion"
 status: owner_rule
-confidence: high
+confidence: low
 evidence:
   - source: "R41"
     n: "owner statement"

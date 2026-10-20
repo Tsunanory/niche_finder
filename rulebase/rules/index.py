@@ -45,11 +45,11 @@ probes motion_mean static animated visual_kind loop_s cuts_per_min mascot_hint
 clip_at_s clip_reason bpm bpm_octave_flag key key_conf vocals genre_tags mood_tags instrument_tags lyrics_lang
 lyrics_theme rhyme_scheme words_per_min
 d12 d23 d13 static_proxy""".split())
-# contract owner sources + two extensions (flagged as contract requests in the S5 report)
-OWNER_SOURCE = re.compile(r"^(OM:\d+|R\d+\b|memory:[\w.-]+|00-prompt\.md:\d+|PLAN:GC11"
-                          r"|docs/2026-10-16-youtube-access-rule\.md:\d+)")
+# owner sources of contract section 7 (OM line, R-number, memory file, prompt line, access-rule file, GC11 line)
+OWNER_SOURCE = re.compile(r"^(OM:\d+|R\d+\b|memory:[\w.-]+|00-prompt\.md:\d+"
+                          r"|docs/2026-10-16-youtube-access-rule\.md:\d+|01-master-plan\.md:\d+)")
 N_FORMS = [re.compile(r"^\d+/\d+$"), re.compile(r"^\d+/\d+ vs \d+/\d+$"), re.compile(r"^\d+$")]
-STATEMENTS = {"owner statement", "vendor statement"}
+STATEMENTS = {"owner statement", "vendor statement", "course statement", "research statement"}
 
 
 # ---------------------------------------------------------------- parsing
@@ -209,11 +209,15 @@ def validate(card, ctx):
             errs.append(f"evidence item {j} missing {'/'.join(miss)}")
         elif _bad_n(e["n"]):
             errs.append(f"bad n: {e['n']!r} (k/N | k1/N1 vs k2/N2 | N | owner statement | vendor statement)")
-    if card["status"] == "owner_rule":
-        if not any(OWNER_SOURCE.match(str(e.get("source", ""))) for e in ev):
-            errs.append("owner_rule needs an owner source (OM:<line>, R<n>, memory:<name>, 00-prompt.md:<line>, "
-                        "PLAN:GC11, youtube-access-rule.md:<line>)")
-    elif card["confidence"] == "high":
+    if card["status"] == "owner_rule" and not any(OWNER_SOURCE.match(str(e.get("source", ""))) for e in ev):
+        errs.append("owner_rule needs an owner source (OM:<line>, R<n>, memory:<name>, 00-prompt.md:<line>, "
+                    "youtube-access-rule.md:<line>, 01-master-plan.md:<line>)")
+    ns = [str(e.get("n", "")) for e in ev if str(e.get("n", "")) in STATEMENTS]
+    if ns and card["confidence"] != "low":
+        errs.append("a statement n (owner/vendor/course/research) needs confidence low")
+    if card["status"] == "supported" and any(n != "vendor statement" for n in ns):
+        errs.append("supported allows only vendor statement among the no-sample n values")
+    if card["confidence"] == "high":
         ok = scope in ctx["lanes"] and ev and all(
             (d := _n_denominators(str(e.get("n", "")))) is not None and min(d) >= 30 for e in ev)
         if not ok:

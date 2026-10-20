@@ -8,9 +8,9 @@ lever: [none]
 direction: exclude
 value: "keep originals untouched"
 status: owner_rule
-confidence: high
+confidence: low
 evidence:
-  - source: "PLAN:GC11"
+  - source: "01-master-plan.md:80"
     n: "owner statement"
     metric: "red line in the master plan Global Constraint 11 (no direct owner message found; owner confirms in W2)"
   - source: "docs/2026-10-12-content-factory-research.md:282"

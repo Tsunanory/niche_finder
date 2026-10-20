@@ -8,16 +8,16 @@ lever: [none]
 direction: exclude
 value: "no artist names"
 status: owner_rule
-confidence: high
+confidence: low
 evidence:
-  - source: "PLAN:GC11"
+  - source: "01-master-plan.md:77"
     n: "owner statement"
     metric: "red line in the master plan Global Constraint 11 (no direct owner message found; owner confirms in W2)"
   - source: "docs/2026-10-12-content-factory-research.md:275"
     n: "vendor statement"
     metric: "Suno community rules forbid imitating artists; describe sound in words"
   - source: "docs/2026-10-12-content-factory-research.md:587"
-    n: "vendor statement"
+    n: "research statement"
     metric: "research red lines H: no artist names"
 osborn: none
 test: "Grep every generated prompt, title and description against a list of artist names; none may appear."

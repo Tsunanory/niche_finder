@@ -8,7 +8,7 @@ lever: [none]
 direction: exclude
 value: "manual upload"
 status: owner_rule
-confidence: high
+confidence: low
 evidence:
   - source: "OM:1663"
     n: "owner statement"

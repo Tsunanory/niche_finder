@@ -8,7 +8,7 @@ lever: [none]
 direction: exclude
 value: "human download"
 status: owner_rule
-confidence: high
+confidence: low
 evidence:
   - source: "OM:1757"
     n: "owner statement"

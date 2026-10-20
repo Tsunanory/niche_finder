@@ -10,7 +10,7 @@ value: "concentration check"
 status: hypothesis
 confidence: low
 evidence:
-  - source: "analysis_inputs/rulebase/osborn/recount-2026-10-20.txt:10"
+  - source: "DATA_DIR/osborn/recount-2026-10-20.txt:10"
     n: "21/37"
     metric: "lane hits from two channels (15 of 22 and 6 of 8 window videos); own recount by channel_id via classification-272.csv with the contract section 3 rule, as-of 2026-10-15 (script and output named in the source)"
   - source: "docs/2026-10-16-response-to-astra-top10.md:40"

@@ -14,7 +14,7 @@ evidence:
     n: "owner statement"
     metric: "owner's figure, no sample: typical loop fragment about 30 seconds"
   - source: "КУРС/04 — Простые ролики: картинка плюс музыка.md:22"
-    n: "vendor statement"
+    n: "course statement"
     metric: "course: one image segment stretched about 30-40 seconds before the music is added"
 osborn: none
 test: "atoms_frames.loop_s per lane (S4 pilot is 20 videos only): median and share in 25-40 s; report n clips and that frames are processed in memory."

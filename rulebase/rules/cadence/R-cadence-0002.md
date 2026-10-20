@@ -13,7 +13,7 @@ evidence:
   - source: "docs/niche-analysis-2026-10-16/report.md:32"
     n: "20/21"
     metric: "window videos of the lane's leading channel that carry live metadata (premiere proxy); reproduced by the recount"
-  - source: "analysis_inputs/rulebase/osborn/recount-2026-10-20.txt:19"
+  - source: "DATA_DIR/osborn/recount-2026-10-20.txt:19"
     n: "25/57 vs 2/46"
     metric: "hits among premiere-proxy vs other window videos, lane night_cozy_instrumental_jazz (57 of 103 carry live metadata); own recount by channel_id via classification-272.csv with the contract section 3 rule, as-of 2026-10-15 (script and output named in the source)"
 osborn: none

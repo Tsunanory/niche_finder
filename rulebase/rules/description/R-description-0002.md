@@ -11,13 +11,13 @@ status: rejected
 confidence: low
 evidence:
   - source: "КУРС/18 — Апелляция и профилактика блокировок.md:33"
-    n: "vendor statement"
+    n: "course statement"
     metric: "course digest: imitating a manual process is false evidence and creates a separate risk"
   - source: "КУРС/18 — Апелляция и профилактика блокировок.md:49"
-    n: "vendor statement"
+    n: "course statement"
     metric: "the reviewer-might-not-notice reasoning is not permission to conceal the truth"
   - source: "КУРС/18 — Апелляция и профилактика блокировок.md:70"
-    n: "vendor statement"
+    n: "course statement"
     metric: "disputed case: AI voice presented as a hired narrator, called deception by the author himself"
 osborn: none
 test: "No test: rejected. Appeals use only really used tools, people and materials, with saved prompts, source images and project files."

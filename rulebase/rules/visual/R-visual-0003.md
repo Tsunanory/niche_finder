@@ -8,13 +8,13 @@ lever: [none]
 direction: exclude
 value: "new scene per video"
 status: owner_rule
-confidence: high
+confidence: low
 evidence:
-  - source: "PLAN:GC11"
+  - source: "01-master-plan.md:81"
     n: "owner statement"
     metric: "red line in the master plan Global Constraint 11 (no direct owner message found; owner confirms in W2)"
   - source: "docs/2026-10-12-content-factory-research.md:335"
-    n: "vendor statement"
+    n: "research statement"
     metric: "practice: a new picture, palette and world for each video; the repeated-content risk is the template, not the format"
 osborn: none
 test: "Per channel: phash distance between consecutive uploads' main visuals must not be <= 8 (atoms_thumb.reuse_prev_dist) and the loop source files differ."

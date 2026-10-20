@@ -8,13 +8,13 @@ lever: [none]
 direction: exclude
 value: "no real people"
 status: owner_rule
-confidence: high
+confidence: low
 evidence:
-  - source: "PLAN:GC11"
+  - source: "01-master-plan.md:77"
     n: "owner statement"
     metric: "red line in the master plan Global Constraint 11 (no direct owner message found; owner confirms in W2)"
   - source: "docs/2026-10-12-content-factory-research.md:339"
-    n: "vendor statement"
+    n: "research statement"
     metric: "3 of 8 sampled channels use AI portraits of real artists; xAI rules ban impersonation, YouTube has a deepfake takedown process"
 osborn: none
 test: "Review every image prompt and finished cover for named or recognisable real people."

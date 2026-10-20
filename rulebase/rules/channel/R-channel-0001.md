@@ -8,7 +8,7 @@ lever: [none]
 direction: exclude
 value: "anonymous public access only"
 status: owner_rule
-confidence: high
+confidence: low
 evidence:
   - source: "docs/2026-10-16-youtube-access-rule.md:3"
     n: "owner statement"

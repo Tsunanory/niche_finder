@@ -202,7 +202,8 @@ class TestValidate(Base):
                 self.has(self.errors({"status": status, "evidence": []}), "evidence required")
 
     def test_n_grammar(self):
-        for ok in ("29/120", "10/18 vs 3/5", "96", "owner statement", "vendor statement", "0/82"):
+        for ok in ("29/120", "10/18 vs 3/5", "96", "owner statement", "vendor statement", "course statement",
+                   "research statement", "0/82"):
             with self.subTest(n=ok):
                 ev = [{"source": "docs/x.md:1", "n": ok, "metric": "m"}]
                 self.assertEqual(self.errors({"evidence": ev}), [])
@@ -227,16 +228,32 @@ class TestValidate(Base):
 
     def test_owner_rule_needs_owner_source(self):
         ev = lambda s: [{"source": s, "n": "owner statement", "metric": "owner rule"}]
-        for ok in ("OM:1663", "R41", "memory:content-factory-2026-10-12", "00-prompt.md:11", "PLAN:GC11",
+        for ok in ("OM:1663", "R41", "memory:content-factory-2026-10-12", "00-prompt.md:11", "01-master-plan.md:77",
                    "docs/2026-10-16-youtube-access-rule.md:3"):
             with self.subTest(source=ok):
-                self.assertEqual(self.errors({"status": "owner_rule", "confidence": "high", "evidence": ev(ok)}), [])
+                self.assertEqual(self.errors({"status": "owner_rule", "confidence": "low", "evidence": ev(ok)}), [])
         self.has(self.errors({"status": "owner_rule", "evidence": ev("docs/x.md:1")}), "owner source")
 
     def test_owner_rule_one_owner_source_among_several_is_enough(self):
-        ev = [{"source": "docs/research.md:275", "n": "vendor statement", "metric": "m"},
-              {"source": "PLAN:GC11", "n": "owner statement", "metric": "m"}]
-        self.assertEqual(self.errors({"status": "owner_rule", "confidence": "high", "evidence": ev}), [])
+        ev = [{"source": "docs/research.md:275", "n": "research statement", "metric": "m"},
+              {"source": "01-master-plan.md:77", "n": "owner statement", "metric": "m"}]
+        self.assertEqual(self.errors({"status": "owner_rule", "confidence": "low", "evidence": ev}), [])
+
+    def test_statement_n_needs_confidence_low(self):
+        for n in ("owner statement", "vendor statement", "course statement", "research statement"):
+            with self.subTest(n=n):
+                ev = [{"source": "docs/x.md:1", "n": n, "metric": "m"}]
+                self.assertEqual(self.errors({"evidence": ev}), [])
+                self.has(self.errors({"evidence": ev, "confidence": "medium"}), "needs confidence low")
+                self.has(self.errors({"evidence": ev, "confidence": "high"}), "needs confidence low")
+
+    def test_supported_allows_only_vendor_statement(self):
+        ev = lambda n: [{"source": "docs/x.md:1", "n": n, "metric": "m"}]
+        self.assertEqual(self.errors({"status": "supported", "evidence": ev("vendor statement")}), [])
+        for n in ("course statement", "research statement", "owner statement"):
+            with self.subTest(n=n):
+                self.has(self.errors({"status": "supported", "evidence": ev(n)}), "supported allows only vendor")
+        self.assertEqual(self.errors({"status": "supported", "evidence": ev("29/120")}), [])
 
     def test_conflicts(self):
         self.has(self.errors({"conflicts": ["R-title-0099"]}), "unknown conflict")

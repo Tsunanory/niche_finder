@@ -3,12 +3,12 @@ id: R-thumbnail-0002
 facet: thumbnail
 scope: any
 tags: [sensual]
-statement: "Sexualised titles or thumbnails may earn limited or no ad revenue; keep romantic packaging non-explicit"
+statement: "Sexualised titles or thumbnails may get limited ads (or none); keep romantic packaging non-explicit"
 lever: [none]
 direction: exclude
 value: "no sexualised packaging"
 status: supported
-confidence: medium
+confidence: low
 evidence:
   - source: "docs/niche-analysis-2026-10-16/advertiser-policy-source.md:77"
     n: "vendor statement"

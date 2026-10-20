@@ -11,7 +11,7 @@ status: hypothesis
 confidence: low
 evidence:
   - source: "КУРС/03 — Генерация музыки на сайте Suno.md:49"
-    n: "vendor statement"
+    n: "course statement"
     metric: "course: for a new channel the target is 10 tracks, 15 used rarely; author's practice, no sample size"
 osborn: none
 test: "atoms_meta.track_count (chapters) per lane and its relation to hit within lane; compare with the 10-15 songs on loop the owner chose (OM:1663)."

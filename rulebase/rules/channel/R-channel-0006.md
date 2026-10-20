@@ -11,10 +11,10 @@ status: rejected
 confidence: low
 evidence:
   - source: "КУРС/12 — Запуск канала.md:39"
-    n: "vendor statement"
+    n: "course statement"
     metric: "course author's advice (no sample): publish on channel 1, and if it fails delete the material and move it to the next channel"
   - source: "КУРС/12 — Запуск канала.md:98"
-    n: "vendor statement"
+    n: "course statement"
     metric: "slide clarifies: delete when the same content is moved at once; hide when a channel changes topic after resting"
   - source: "R41"
     n: "owner statement"

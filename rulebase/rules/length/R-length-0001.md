@@ -8,7 +8,7 @@ lever: [none]
 direction: set
 value: ">= 20 min"
 status: owner_rule
-confidence: high
+confidence: low
 evidence:
   - source: "R23"
     n: "owner statement"

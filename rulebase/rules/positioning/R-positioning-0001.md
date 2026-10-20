@@ -8,7 +8,7 @@ lever: [none]
 direction: set
 value: "US > DE > FR"
 status: owner_rule
-confidence: high
+confidence: low
 evidence:
   - source: "R28"
     n: "owner statement"

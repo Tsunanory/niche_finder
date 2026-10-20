@@ -13,7 +13,7 @@ evidence:
   - source: "docs/2026-10-15-astra-v2-review.md:23"
     n: "4/6"
     metric: "channels with >= 3 window hits whose cover files are the same (ids checked by eye in the review); shared cover and title templates"
-  - source: "analysis_inputs/rulebase/osborn/recount-2026-10-20.txt:3"
+  - source: "DATA_DIR/osborn/recount-2026-10-20.txt:3"
     n: "31/32"
     metric: "hits of the lane that come from those four channels (13+9+6+3), lane bedroom_dark_rnb, 32/82 window hits overall; own recount by channel_id via classification-272.csv with the contract section 3 rule, as-of 2026-10-15 (script and output named in the source)"
 osborn: none

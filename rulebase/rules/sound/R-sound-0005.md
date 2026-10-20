@@ -8,16 +8,16 @@ lever: [none]
 direction: exclude
 value: "no speed/pitch trick"
 status: owner_rule
-confidence: high
+confidence: low
 evidence:
-  - source: "PLAN:GC11"
+  - source: "01-master-plan.md:80"
     n: "owner statement"
     metric: "red line in the master plan Global Constraint 11 (no direct owner message found; owner confirms in W2)"
   - source: "docs/2026-10-12-content-factory-research.md:330"
     n: "vendor statement"
     metric: "YouTube monetisation page: songs changed only by speed or pitch are in the not-allowed list"
   - source: "docs/2026-10-12-content-factory-research.md:587"
-    n: "vendor statement"
+    n: "research statement"
     metric: "research red lines H: no speed or pitch change to a song to make it 'new'"
 osborn: none
 test: "Check the audio chain: no atempo/asetrate/pitch filter applied to a track that is published elsewhere."

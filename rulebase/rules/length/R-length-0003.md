@@ -11,7 +11,7 @@ status: hypothesis
 confidence: low
 evidence:
   - source: "КУРС/11 — Данные.md:64"
-    n: "vendor statement"
+    n: "course statement"
     metric: "course author's share of successful channels by AVERAGE video length (13 percent vs 5-7.8 percent for longer); no sample size, unresolved threshold row (line 36), pre-27-August view counting"
 osborn: none
 test: "Same test as the empirical length card; do not hard-code the course shares."

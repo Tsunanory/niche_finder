@@ -8,13 +8,13 @@ lever: [none]
 direction: set
 value: "<= 2 long videos/week"
 status: owner_rule
-confidence: high
+confidence: low
 evidence:
-  - source: "PLAN:GC11"
+  - source: "01-master-plan.md:82"
     n: "owner statement"
     metric: "red line in the master plan Global Constraint 11 (no direct owner message found; owner confirms in W2)"
   - source: "docs/2026-10-12-content-factory-research.md:583"
-    n: "vendor statement"
+    n: "research statement"
     metric: "research launch checklist D: 2 long videos a week on different days"
 osborn: none
 test: "Check every schedule produced by the bot: count long uploads per channel per ISO week."
