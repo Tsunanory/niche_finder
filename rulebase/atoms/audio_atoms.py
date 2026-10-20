@@ -1,12 +1,9 @@
 """Audio atoms (contract 02-contracts.md §4.4): BPM (+octave flag), key, vocals, tags, lyric theme, rhyme, words/min.
 
-Acoustics + CLAP tags come from ~/.claude/skills/browser-use/youtube-audio/analyze.py, imported by path (never edited).
-Lyrics: we run the whisper CLI ourselves and keep only derived features; the transcript text is never returned, printed,
-logged or saved (lyric_features is the only function that sees it).
-Run anything that needs the Analyzer under:
-  uv run --python 3.13 --with librosa --with numpy --with torch --with 'transformers>=5' --with pillow --with playwright python ...
+Acoustics + CLAP tags: `uv run rulebase/atoms/analyze_rb.py <clips> --no-lyrics --json r.json` as a subprocess (analyze.py needs
+Python < 3.14; this module never imports it). Lyrics: the whisper CLI is run here and only derived features are kept; the
+transcript text is never returned, printed, logged or saved (lyric_features is the only function that sees it).
 """
-import importlib.util
 import json
 import re
 import shutil
@@ -14,19 +11,9 @@ import subprocess
 from collections import Counter
 from pathlib import Path
 
-ANALYZE_PY = Path.home() / ".claude/skills/browser-use/youtube-audio/analyze.py"
-
 AUDIO_COLS = ["video_id", "channel_id", "fetched_at", "clip_at_s", "clip_reason", "bpm", "bpm_octave_flag", "key", "key_conf",
               "vocals", "genre_tags", "mood_tags", "instrument_tags", "lyrics_lang", "lyrics_theme", "rhyme_scheme",
               "words_per_min"]
-
-# Extra CLAP labels for the pilot lanes; appended to analyze.GROUPS before the tagger embeds its label text.
-EXTRA_LABELS = {
-    "genre": ["bedroom R&B", "sensual R&B", "alternative R&B", "contemporary R&B", "chillhop", "lo-fi beats", "cozy jazz",
-              "night jazz", "coffee shop jazz", "jazz piano", "ambient piano", "neo-classical", "indie folk", "folk-pop"],
-    "mood": ["cozy", "sultry", "late night", "warm"],
-    "instruments": ["upright bass", "brushed drums", "soft piano", "fingerpicked guitar"],
-}
 
 # Genre windows for folding a beat tracker's x2 / x0.5 error. Keyed by the TOP CLAP genre label (a classifier output).
 _RNB = {"R&B", "dark R&B", "neo-soul", "trap soul", "soul", "bedroom R&B", "sensual R&B", "alternative R&B", "contemporary R&B"}
@@ -128,54 +115,55 @@ def clip_row(ident, ac, lyr):
             "lyrics_theme": lyr["lyrics_theme"], "rhyme_scheme": lyr["rhyme_scheme"], "words_per_min": lyr["words_per_min"]}
 
 
-class Analyzer:
-    """BPM/key/CLAP via analyze.py (in-process) + whisper CLI. Needs librosa/torch/transformers (see module docstring)."""
+ANALYZE_RB = Path(__file__).with_name("analyze_rb.py")
 
-    def __init__(self, whisper_model="small", tags=True):
-        spec = importlib.util.spec_from_file_location("s4_analyze", ANALYZE_PY)
-        self.a = importlib.util.module_from_spec(spec)
-        try:
-            spec.loader.exec_module(self.a)
-        except ModuleNotFoundError as e:
-            raise SystemExit(f"audio deps missing ({e.name}); run under uv --python 3.13 --with librosa --with torch ...")
-        for g, extra in EXTRA_LABELS.items():
-            labels = self.a.GROUPS[g][1]
-            labels.extend(x for x in extra if x not in labels)
-        self.tagger = self.a.Tagger() if tags else None
-        self.whisper_model = whisper_model
 
-    def _acoustic(self, clip, tmp):
-        a, tmp = self.a, Path(tmp)
-        a.to_wav(clip, tmp / "a22.wav", 22050)
-        y, sr = a.librosa.load(tmp / "a22.wav", sr=None)
-        r = a.bpm_key(y, sr)
-        ac = {"bpm": r["bpm"], "key": r["key"], "key_confidence": r["key_confidence"], "genre": [], "mood": [], "instruments": []}
-        if self.tagger:
-            a.to_wav(clip, tmp / "a48.wav", 48000)
-            t = self.tagger.tags(a.librosa.load(tmp / "a48.wav", sr=None)[0])
-            ac.update(genre=[l for l, _ in t["genre"]], mood=[l for l, _ in t["mood"]],
-                      instruments=[l for l, _ in t["instruments"]])
-        return ac
+def _need(tool):
+    exe = shutil.which(tool)
+    if not exe:
+        raise SystemExit(f"{tool} not found on PATH")
+    return exe
 
-    def _transcribe(self, clip, tmp):
-        """-> (language, segments), read in memory; whisper's JSON file is deleted at once."""
-        tmp = Path(tmp)
-        exe = shutil.which("whisper")
-        if not exe:
-            raise SystemExit("whisper CLI not found (brew install openai-whisper)")
-        self.a.to_wav(clip, tmp / "a16.wav", 16000)
-        # Same flags as analyze.py's lyrics() PLUS no temperature fallback: on instrumental audio the fallback re-decodes up to
-        # 5x and took ~280 s per 45 s clip (17 s without; 20 s vs 21 s on speech) - measured 2026-10-20.
-        subprocess.run([exe, str(tmp / "a16.wav"), "--model", self.whisper_model, "--output_format", "json", "--output_dir",
-                        str(tmp), "--fp16", "False", "--condition_on_previous_text", "False", "--verbose", "False",
-                        "--temperature_increment_on_fallback", "None"], check=True, capture_output=True)
-        out = tmp / "a16.json"
-        r = json.loads(out.read_text())
-        out.unlink()
-        return r.get("language"), r.get("segments", [])
 
-    def analyze_clip(self, clip, tmp, clip_s=45):
-        """-> (acoustic dict, lyric-feature dict). No transcript text leaves this method."""
-        ac = self._acoustic(clip, tmp)
-        lang, segs = self._transcribe(clip, tmp)
-        return ac, lyric_features(segs, lang, clip_s)
+def acoustic_batch(clips, tmp, tags=True):
+    """BPM / key / CLAP tags for all clips in ONE analyze_rb.py call (the CLAP model loads once). -> one dict per clip, in order:
+    {bpm, key, key_confidence, genre, mood, instruments} (tag labels only, best first)."""
+    out = Path(tmp) / "r.json"
+    cmd = [_need("uv"), "run", str(ANALYZE_RB), *map(str, clips), "--no-lyrics", "--json", str(out)] + ([] if tags else ["--no-tags"])
+    subprocess.run(cmd, check=True, capture_output=True)
+    reports = json.loads(out.read_text())
+    out.unlink()
+    res = []
+    for r in reports:
+        t = r.get("tags") or {}
+        res.append({"bpm": r["bpm"], "key": r["key"], "key_confidence": r["key_confidence"],
+                    **{k: [label for label, _ in t.get(src, [])] for k, src in (("genre", "genre"), ("mood", "mood"),
+                                                                                 ("instruments", "instruments"))}})
+    return res
+
+
+def transcribe_batch(clips, tmp, model="small"):
+    """Whisper CLI on all clips in ONE call -> [(language, segments)] read in memory; whisper's JSON files are deleted at once.
+    Same flags as analyze.py's lyrics() PLUS no temperature fallback: on instrumental audio the fallback re-decodes up to 5x and
+    took ~280 s per 45 s clip (17 s without; 20 s vs 21 s on speech), measured 2026-10-20."""
+    tmp, wavs = Path(tmp), []
+    for i, clip in enumerate(clips):
+        wav = tmp / f"w{i}.wav"
+        subprocess.run([_need("ffmpeg"), "-v", "error", "-y", "-i", str(clip), "-ac", "1", "-ar", "16000", str(wav)], check=True)
+        wavs.append(wav)
+    subprocess.run([_need("whisper"), *map(str, wavs), "--model", model, "--output_format", "json", "--output_dir", str(tmp),
+                    "--fp16", "False", "--condition_on_previous_text", "False", "--verbose", "False",
+                    "--temperature_increment_on_fallback", "None"], check=True, capture_output=True)
+    res = []
+    for wav in wavs:
+        j = wav.with_suffix(".json")
+        r = json.loads(j.read_text())
+        j.unlink()
+        res.append((r.get("language"), r.get("segments", [])))
+    return res
+
+
+def analyze_clips(clips, tmp, clip_s=45, whisper_model="small", tags=True):
+    """-> [(acoustic dict, lyric-feature dict)] per clip. No transcript text leaves this function."""
+    acs = acoustic_batch(clips, tmp, tags)
+    return [(ac, lyric_features(segs, lang, clip_s)) for ac, (lang, segs) in zip(acs, transcribe_batch(clips, tmp, whisper_model))]

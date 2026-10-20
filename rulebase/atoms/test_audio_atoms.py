@@ -1,19 +1,23 @@
 """Tests for audio_atoms.py. Transcripts are synthetic; marker words make any leak detectable.
-Run: uv run --with pillow --with numpy python -m unittest discover -s rulebase/atoms -p 'test_audio_atoms.py' -v
-The click-track test needs librosa (run it under `uv run --python 3.13 --with librosa --with torch --with 'transformers>=5' ...`).
+Run: uv run --with pillow --with numpy --with playwright python -m unittest discover -s rulebase/atoms -p 'test_audio_atoms.py' -v
+analyze.py is never imported here: the subprocess is patched with canned JSON; one real click-track test runs
+`uv run rulebase/atoms/analyze_rb.py` for real (skipped without uv).
 """
 import contextlib
-import importlib.util
 import io
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 import wave
+from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
+import analyze_rb
 import audio_atoms as aa
 
 
@@ -88,38 +92,98 @@ class Row(unittest.TestCase):
         self.assertEqual(aa.clip_row(self.ident, None, aa.lyric_features([], None, 45))["bpm"], "")
 
 
-class Privacy(unittest.TestCase):
-    def test_analyze_clip_leaks_no_transcript(self):
-        class Fake(aa.Analyzer):
-            def __init__(self):
-                pass
+REPORT = [  # what analyze.py writes with --no-lyrics: one dict per clip, in input order
+    {"clip": "c0.webm", "bpm": 140.0, "key": "A minor", "key_confidence": 0.9, "loudness_dbfs": -12.0, "brightness_hz": 900,
+     "seconds": 3.0, "tags": {"genre": [["R&B", 0.6], ["soul", 0.2]], "mood": [["sad", 0.5], ["calm", 0.2]],
+                              "instruments": [["piano", 0.4], ["bass guitar", 0.2], ["strings", 0.1]],
+                              "vocals": [["no vocals", 0.5]], "production": [["lo-fi", 0.3]]}},
+    {"clip": "c1.webm", "bpm": 90.0, "key": "C major", "key_confidence": 0.3, "loudness_dbfs": -14.0, "brightness_hz": 700,
+     "seconds": 3.0, "tags": {"genre": [["jazz", 0.7], ["blues", 0.1]], "mood": [["calm", 0.6], ["dreamy", 0.1]],
+                              "instruments": [["piano", 0.5], ["upright bass", 0.2], ["brushed drums", 0.1]],
+                              "vocals": [["no vocals", 0.8]], "production": [["warm and analog", 0.4]]}},
+]
+TRANSCRIPT = {"language": "en", "segments": [{"text": "zxqmarkerone zxqmarkertwo love you baby darling kiss me tonight", "no_speech_prob": 0.1}]}
 
-            def _acoustic(self, clip, tmp):
-                return {"bpm": 80.0, "key": "A minor", "key_confidence": 0.9, "genre": ["R&B"], "mood": [], "instruments": []}
 
-            def _transcribe(self, clip, tmp):
-                return "en", [seg("zxqmarkerone zxqmarkertwo love you baby darling kiss me tonight")]
+def fake_run(cmd, **kw):
+    """Stands in for ffmpeg, `uv run analyze_rb.py` and `whisper`; writes the files the real tools would."""
+    cmd = [str(c) for c in cmd]
+    exe = Path(cmd[0]).name
+    if exe == "uv":
+        assert "--no-lyrics" in cmd and cmd[2].endswith("analyze_rb.py"), cmd
+        n = len([c for c in cmd[3:] if c.endswith(".webm")])
+        Path(cmd[cmd.index("--json") + 1]).write_text(json.dumps(REPORT[:n]))
+    elif exe == "whisper":
+        assert "--temperature_increment_on_fallback" in cmd and "--output_format" in cmd, cmd
+        out = Path(cmd[cmd.index("--output_dir") + 1])
+        for w in [c for c in cmd if c.endswith(".wav")]:
+            (out / (Path(w).stem + ".json")).write_text(json.dumps(TRANSCRIPT))
+    return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
+
+class Batch(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="s4audio-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        p = mock.patch.object(aa.subprocess, "run", side_effect=fake_run)
+        self.run_mock = p.start()
+        self.addCleanup(p.stop)
+        w = mock.patch.object(aa.shutil, "which", side_effect=lambda x: "/usr/bin/" + x)
+        w.start()
+        self.addCleanup(w.stop)
+
+    def test_acoustic_batch_maps_the_report(self):
+        got = aa.acoustic_batch(["c0.webm", "c1.webm"], self.tmp)
+        self.assertEqual(len(got), 2)
+        self.assertEqual(got[0], {"bpm": 140.0, "key": "A minor", "key_confidence": 0.9, "genre": ["R&B", "soul"],
+                                  "mood": ["sad", "calm"], "instruments": ["piano", "bass guitar", "strings"]})
+        self.assertEqual(os.listdir(self.tmp), [])  # r.json removed
+        cmd = [str(c) for c in self.run_mock.call_args[0][0]]
+        self.assertEqual([Path(cmd[0]).name, cmd[1]], ["uv", "run"])
+        self.assertNotIn("--no-tags", cmd)
+        aa.acoustic_batch(["c0.webm"], self.tmp, tags=False)
+        self.assertIn("--no-tags", [str(c) for c in self.run_mock.call_args[0][0]])
+
+    def test_one_uv_call_and_one_whisper_call_per_batch(self):
+        aa.analyze_clips(["c0.webm", "c1.webm"], self.tmp, 45)
+        names = [Path(str(c.args[0][0])).name for c in self.run_mock.call_args_list]
+        self.assertEqual(names.count("uv"), 1)
+        self.assertEqual(names.count("whisper"), 1)
+        self.assertEqual(names.count("ffmpeg"), 2)
+
+    def test_analyze_clips_leaks_no_transcript(self):
         out, err = io.StringIO(), io.StringIO()
-        tmp = tempfile.mkdtemp()
-        try:
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                ac, lyr = Fake().analyze_clip("x.webm", tmp, 45)
-            row = aa.clip_row(TestIdent.ident, ac, lyr)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-        blob = json.dumps([ac, lyr, row]) + out.getvalue() + err.getvalue()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            res = aa.analyze_clips(["c0.webm", "c1.webm"], self.tmp, 45)
+        ident = {"video_id": "v", "channel_id": "c", "fetched_at": "t", "clip_at_s": 0, "clip_reason": "60s"}
+        rows = [aa.clip_row(ident, ac, lyr) for ac, lyr in res]
+        blob = json.dumps([res, rows]) + out.getvalue() + err.getvalue()
         self.assertNotIn("zxqmarker", blob)
-        self.assertEqual(lyr["vocals"], 1)
+        self.assertEqual([r["vocals"] for r in rows], [1, 1])
+        self.assertEqual(rows[0]["lyrics_theme"], "love")
+        self.assertEqual((rows[0]["bpm"], rows[0]["bpm_octave_flag"]), (70.0, 1))  # 140 folded by the R&B window
+        self.assertEqual((rows[1]["bpm"], rows[1]["key"]), (90.0, ""))  # jazz window 55-110 fits; key_conf 0.3 -> blank
+        # whisper's own JSON files (they hold the transcript) are deleted right after reading
+        self.assertEqual([f for f in os.listdir(self.tmp) if f.endswith(".json")], [])
 
 
-class TestIdent:
-    ident = Row.ident
+class AnalyzeRb(unittest.TestCase):
+    def test_extra_labels_shape(self):
+        self.assertTrue(set(analyze_rb.EXTRA_LABELS) <= {"genre", "mood", "instruments"})
+        flat = [x for v in analyze_rb.EXTRA_LABELS.values() for x in v]
+        self.assertEqual(len(flat), len(set(flat)))
+        self.assertIn("bedroom R&B", analyze_rb.EXTRA_LABELS["genre"])
+
+    def test_window_labels_are_known_labels(self):
+        known = set(analyze_rb.EXTRA_LABELS["genre"]) | {"R&B", "dark R&B", "neo-soul", "trap soul", "soul", "lo-fi hip hop", "jazz",
+                                                         "smooth jazz", "blues"}  # last group: analyze.GROUPS["genre"] (checked by hand)
+        for labels, _ in aa.WINDOWS:
+            self.assertTrue(labels <= known, labels - known)
 
 
-@unittest.skipUnless(importlib.util.find_spec("librosa"), "librosa not installed in this env")
+@unittest.skipUnless(shutil.which("uv"), "uv not installed")
 class ClickTrack(unittest.TestCase):
-    def test_bpm_of_click_track(self):
+    def test_bpm_of_click_track_through_the_real_subprocess(self):
         tmp = tempfile.mkdtemp(prefix="s4click-")
         try:
             sr, bpm = 22050, 85
@@ -131,7 +195,7 @@ class ClickTrack(unittest.TestCase):
             with wave.open(path, "wb") as w:
                 w.setnchannels(1), w.setsampwidth(2), w.setframerate(sr)
                 w.writeframes((y * 20000).astype("<i2").tobytes())
-            ac = aa.Analyzer(tags=False)._acoustic(path, tmp)
+            ac = aa.acoustic_batch([path], tmp, tags=False)[0]
             print("\nclick track 85 BPM -> raw", ac["bpm"], "key", ac["key"], ac["key_confidence"])
             self.assertTrue(any(abs(ac["bpm"] - want) <= 3 for want in (85, 170, 42.5)), ac)
         finally:
