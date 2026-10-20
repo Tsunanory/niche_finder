@@ -161,5 +161,80 @@ class PeaksTest(unittest.TestCase):
         self.assertEqual(r["heat_peak1_s"], 30.0)
 
 
+def V(vid, ch, age, hit, lane="L"):
+    return {"video_id": vid, "channel_id": ch, "age_days": age, "hit": hit, "lane": lane, "views": 5, "premiere": 0}
+
+
+class PairsTest(unittest.TestCase):
+    def partners(self, vids):
+        return {p["pair"]: (p["partner"] or {}).get("video_id") for p in watch.build_pairs(vids)}
+
+    def test_closest_age_tie_smaller_id_and_hits_by_id(self):
+        vids = [V("a2", "c1", 10, 1), V("a1", "c1", 20, 1), V("n1", "c1", 11, 0), V("n3", "c1", 21, 0), V("n2", "c1", 19, 0)]
+        self.assertEqual(self.partners(vids), {"a1": "n2", "a2": "n1"})  # a1 first (id order); n2/n3 tie -> n2
+        self.assertEqual([p["pair"] for p in watch.build_pairs(vids)], ["a1", "a2"])
+
+    def test_partner_used_once(self):
+        vids = [V("b1", "c2", 10, 1), V("b2", "c2", 11, 1), V("m1", "c2", 10.5, 0)]
+        self.assertEqual(self.partners(vids), {"b1": "m1", "b2": None})  # unpaired hit stays unpaired
+
+    def test_age_gap_limit_is_five_days_inclusive(self):
+        self.assertEqual(self.partners([V("h", "c", 10, 1), V("n", "c", 15.0, 0)]), {"h": "n"})
+        self.assertEqual(self.partners([V("h", "c", 10, 1), V("n", "c", 15.01, 0)]), {"h": None})
+
+    def test_same_channel_only(self):
+        self.assertEqual(self.partners([V("h", "c1", 10, 1), V("n", "c2", 10, 0)]), {"h": None})
+
+    def test_pick_pilot_two_channels_when_possible(self):
+        pairs = watch.build_pairs([V("a", "A", 10, 1), V("a0", "A", 10, 0), V("b", "A", 12, 1), V("b0", "A", 12, 0),
+                                   V("c", "B", 10, 1), V("c0", "B", 10, 0), V("z", "B", 20, 1)])
+        got = watch.pick_pilot(pairs, ["L"])
+        self.assertEqual([(g["lane"], g["n"], g["pair"]["pair"]) for g in got], [("L", 1, "a"), ("L", 2, "c")])
+
+    def test_pick_pilot_one_channel_and_short_lanes(self):
+        pairs = watch.build_pairs([V("a", "A", 10, 1, "L1"), V("a0", "A", 10, 0, "L1"), V("b", "A", 30, 1, "L1"), V("b0", "A", 30, 0, "L1"),
+                                   V("d", "D", 10, 1, "L2"), V("d0", "D", 10, 0, "L2"), V("u", "E", 10, 1, "L3")])
+        got = watch.pick_pilot(pairs, ["L1", "L2", "L3"])
+        self.assertEqual([(g["lane"], g["pair"]["pair"]) for g in got], [("L1", "a"), ("L1", "b"), ("L2", "d")])  # L3: unpaired only
+
+    def test_check_expected(self):
+        ok = dict(watch.EXPECTED)
+        self.assertEqual(watch.check_expected(ok), [])
+        bad = dict(ok, hits=632)
+        msgs = watch.check_expected(bad)
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("hits", msgs[0])
+
+
+class LoadVideosTest(unittest.TestCase):
+    def test_flags(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            cp, up = Path(d) / "c.csv", Path(d) / "u.jsonl"
+            cp.write_text("channel_id,title,url,canonical_niche,decision_group,source_basis,target_status,content_origin_label,"
+                          "ai_disclosure_status,notes\nC1,t,u,n,laneA,s,target,ai_original,x,\nC2,t,u,n,laneB,s,watch,covers,x,\n")
+
+            def u(i, age, views=20000, cat="10", dur=1500, live=None):
+                pub = (watch.AS_OF - __import__("datetime").timedelta(days=age)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                return {"id": i, "published": pub, "duration": dur, "views": views, "category": cat, "live": live}
+            rows = [{"channel_id": "C1", "uploads": [u("hit", 10), u("low", 10, views=5), u("young", 3), u("short", 10, dur=900),
+                                                     u("cat", 10, cat="22"), u("prem", 10, live={"x": 1}), u("future", -0.5)]},
+                    {"channel_id": "C2", "uploads": [u("other", 10)]}, {"channel_id": "C9", "uploads": [u("ghost", 10)]}]
+            up.write_text("\n".join(json.dumps(r) for r in rows))
+            vids, n_lanes = watch.load_videos(up, cp)
+        by = {v["video_id"]: v for v in vids}
+        self.assertEqual((len(vids), n_lanes), (8, 2))  # C9 is not in the 272 -> dropped
+        self.assertEqual((by["hit"]["hit"], by["low"]["hit"]), (1, 0))
+        self.assertEqual((by["young"]["window"], by["young"]["hit"]), (False, None))
+        self.assertEqual((by["short"]["eligible"], by["cat"]["eligible"]), (False, False))
+        self.assertEqual((by["prem"]["premiere"], by["hit"]["premiere"]), (1, 0))
+        self.assertEqual((by["future"]["hit"], by["future"]["window"]), (None, False))
+        self.assertTrue(by["hit"]["replicable"] and not by["other"]["replicable"])
+        self.assertAlmostEqual(by["hit"]["age_days"], 10.0, places=3)
+        st = watch.compute_stats(vids, n_lanes)
+        self.assertEqual((st["window"], st["hits"], st["replicable_window"], st["premiere_window"]), (4, 3, 3, 1))
+        self.assertEqual((st["allcat_window"], st["allcat_hits"]), (5, 4))  # 'cat' counts when category is ignored
+
+
 if __name__ == "__main__":
     unittest.main()

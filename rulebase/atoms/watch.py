@@ -6,10 +6,12 @@ Subcommands: sample | run | atoms | summary   (see --help). Contract: 02-contrac
 Access rules: plain GET, no cookies/login/browser/API, 1 page / 8 s +- 2 s, 20 pages per UTC day, stop file DATA_DIR/YT_STOP.
 """
 import argparse
+import csv
 import json
 import os
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 DATA_DIR = Path(os.environ.get("RULEBASE_DATA", "/Users/tsunanory/Desktop/niche_finder/analysis_inputs/rulebase"))
@@ -187,3 +189,159 @@ def atoms_row(j):
     if len(peaks) > 1:
         r["track_at_peak2"] = track_at(ch, st[peaks[1]] / 1000, dur)
     return r
+
+
+# ---------------------------------------------------------------- sample (pair rule, 02-contracts.md §3)
+ROOT = Path("/Users/tsunanory/Desktop/niche_finder")
+UPLOADS = ROOT / "analysis_inputs/uploads-2026-10-15.jsonl"
+CLASSIFICATION = ROOT / "docs/niche-analysis-2026-10-16/data/classification-272.csv"
+AS_OF = datetime(2026, 10, 15, 13, 30, tzinfo=timezone.utc)
+PILOT_LANES = ["bedroom_dark_rnb", "quiet_instrumental_reading", "coffee_neosoul_chill_rnb",
+               "night_cozy_instrumental_jazz", "cozy_indie_folk"]
+# §3 expected values (lead + two reviewers reproduced them 2026-10-20) and the pair-rule expectations
+EXPECTED = {"uploads": 12026, "eligible": 10924, "window": 4066, "hits": 633, "channels_with_window": 263, "lanes": 61,
+            "premiere_window": 435, "premiere_hits": 82, "target_hits": 525, "target_window": 3636,
+            "replicable_hits": 294, "replicable_window": 2022, "allcat_hits": 648, "allcat_window": 4103,
+            "pair_hits": 294, "pair_partners": 208,
+            "pilot_lane_pairs": {"bedroom_dark_rnb": 24, "quiet_instrumental_reading": 19, "coffee_neosoul_chill_rnb": 3,
+                                 "night_cozy_instrumental_jazz": 14, "cozy_indie_folk": 7}}
+
+
+def load_videos(uploads_path=UPLOADS, class_path=CLASSIFICATION):
+    """Every upload of the 272 classified channels with the §3 flags. Read-only on the inputs."""
+    with open(class_path, encoding="utf-8", newline="") as f:
+        cls = {r["channel_id"]: r for r in csv.DictReader(f)}
+    vids = []
+    with open(uploads_path, encoding="utf-8") as f:
+        for line in f:
+            d = json.loads(line)
+            c = cls.get(d["channel_id"])
+            if c is None:
+                continue
+            for u in d["uploads"]:
+                age = (AS_OF - datetime.fromisoformat(u["published"])).total_seconds() / 86400  # float, never timedelta.days
+                elig = u["category"] == "10" and u["duration"] >= 1200
+                win = elig and 7 <= age <= 30
+                vids.append({"video_id": u["id"], "channel_id": d["channel_id"], "lane": c["decision_group"],
+                             "category": u["category"], "duration": u["duration"], "views": u["views"], "age_days": age,
+                             "premiere": int(u["live"] is not None), "eligible": elig, "window": win,
+                             "hit": (int(u["views"] >= 10000) if win else None),
+                             "replicable": c["target_status"] == "target" and c["content_origin_label"] == "ai_original",
+                             "target": c["target_status"] == "target"})
+    return vids, len({c["decision_group"] for c in cls.values()})
+
+
+def compute_stats(vids, n_lanes):
+    win = [v for v in vids if v["window"]]
+    allcat = [v for v in vids if v["duration"] >= 1200 and 7 <= v["age_days"] <= 30]
+    hit = lambda xs: sum(v["hit"] == 1 for v in xs)
+    return {"uploads": len(vids), "eligible": sum(v["eligible"] for v in vids), "window": len(win), "hits": hit(win),
+            "channels_with_window": len({v["channel_id"] for v in win}), "lanes": n_lanes,
+            "premiere_window": sum(v["premiere"] for v in win), "premiere_hits": sum(v["premiere"] for v in win if v["hit"] == 1),
+            "target_hits": hit([v for v in win if v["target"]]), "target_window": sum(v["target"] for v in win),
+            "replicable_hits": hit([v for v in win if v["replicable"]]), "replicable_window": sum(v["replicable"] for v in win),
+            "allcat_hits": sum(v["views"] >= 10000 for v in allcat), "allcat_window": len(allcat)}
+
+
+def check_expected(stats):
+    return ["%s: expected %r, got %r" % (k, e, stats.get(k)) for k, e in EXPECTED.items() if stats.get(k) != e]
+
+
+def build_pairs(vids):
+    """Pair rule: replicable window hits by video_id; partner = unused window non-hit of the SAME channel with the closest
+    age_days, only if |dage| <= 5 (tie: smaller video_id). Returns [{"pair": hit_id, "lane", "channel_id", "hit", "partner"|None}]."""
+    nonhits = {}
+    for v in vids:
+        if v["hit"] == 0:
+            nonhits.setdefault(v["channel_id"], []).append(v)
+    used, out = set(), []
+    for h in sorted((v for v in vids if v["hit"] == 1), key=lambda v: v["video_id"]):
+        best = None
+        for n in nonhits.get(h["channel_id"], []):
+            d = abs(n["age_days"] - h["age_days"])
+            if n["video_id"] not in used and d <= 5 and (best is None or (d, n["video_id"]) < best[0]):
+                best = ((d, n["video_id"]), n)
+        if best:
+            used.add(best[1]["video_id"])
+        out.append({"pair": h["video_id"], "lane": h["lane"], "channel_id": h["channel_id"], "hit": h,
+                    "partner": best[1] if best else None})
+    return out
+
+
+def pick_pilot(pairs, lanes):
+    """Per lane: first pair (with a partner) by hit id, then the next pair from a different channel if the lane has one."""
+    got = []
+    for lane in lanes:
+        lp = [p for p in pairs if p["lane"] == lane and p["partner"]]  # build_pairs output is sorted by hit id
+        if not lp:
+            continue
+        second = next((p for p in lp[1:] if p["channel_id"] != lp[0]["channel_id"]), lp[1] if len(lp) > 1 else None)
+        got += [{"lane": lane, "n": n, "pair": p} for n, p in enumerate([lp[0]] + ([second] if second else []), 1)]
+    return got
+
+
+def _row(v, role, lane, pair, extra):
+    return dict(extra, lane=lane, pair=pair, role=role, video_id=v["video_id"], channel_id=v["channel_id"],
+                age_days="%.4f" % v["age_days"], views=v["views"], premiere=v["premiere"])
+
+
+PILOT_COLS = ["lane", "pair", "role", "video_id", "channel_id", "age_days", "views", "premiere"]
+SAMPLE_COLS = ["priority"] + PILOT_COLS
+
+
+def pilot_rows(pilot):
+    return [_row(v, role, g["lane"], g["n"], {}) for g in pilot for role, v in (("hit", g["pair"]["hit"]), ("partner", g["pair"]["partner"]))]
+
+
+def sample_rows(pairs, pilot):
+    pid = {g["pair"]["pair"] for g in pilot}
+    rows = []
+    for p in pairs:
+        prio = 1 if p["pair"] in pid else 2 if p["lane"] in PILOT_LANES else 3
+        for role, v in (("hit", p["hit"]), ("partner", p["partner"])):
+            if v:
+                rows.append(_row(v, role, p["lane"], p["pair"], {"priority": prio}))
+    return sorted(rows, key=lambda r: (r["priority"], r["lane"], r["pair"], r["role"]))
+
+
+def write_csv(path, cols, rows):
+    """.tmp + os.replace, RFC 4180 quoting."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=cols)
+        w.writeheader()
+        w.writerows(rows)
+    os.replace(tmp, path)
+
+
+def cmd_sample(_args):
+    vids, n_lanes = load_videos()
+    stats = compute_stats(vids, n_lanes)
+    pairs = build_pairs([v for v in vids if v["replicable"] and v["window"]])
+    stats.update(pair_hits=len(pairs), pair_partners=sum(1 for p in pairs if p["partner"]),
+                 pilot_lane_pairs={l: sum(1 for p in pairs if p["lane"] == l and p["partner"]) for l in PILOT_LANES})
+    print("§3 expected vs computed:")
+    for k, e in EXPECTED.items():
+        print("  %-22s expected %-12s computed %s" % (k, e if not isinstance(e, dict) else "", stats[k] if not isinstance(e, dict) else ""))
+        if isinstance(e, dict):
+            for kk, ee in e.items():
+                print("    %-30s expected %-4s computed %s" % (kk, ee, stats[k][kk]))
+    bad = check_expected(stats)
+    if bad:
+        print("MISMATCH - nothing written:\n  " + "\n  ".join(bad))
+        return 1
+    pilot = pick_pilot(pairs, PILOT_LANES)
+    prows, srows = pilot_rows(pilot), sample_rows(pairs, pilot)
+    write_csv(DATA_DIR / "pilot_pairs.csv", PILOT_COLS, prows)
+    write_csv(DATA_DIR / "watch_sample.csv", SAMPLE_COLS, srows)
+    print("pilot_pairs.csv: %d videos; watch_sample.csv: %d pages" % (len(prows), len(srows)))
+    counts = {}
+    for r in srows:
+        counts[(r["lane"], r["priority"])] = counts.get((r["lane"], r["priority"]), 0) + 1
+    print("%-34s %s %s %s" % ("lane", "p1", "p2", "p3"))
+    for lane in sorted({k[0] for k in counts}):
+        print("%-34s %2d %3d %3d" % (lane, *(counts.get((lane, q), 0) for q in (1, 2, 3))))
+    print("total by priority:", {q: sum(c for (l, qq), c in counts.items() if qq == q) for q in (1, 2, 3)})
+    return 0
