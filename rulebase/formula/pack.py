@@ -193,6 +193,10 @@ def _read_json(path):
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
+def _n_text(n):
+    return f"n={n.get('videos', 0)} videos, {n.get('channels', 0)} channels" if isinstance(n, dict) else "no n in pack"
+
+
 PORTRAIT_FACETS = ("sound", "visual", "thumbnail", "title", "length", "cadence", "axes", "engagement")  # §5
 
 
@@ -237,10 +241,11 @@ def portrait_block(lane, channel, lane_portraits, data_dir):
             if isinstance(n_base.get(key), dict):
                 leaf_n[key] = n_base[key]
             if use_hit and (hit.get(f) or {}).get(k) is not None:
-                fell_back.append(key)
+                fell_back.append(f"{key} (hit {_n_text(nh)}; all-video {_n_text(n_base.get(key))})")
     if fell_back:
-        shown = ", ".join(fell_back[:12]) + (", ..." if len(fell_back) > 12 else "")
-        gaps.append(f"portrait: {len(fell_back)} leaves use facets (hit-based n below 10 videos / 2 channels): {shown}")
+        shown = "; ".join(fell_back[:12]) + ("; ..." if len(fell_back) > 12 else "")
+        word = "leaf uses" if len(fell_back) == 1 else "leaves use"
+        gaps.append(f"portrait: {len(fell_back)} {word} facets (hit-based n below the leaf threshold: videos>=10, channels>=2): {shown}")
     gaps += [f"portrait: facet {f} has no data" for f in PORTRAIT_FACETS
              if not any(v is not None for v in (blocks.get(f) or {}).values())]
     return {"source": "facets_hit" if use_hit else "facets", "n_hit_videos": hits, "n_channels": 1 if channel else hit_channels,
@@ -306,6 +311,12 @@ DEFAULT = "default, not a rule"
 NUMBER = re.compile(r"\b\d+(?:[.,]\d+)?(?:\s*-\s*\d+(?:[.,]\d+)?)?\s*(?:%|min\b|minutes?\b|BPM\b|bpm\b|s\b|sec\b|h\b|hours?\b|videos?\b|channels?\b)|\b(?:BPM|bpm)\s*\d+")
 COVERAGE = re.compile(r"coverage\s+\d+(?:\s+of\s+\d+)?\s+videos?(?:\s*\(\d+(?:[.,]\d+)?\s*%\))?")  # portrait.coverage counts are their own source
 ARTIST = re.compile(r"(in the style of|sounds? like|reminiscent of|inspired by|feat\.|featuring)\s+[A-Z]")
+
+
+def unsourced_number(line):
+    """A unit number with no n= / 'no n in pack' / rule id / default marker / policy marker on the same line."""
+    return bool(NUMBER.search(COVERAGE.sub("", line))) and not (
+        RULE_ID.search(line) or "n=" in line or "no n in pack" in line or DEFAULT in line or POLICY in line)
 
 
 def _job_problems(sheet, pack_json, ids):
@@ -386,7 +397,7 @@ def check_problems(md_path, pack_path):
         last_section = sections and sections[-1].startswith("ad-safety")
         if not (RULE_ID.search(s) or PORTRAIT_REF.search(s) or GAP in s or (last_section and POLICY in s)):
             bad.append(f"{md.name}:{n}: no rule id, portrait.<facet>.<key> or '{GAP}': {s[:70]}")
-        if NUMBER.search(COVERAGE.sub("", s)) and not (RULE_ID.search(s) or "n=" in s or "no n in pack" in s or DEFAULT in s or POLICY in s):
+        if unsourced_number(s):
             bad.append(f"{md.name}:{n}: number without n= / rule id / '{DEFAULT}': {s[:70]}")
         if ARTIST.search(s):
             bad.append(f"{md.name}:{n}: possible artist reference")

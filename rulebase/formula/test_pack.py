@@ -337,7 +337,28 @@ class TestPortrait(Base):
         self.assertEqual(po["n"]["sound.bpm_median"], n(40, 3))
         self.assertEqual(po["n"]["sound.tracks_per_video"], n(90, 5))
         gap = next(g for g in out["gaps"] if g.startswith("portrait: 2 leaves use facets"))
-        self.assertIn("sound.tracks_per_video", gap)
+        self.assertIn("sound.tracks_per_video (hit n=3 videos, 1 channels; all-video n=90 videos, 5 channels)", gap)
+        self.assertIn("sound.vocal_share (hit n=9 videos, 3 channels; all-video n=90 videos, 5 channels)", gap)
+
+    def test_one_fallback_leaf_is_singular(self):
+        n = lambda v, c: {"videos": v, "channels": c}
+        self.lane_file(40, 3, facets={"sound": {"bpm_median": 70}}, facets_hit={"sound": {"bpm_median": 64}},
+                       n={"facets": {"sound.bpm_median": n(90, 5)}, "facets_hit": {"sound.bpm_median": n(3, 1)}})
+        gaps = self.build()["gaps"]
+        self.assertTrue(any(g.startswith("portrait: 1 leaf uses facets") for g in gaps), gaps)
+
+    def test_every_pack_gap_line_passes_the_number_check_when_copied_verbatim(self):
+        n = lambda v, c: {"videos": v, "channels": c}
+        self.lane_file(40, 3, facets={"sound": {"bpm_median": 70, "key_top": "A"}}, facets_hit={"sound": {"bpm_median": 64, "key_top": "C"}},
+                       n={"facets": {"sound.bpm_median": n(90, 5), "sound.key_top": n(90, 5)},
+                          "facets_hit": {"sound.bpm_median": n(3, 1), "sound.key_top": n(11, 2)}})
+        self.put(id="R-sound-0001", lever=["bpm"], direction="increase")
+        self.put(id="R-sound-0002", lever=["bpm"], direction="decrease")
+        self.put(id="R-sound-0003", statement="Explicit lyrics", direction="increase")
+        gaps = self.build()["gaps"] + pack.build_pack("bedroom_dark_rnb", None, {"mood": "sensual"}, FIX / "rules", FIX)["gaps"]
+        self.assertGreater(len(gaps), 8)
+        for g in gaps:
+            self.assertFalse(pack.unsourced_number(f"- {g} — NO RULE — gap"), g)
 
     def test_leaf_without_a_hit_n_entry_uses_facets(self):
         self.lane_file(40, 3)  # facets_hit visual.static_share has no n entry in the helper
