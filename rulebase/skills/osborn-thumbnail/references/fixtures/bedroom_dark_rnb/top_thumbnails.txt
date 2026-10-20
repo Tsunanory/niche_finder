@@ -1,0 +1,5 @@
+syn-bdr-01
+syn-bdr-03
+syn-bdr-05
+syn-bdr-07
+syn-bdr-09
