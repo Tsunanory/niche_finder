@@ -7,7 +7,7 @@ brief only up to non-explicit; label that bullet `sensual lever` and repeat it i
 Last bullet (process line): variants are made by «Осборн-превью» (skill `osborn-thumbnail`) from this brief and the lane — NO RULE — gap.
 
 ## Title - exactly 5 variants
-Sources: `title` cards (patterns, year rule), `season` / `function` cards (the words), `portrait.title.len_median`, `portrait.title.templates`
+Sources: `title` cards (patterns, year rule), `season` / `function` cards (the words), `portrait.title.len_median` (in characters), `portrait.title.templates`
 (derived patterns, digits shown as #). Variants differ by scene or moment, not by clickbait. State each length beside the lane median; do not force it. No swearing, no artist name, no year when a card says so.
 When a sensual lever is present, variant 5 is the calmer fallback. One bullet per variant with its length and the ids it follows.
 
