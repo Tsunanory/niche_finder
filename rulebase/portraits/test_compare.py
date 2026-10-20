@@ -123,5 +123,54 @@ class TestSplitChannel(CompareBase):
         self.assertNotIn("| title.len_median", text)
 
 
+class TestLanesAndCross(CompareBase):
+    def lanes_world(self):
+        return [mk("a1", "A", lane="L1", views=20000, duration_s=1800), mk("a2", "A", lane="L1", duration_s=3600),
+                mk("b1", "B", lane="L1", views=20000, duration_s=5400), mk("b2", "B", lane="L1", duration_s=3600),
+                mk("c1", "C", lane="L2", views=20000, duration_s=7200), mk("c2", "C", lane="L2", duration_s=7200)]
+
+    def test_lanes_columns(self):
+        text = compare.render_lanes(self.ctx(self.lanes_world()), ["L1", "L2", "L3"])
+        header = next(ln for ln in text.splitlines() if ln.startswith("| facet |"))
+        self.assertEqual([c.strip() for c in header.strip("|").split("|")], ["facet", "L1", "L2"])
+        row = next(ln for ln in text.splitlines() if ln.startswith("| length.duration_median_min"))
+        self.assertIn("60 (2 ch / 4 v)", row)                      # L1: channel medians 45 and 75 -> 60
+        self.assertIn("120 (1 ch / 2 v)", row)
+        self.assertIn("L3", text.split("---", 1)[1])               # missing lane is named, not silently dropped
+        self.assertIn("no channels in this scope", text)
+        hit = text.split("## Hit videos only", 1)[1]
+        self.assertIn("(2 ch / 2 v)", next(ln for ln in hit.splitlines() if ln.startswith("| length.duration_median_min")))
+        for ln in window_lines(text):
+            self.assertRegex(ln, r"\d+/\d+", ln)
+
+    def cross_world(self):
+        meta, i = [], 0
+        for (y, p), n in (((1, 1), 25), ((1, 0), 25), ((0, 1), 12), ((0, 0), 30)):
+            for j in range(n):
+                i += 1
+                meta.append(mk(f"v{i}", "A" if i % 2 else "B", age=10 + (j % 10),
+                               views=20000 if j % 5 == 0 else 100, title_has_year=y, premiere=p))
+        return meta
+
+    def test_facet_cross_skips_small_cells(self):
+        text = compare.render_facet_cross(self.ctx(self.cross_world()), "L1")
+        self.assertIn("title_has_year × premiere", text)
+        self.assertIn("skipped (n=12)", text)
+        self.assertIn("(5/25;", text)
+        self.assertIn("hit channels 2", text)
+        self.assertNotIn("vocal_hint ×", text)                     # no vocal hints in the fixture -> no pair with it
+        self.assertNotIn("× vocal_hint", text)
+        self.assertNotIn("(0/0)", text)
+        for ln in window_lines(text):
+            self.assertRegex(ln, r"\d+/\d+", ln)
+
+    def test_facet_cross_flags_from_missing_sources_are_skipped(self):
+        text = compare.render_facet_cross(self.ctx(self.cross_world()), "L1")
+        line = next(ln for ln in text.splitlines() if ln.startswith("Flags with no data"))
+        for flag in ("vocal_hint", "red_share", "has_text", "static_proxy", "static"):
+            self.assertIn(flag, line)                              # named, not silently dropped
+        self.assertNotIn("title_has_year", line)
+
+
 if __name__ == "__main__":
     unittest.main()

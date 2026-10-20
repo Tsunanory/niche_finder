@@ -115,13 +115,13 @@ def cells_videos(videos):
     return {k: (v, f"n={n}") for k, (v, n) in leaves(videos).items()}
 
 
-def cells_lane(lane):
-    """leaf -> (value, 'k ch / N v') from a portrait.build_lane object (eligible-video facets)."""
+def cells_lane(lane, block="facets"):
+    """leaf -> (value, 'k ch / N v') from a portrait.build_lane object (block facets = eligible, facets_hit = hits)."""
     out = {}
     for key in LEAF_KEYS:
         b, k = key.split(".", 1)
-        out[key] = (lane["facets"][b][k],
-                    f"{lane['n']['channels']['facets'][key]} ch / {lane['n']['facets'][key]} v")
+        out[key] = (lane[block][b][k],
+                    f"{lane['n']['channels'][block][key]} ch / {lane['n'][block][key]} v")
     return out
 
 
@@ -212,4 +212,88 @@ def render_split_channel(ctx, lane):
     out.append("")
     ports = lambda g: portrait.build_lane([portrait.build_channel(c, chans[c]) for c in g])
     out += facet_table([f"top third", "bottom third"], [cells_lane(ports(top)), cells_lane(ports(bottom))])
+    return "\n".join(out) + "\n"
+
+
+# ------------------------------------------------------------------------------------------ mode 4: --lanes
+def build_lane_of(vs, lane):
+    """Lane portrait from scoped videos, or None when the lane has no video in scope."""
+    chans = channels_of([v for v in vs if v["lane"] == lane])
+    if not chans:
+        return None
+    return portrait.build_lane([portrait.build_channel(c, chans[c]) for c in sorted(chans)])
+
+
+def render_lanes(ctx, lanes):
+    """One column per lane, one row per facet: median over the lane's channels with (k channels / N videos)."""
+    built = {ln: build_lane_of(ctx["vs"], ln) for ln in lanes}
+    have = [ln for ln in lanes if built[ln]]
+    out = [head(ctx, "Lanes side by side: " + ", ".join(lanes))]
+    for ln in lanes:
+        if not built[ln]:
+            out.append(f"Lane `{ln}`: no channels in this scope — no column.\n")
+    if not have:
+        return "\n".join(out)
+    out += ["| lane | channels | replicable | window videos | hits | hit rate |", "|---|---|---|---|---|---|"]
+    out += [f"| {ln} | {built[ln]['n_channels']} | {built[ln]['n_channels_replicable']} | {built[ln]['n_window']} | "
+            f"{built[ln]['hits']} | {rate_cell(built[ln]['hits'], built[ln]['n_window'])} |" for ln in have]
+    out += ["", "Cells: value over the lane's channels (median / top-3 / mode) with (channels with a value / videos). "
+            "Equal weight per channel.", "", "## Eligible videos"]
+    out += facet_table(have, [cells_lane(built[ln]) for ln in have])
+    out += ["", "## Hit videos only"]
+    out += facet_table(have, [cells_lane(built[ln], "facets_hit") for ln in have])
+    return "\n".join(out) + "\n"
+
+
+# ------------------------------------------------------------------------------------- mode 6: --facet-cross
+FLAGS = [  # (name, function video -> 1 / 0 / None); None = no value (source missing or hint empty)
+    ("vocal_hint", lambda v: {"vocal": 1, "instrumental": 0}.get(v["vocal_hint"])),
+    ("title_has_year", lambda v: v["title_has_year"]),
+    ("has_chapters", lambda v: v["has_chapters"]),
+    ("red_share>=0.30", lambda v: None if v.get("red_share") is None else int(v["red_share"] >= 0.30)),
+    ("has_text", lambda v: v.get("has_text")),
+    ("static_proxy", lambda v: v.get("static_proxy")),
+    ("static", lambda v: v.get("static")),
+    ("premiere", lambda v: v["premiere"]),
+]
+
+
+def cross_cell(group):
+    n = len(group)
+    if n < 20:
+        return f"skipped (n={n})"
+    h = sum(v["hit"] == 1 for v in group)
+    return f"{rate_cell(h, n)}; hit channels {len({v['channel_id'] for v in group if v['hit'] == 1})}"
+
+
+def render_facet_cross(ctx, lane):
+    """2×2 hit tables for pairs of binary flags over the lane's window videos; cells under 20 videos are skipped."""
+    win = [v for v in ctx["vs"] if v["lane"] == lane and v["window"] == 1]
+    out = [head(ctx, f"Lane {lane}: binary flags × hit", lane)]
+    if not win:
+        return out[0] + f"Lane `{lane}` has no window videos in this scope.\n"
+    val = {name: {v["video_id"]: f(v) for v in win} for name, f in FLAGS}
+    live = [n for n, _ in FLAGS if any(x is not None for x in val[n].values())]
+    dead = [n for n, _ in FLAGS if n not in live]
+    out.append(f"Window videos {len(win)}, hits {sum(v['hit'] == 1 for v in win)}. Cells with fewer than 20 videos are "
+               "skipped. Flags: premiere = live-metadata proxy; static_proxy = 3 auto-frames only.\n")
+    if dead:
+        out.append("Flags with no data in this lane/scope: " + ", ".join(dead) + "\n")
+    out += ["## Single flags", "", "| flag | value | result |", "|---|---|---|"]
+    for n in live:
+        for x in (0, 1):
+            out.append(f"| {n} | {x} | {cross_cell([v for v in win if val[n][v['video_id']] == x])} |")
+    out += ["", "## Pairs (rows: first flag, columns: second flag)"]
+    shown = 0
+    for i, a in enumerate(live):
+        for b in live[i + 1:]:
+            cells = {(x, y): [v for v in win if val[a][v["video_id"]] == x and val[b][v["video_id"]] == y]
+                     for x in (0, 1) for y in (0, 1)}
+            if all(len(c) < 20 for c in cells.values()):
+                continue
+            shown += 1
+            out += ["", f"### {a} × {b}", f"| {a} \\ {b} | {b}=0 | {b}=1 |", "|---|---|---|"]
+            out += [f"| {a}={x} | {cross_cell(cells[(x, 0)])} | {cross_cell(cells[(x, 1)])} |" for x in (0, 1)]
+    if not shown:
+        out.append("\nNo pair has a cell with 20 or more videos.")
     return "\n".join(out) + "\n"

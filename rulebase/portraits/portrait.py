@@ -64,6 +64,7 @@ def load_table(data_dir):
             "title_has_year": whole(r["title_has_year"]), "title_template": r["title_template"] or None,
             "season": tags(r["season"]), "function": tags(r["function"]), "mood": tags(r["mood"]),
             "vocal_hint": r["vocal_hint"], "track_count": num(r["track_count"]),
+            "has_chapters": whole(r["has_chapters"]),
         }
         v["vocal"] = {"vocal": 1, "instrumental": 0}.get(v["vocal_hint"])  # fallback; audio overrides below
         videos.append(v)
@@ -90,7 +91,8 @@ def load_table(data_dir):
     thumb_rows = merge("thumb", {
         "red_share": ("red_share", num), "palette": ("palette", text), "text_share": ("text_share", num),
         "layout": ("layout", text), "reuse_group": ("reuse_group", text),
-        "reuse_prev_dist": ("reuse_prev_dist", num)})
+        "reuse_prev_dist": ("reuse_prev_dist", num),
+        "has_text": ("has_text", whole)})
     merge("autoframes", {"static_proxy": ("static_proxy", whole)})
     merge("watch", {"heat_n": ("heat_n", whole), "heat_peak1_s": ("heat_peak1_s", num),
                     "heat_intro_drop": ("heat_intro_drop", num)})

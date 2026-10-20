@@ -84,6 +84,13 @@ class TestLoadTable(Tmp):
         self.assertIsNone(c1["hit"])  # outside the window = no verdict, never 0
         self.assertEqual(next(v for v in videos if v["video_id"] == "a1")["hit"], 0)
 
+    def test_flags_for_facet_cross(self):
+        write_atoms(self.dir, [mk("a1", "A", has_chapters=1), mk("a2", "A")],
+                    thumb=[dict(video_id="a1", channel_id="A", has_text=1)])
+        videos, _ = portrait.load_table(self.dir)
+        a1, a2 = videos
+        self.assertEqual((a1["has_chapters"], a1["has_text"], a2["has_chapters"], a2.get("has_text")), (1, 1, 0, None))
+
     def test_audio_collapse(self):
         write_atoms(self.dir, [mk("a1", "A"), mk("a2", "A")], audio=[
             dict(video_id="a1", channel_id="A", bpm=80, key="C minor", vocals=0, lyrics_theme="night", rhyme_scheme="AABB"),
