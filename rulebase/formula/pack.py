@@ -6,10 +6,31 @@
 
 Exit codes: 0 ok · 1 broken rule card / failed check · 2 unknown lane, channel or argument.
 """
+import json
+import os
 import re
+from pathlib import Path
+
+# Duplicated on purpose (02-contracts.md §1): no shared module.
+DATA_DIR = Path(os.environ.get("RULEBASE_DATA", "/Users/tsunanory/Desktop/niche_finder/analysis_inputs/rulebase"))
+RULES_DIR = Path(__file__).resolve().parent.parent / "rules"
+
+FACETS = ("sound", "visual", "edit", "thumbnail", "title", "description", "length", "cadence",
+          "season", "function", "positioning", "channel")  # §7
+STATUS_RANK = {"owner_rule": 0, "supported": 1, "hypothesis": 2, "rejected": 3}
+CONF_RANK = {"high": 0, "medium": 1, "low": 2}
+OPPOSITE = {"increase": "decrease", "decrease": "increase", "include": "exclude", "exclude": "include"}
+# §8 adsafety: cards that touch mood sensual, explicit words or sexualised packaging.
+# ponytail: word list, not a classifier; a miss only means the card is absent from the checklist section.
+ADSAFE = re.compile(r"\b(sensual\w*|sex|sexy|sexual\w*|erotic\w*|explicit|nsfw|nud(?:e|ity)|lingerie|seduct\w*|"
+                    r"provocative|arous\w*|steamy|profan\w*|swear\w*|cursing)\b", re.I)
 
 
 class CardError(Exception):
+    pass
+
+
+class UsageError(Exception):
     pass
 
 
@@ -86,3 +107,122 @@ def parse_card(text, name="card"):
         card[key] = [] if key == "evidence" and not m.group(2) else _value(m.group(2))
     card["body"] = "\n".join(lines[end + 1:]).strip()
     return card
+
+
+def load_cards(rules_dir):
+    cards, seen = [], {}
+    for path in sorted(Path(rules_dir).glob("*/*.md")):
+        if path.name == "INDEX.md":
+            continue
+        c = parse_card(path.read_text(encoding="utf-8"), path.name)
+        for k in ("id", "facet", "scope", "statement", "status"):
+            if not c.get(k):
+                raise CardError(f"{path.name}: missing {k}")
+        if c["facet"] not in FACETS:
+            raise CardError(f"{path.name}: unknown facet {c['facet']!r}")
+        if c["status"] not in STATUS_RANK:
+            raise CardError(f"{path.name}: unknown status {c['status']!r}")
+        if c.setdefault("confidence", "low") not in CONF_RANK:
+            raise CardError(f"{path.name}: unknown confidence {c['confidence']!r}")
+        if c["id"] in seen:
+            raise CardError(f"{path.name}: duplicate id {c['id']} (also {seen[c['id']]})")
+        seen[c["id"]] = path.name
+        cards.append(c)
+    return cards
+
+
+def _strength(c):
+    return (STATUS_RANK[c["status"]], CONF_RANK[c["confidence"]])
+
+
+def select(cards, lane, wanted, known):
+    """§8 card selection -> (cards strongest first, gaps)."""
+    out, gaps = [], []
+    for c in cards:
+        scope = c["scope"]
+        if scope not in ("any", "music", lane):
+            if not scope.startswith("niche:") and scope not in known:
+                gaps.append(f"card {c['id']} has unknown scope {scope!r} (never selected)")
+            continue
+        if c["status"] == "rejected":
+            continue
+        tags = c.get("tags") or []
+        if tags and not set(tags) & wanted:
+            continue
+        out.append(c)
+    return sorted(out, key=lambda c: (_strength(c), c["id"])), gaps
+
+
+def _conflict(a, b):
+    if a["id"] in (b.get("conflicts") or []) or b["id"] in (a.get("conflicts") or []):
+        return True
+    shared = (set(a.get("lever") or []) & set(b.get("lever") or [])) - {"none"}
+    return bool(shared) and OPPOSITE.get(a.get("direction")) == b.get("direction")
+
+
+def resolve(cards):
+    """Strongest first: a card that conflicts with a kept one is dropped, except owner rules (never dropped)."""
+    kept, gaps = [], []
+    for c in cards:
+        rival = next((k for k in kept if _conflict(k, c)), None)
+        if rival is None:
+            kept.append(c)
+        elif c["status"] == "owner_rule":
+            kept.append(c)
+            gaps.append(f"conflict between owner rules {rival['id']} and {c['id']}: both kept, owner decides")
+        else:
+            tie = " (equal strength, lower id kept)" if _strength(rival) == _strength(c) else ""
+            gaps.append(f"conflict: {c['id']} dropped, {rival['id']} kept{tie}")
+    return kept, gaps
+
+
+def _read_json(path):
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def portrait_block(lane, channel, lane_portraits, data_dir):
+    if lane_portraits is None:
+        return {"source": "none"}, ["portraits_lane.json not found: no portrait numbers"]
+    if lane not in lane_portraits:
+        return {"source": "none"}, [f"no portrait for lane {lane}"]
+    return {"source": "none"}, ["portrait not implemented"]
+
+
+def build_pack(lane, channel, tags, rules_dir, data_dir):
+    rules_dir, data_dir = Path(rules_dir), Path(data_dir)
+    if not rules_dir.is_dir():
+        raise CardError(f"rules dir not found: {rules_dir}")
+    cards = load_cards(rules_dir)
+    lane_portraits = _read_json(data_dir / "portraits_lane.json")
+    lanes_txt = rules_dir / "lanes.txt"
+    known = set(lanes_txt.read_text(encoding="utf-8").split()) if lanes_txt.exists() else set()
+    known |= set(lane_portraits or {})
+    if lane not in known:
+        raise UsageError(f"unknown lane {lane!r}. Known lanes: "
+                         + (", ".join(sorted(known)) or "none found (no lanes.txt, no portraits_lane.json)"))
+    wanted = {t for t in tags.values() if t}
+    sel, gaps = select(cards, lane, wanted, known)
+    sel, more = resolve(sel)
+    gaps += more
+    modules = {m: [] for m in FACETS + ("adsafety",)}
+    for c in sel:
+        modules[c["facet"]].append(c["id"])
+        text = " ".join([c["statement"], c.get("value", ""), " ".join(c.get("tags") or []), c.get("body", "")])
+        if ADSAFE.search(text):
+            modules["adsafety"].append(c["id"])
+    gaps += [f"no rule cards for facet {f}" for f in FACETS if not modules[f]]
+    gaps += [f"no rule card tagged {t}" for t in sorted(wanted)
+             if not any(t in (c.get("tags") or []) for c in sel)]
+    portrait, pgaps = portrait_block(lane, channel, lane_portraits, data_dir)
+    by_facet = sorted(sel, key=lambda c: FACETS.index(c["facet"]))  # stable: strength order kept inside a facet
+    return {
+        "target": {"lane": lane, "channel": channel, **{k: tags.get(k) for k in ("season", "function", "mood")}},
+        "portrait": portrait,
+        "owner_rules": [{"id": c["id"], "facet": c["facet"], "statement": c["statement"]}
+                        for c in sel if c["status"] == "owner_rule"],
+        "rules": [{"id": c["id"], "facet": c["facet"], "statement": c["statement"], "status": c["status"],
+                   "confidence": c["confidence"], "value": c.get("value", ""), "tags": c.get("tags") or []}
+                  for c in by_facet],
+        "modules": modules,
+        "gaps": gaps + pgaps,
+    }

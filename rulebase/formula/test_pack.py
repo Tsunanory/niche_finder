@@ -78,5 +78,189 @@ evidence:
                     pack.parse_card(bad, "bad")
 
 
+def card(id, facet="sound", scope="any", tags=(), status="hypothesis", confidence="low",
+         lever=("none",), direction="set", statement=None, value="", conflicts=(), body="Why."):
+    return f'''---
+id: {id}
+facet: {facet}
+scope: {scope}
+tags: [{", ".join(tags)}]
+statement: "{statement or id + " statement"}"
+lever: [{", ".join(lever)}]
+direction: {direction}
+value: "{value}"
+status: {status}
+confidence: {confidence}
+evidence:
+  - source: "fixture"
+    n: "1/2"
+    metric: "m"
+osborn: none
+test: "t"
+conflicts: [{", ".join(conflicts)}]
+created: 2026-10-20
+---
+{body}
+'''
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.rules, self.data = Path(tmp.name) / "rules", Path(tmp.name) / "data"
+        self.rules.mkdir()
+        self.data.mkdir()
+        (self.rules / "lanes.txt").write_text("lane_a\nlane_b\n")
+
+    def put(self, **kw):
+        d = self.rules / kw.get("facet", "sound")
+        d.mkdir(exist_ok=True)
+        (d / f"{kw['id']}.md").write_text(card(**kw))
+
+    def build(self, lane="lane_a", channel=None, **tags):
+        return pack.build_pack(lane, channel, tags, self.rules, self.data)
+
+
+class TestSelect(Base):
+    def test_scope_inheritance_any_music_lane(self):
+        self.put(id="R-sound-0001", scope="any")
+        self.put(id="R-sound-0002", scope="music")
+        self.put(id="R-sound-0003", scope="lane_a")
+        self.put(id="R-sound-0004", scope="lane_b")
+        self.put(id="R-sound-0005", scope="niche:slow-cooking")
+        self.assertEqual(sorted(self.build()["modules"]["sound"]), ["R-sound-0001", "R-sound-0002", "R-sound-0003"])
+
+    def test_rejected_is_excluded(self):
+        self.put(id="R-sound-0001", status="rejected")
+        self.assertEqual(self.build()["modules"]["sound"], [])
+
+    def test_tagged_card_needs_the_flag_and_untagged_always_passes(self):
+        self.put(id="R-season-0001", facet="season", tags=["christmas"])
+        self.put(id="R-function-0001", facet="function", tags=["sleep"])
+        self.put(id="R-sound-0001", tags=[])
+        self.assertEqual(self.build()["modules"]["season"], [])
+        self.assertEqual(self.build(season="christmas")["modules"]["season"], ["R-season-0001"])
+        self.assertEqual(self.build(season="christmas")["modules"]["function"], [])
+        self.assertEqual(self.build(function="sleep")["modules"]["function"], ["R-function-0001"])
+        for out in (self.build(), self.build(season="christmas")):
+            self.assertEqual(out["modules"]["sound"], ["R-sound-0001"])
+
+    def test_order_owner_supported_hypothesis_then_confidence(self):
+        self.put(id="R-sound-0001", status="hypothesis", confidence="high")
+        self.put(id="R-sound-0002", status="supported", confidence="low")
+        self.put(id="R-sound-0003", status="owner_rule", confidence="low")
+        self.put(id="R-sound-0004", status="hypothesis", confidence="low")
+        self.put(id="R-sound-0005", status="supported", confidence="high")
+        self.assertEqual(self.build()["modules"]["sound"],
+                         ["R-sound-0003", "R-sound-0005", "R-sound-0002", "R-sound-0001", "R-sound-0004"])
+
+    def test_every_facet_has_a_module_and_empty_ones_are_gaps(self):
+        out = self.build()
+        self.assertEqual(set(out["modules"]), set(pack.FACETS) | {"adsafety"})
+        self.assertIn("no rule cards for facet sound", out["gaps"])
+        self.assertNotIn("no rule cards for facet adsafety", out["gaps"])
+
+    def test_requested_tag_without_card_is_a_gap(self):
+        self.put(id="R-season-0001", facet="season", tags=["christmas"])
+        self.assertIn("no rule card tagged valentines", self.build(season="valentines")["gaps"])
+        self.assertNotIn("no rule card tagged christmas", self.build(season="christmas")["gaps"])
+
+    def test_unknown_scope_is_reported_not_silently_dropped(self):
+        self.put(id="R-sound-0001", scope="relax_piano")
+        out = self.build()
+        self.assertEqual(out["modules"]["sound"], [])
+        self.assertTrue(any("R-sound-0001" in g and "relax_piano" in g for g in out["gaps"]))
+
+    def test_rules_array_and_owner_rules_shape(self):
+        self.put(id="R-channel-0001", facet="channel", status="owner_rule", statement="AI is disclosed",
+                 value="always", confidence="high")
+        out = self.build()
+        self.assertEqual(out["rules"], [{"id": "R-channel-0001", "facet": "channel", "statement": "AI is disclosed",
+                                         "status": "owner_rule", "confidence": "high", "value": "always", "tags": []}])
+        self.assertEqual(out["owner_rules"], [{"id": "R-channel-0001", "facet": "channel", "statement": "AI is disclosed"}])
+        self.assertEqual(out["target"], {"lane": "lane_a", "channel": None, "season": None, "function": None, "mood": None})
+
+
+class TestConflicts(Base):
+    def test_owner_rule_in_channel_is_everywhere_and_survives_conflict(self):
+        self.put(id="R-channel-0001", facet="channel", status="owner_rule", confidence="low", lever=["bpm"], direction="decrease")
+        self.put(id="R-channel-0002", facet="channel", status="owner_rule", lever=["bpm"], direction="increase")
+        self.put(id="R-sound-0001", status="supported", confidence="high", lever=["bpm"], direction="increase")
+        out = self.build()
+        self.assertIn("R-channel-0001", out["modules"]["channel"])
+        self.assertEqual({r["id"] for r in out["owner_rules"]}, {"R-channel-0001", "R-channel-0002"})
+        self.assertEqual(out["modules"]["channel"], ["R-channel-0001", "R-channel-0002"])
+        self.assertEqual(out["modules"]["sound"], [])
+        self.assertTrue(any("R-sound-0001" in g and "R-channel-0001" in g for g in out["gaps"]))
+        self.assertTrue(any("owner rules" in g for g in out["gaps"]))
+
+    def test_stronger_kept_weaker_listed_in_gaps(self):
+        self.put(id="R-thumbnail-0001", facet="thumbnail", status="supported", lever=["red_share"], direction="increase")
+        self.put(id="R-thumbnail-0002", facet="thumbnail", status="hypothesis", confidence="high",
+                 lever=["red_share"], direction="decrease")
+        out = self.build()
+        self.assertEqual(out["modules"]["thumbnail"], ["R-thumbnail-0001"])
+        self.assertTrue(any("R-thumbnail-0002" in g for g in out["gaps"]))
+        self.assertNotIn("R-thumbnail-0002", [r["id"] for r in out["rules"]])
+
+    def test_equal_strength_keeps_lower_id(self):
+        self.put(id="R-title-0002", facet="title", lever=["title_has_year"], direction="include")
+        self.put(id="R-title-0001", facet="title", lever=["title_has_year"], direction="exclude")
+        out = self.build()
+        self.assertEqual(out["modules"]["title"], ["R-title-0001"])
+        self.assertTrue(any("R-title-0002" in g and "equal" in g for g in out["gaps"]))
+
+    def test_same_direction_or_no_lever_is_not_a_conflict(self):
+        self.put(id="R-sound-0001", lever=["bpm"], direction="increase")
+        self.put(id="R-sound-0002", lever=["bpm"], direction="increase")
+        self.put(id="R-sound-0003", lever=["none"], direction="decrease")
+        self.put(id="R-sound-0004", lever=["none"], direction="increase")
+        self.assertEqual(len(self.build()["modules"]["sound"]), 4)
+
+    def test_declared_conflicts_field_counts(self):
+        self.put(id="R-sound-0001", status="supported")
+        self.put(id="R-sound-0002", conflicts=["R-sound-0001"])
+        self.assertEqual(self.build()["modules"]["sound"], ["R-sound-0001"])
+
+
+class TestAdsafety(Base):
+    def test_sensual_and_explicit_cards_are_collected(self):
+        self.put(id="R-thumbnail-0001", facet="thumbnail", tags=["sensual"])
+        self.put(id="R-sound-0001", statement="Explicit lyrics raise replays")
+        self.put(id="R-sound-0002", statement="Soft piano lead")
+        self.put(id="R-title-0001", facet="title", body="Caveat: sexualised wording risks limited ads.")
+        out = self.build(mood="sensual")
+        self.assertEqual(sorted(out["modules"]["adsafety"]), ["R-sound-0001", "R-thumbnail-0001", "R-title-0001"])
+        self.assertIn("R-thumbnail-0001", out["modules"]["thumbnail"])
+        self.assertEqual(self.build()["modules"]["adsafety"], ["R-sound-0001", "R-title-0001"])
+
+
+class TestBrokenCards(Base):
+    def test_duplicate_id(self):
+        self.put(id="R-sound-0001")
+        self.put(id="R-sound-0001", facet="visual")
+        with self.assertRaises(pack.CardError):
+            self.build()
+
+    def test_unknown_facet_status_confidence_and_missing_field(self):
+        for kw in ({"facet": "bogus"}, {"status": "maybe"}, {"confidence": "huge"}):
+            with self.subTest(kw=kw):
+                self.setUp()
+                self.put(id="R-sound-0001", **kw)
+                with self.assertRaises(pack.CardError):
+                    self.build()
+        self.setUp()
+        (self.rules / "sound").mkdir()
+        (self.rules / "sound" / "R-sound-0009.md").write_text("---\nid: R-sound-0009\nfacet: sound\n---\n")
+        with self.assertRaises(pack.CardError):
+            self.build()
+
+    def test_index_md_is_skipped(self):
+        self.put(id="R-sound-0001")
+        (self.rules / "sound" / "INDEX.md").write_text("not a card")
+        self.assertEqual(self.build()["modules"]["sound"], ["R-sound-0001"])
+
+
 if __name__ == "__main__":
     unittest.main()
