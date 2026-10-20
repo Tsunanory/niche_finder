@@ -1,7 +1,7 @@
 # Variation brief - the exact shape
 
 `$DATA_DIR/osborn/<lane>-thumbnail-variants.md` has, in this order: (1) a header: lane, date, files read, validator exit
-code and card count; (2) an *Asks* table (ask - answer - why; "no asks" if none); (3) the baseline thumbnail (palette,
+code and card count; (2) an *Asks* table (only requests that break an owner rule or need an unmeasurable number: ask - answer - why; "no asks" if none; constraints go in the header); (3) the baseline thumbnail (palette,
 accent share, layout, text share, each with its leaf n) and whether two levers move together in the sample; (4) the
 control C0 (the baseline thumbnail described as a prompt); (5) N briefs (default 8); (6) a *Lens log*: each of the ten
 lenses used (brief id) or parked (reason); (7) *Rejected but interesting* (idea - owner-rule card id); (8) *Data needs*.

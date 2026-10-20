@@ -1,0 +1,30 @@
+TOTALS uploads 12026 eligible 10924 window 4066 hits 633 (expected 12026 10924 4066 633)
+REPLICABLE window 2022 hits 294 (expected 2022 294)
+BASELINES replicable 294/2022 = 14.54 % | all channels 633/4066 = 15.57 % (reference, not replicable)
+LANE bedroom_dark_rnb ALL channels: window 82 hits 32; premiere-proxy videos 10 of 82, hits among premiere-proxy 0/10, among others 32/72; season-word titles 0 of 82
+LANE bedroom_dark_rnb REPLICABLE: window 82 hits 32; premiere-proxy videos 10 of 82, hits among premiere-proxy 0/10, among others 32/72; season-word titles 0 of 82
+  CHANNEL A: hits 13 of window 23; premiere-proxy 0; replicable yes
+  CHANNEL B: hits 9 of window 14; premiere-proxy 0; replicable yes
+  CHANNEL C: hits 6 of window 13; premiere-proxy 0; replicable yes
+  CHANNEL D: hits 3 of window 6; premiere-proxy 0; replicable yes
+  CHANNEL E: hits 1 of window 4; premiere-proxy 0; replicable yes
+  CHANNEL F: hits 0 of window 22; premiere-proxy 10; replicable yes
+LANE quiet_instrumental_reading ALL channels: window 153 hits 37; premiere-proxy videos 46 of 153, hits among premiere-proxy 9/46, among others 28/107; season-word titles 9 of 153
+LANE quiet_instrumental_reading REPLICABLE: window 153 hits 37; premiere-proxy videos 46 of 153, hits among premiere-proxy 9/46, among others 28/107; season-word titles 9 of 153
+  CHANNEL A: hits 15 of window 22; premiere-proxy 0; replicable yes
+  CHANNEL B: hits 9 of window 46; premiere-proxy 45; replicable yes
+  CHANNEL C: hits 6 of window 8; premiere-proxy 0; replicable yes
+  CHANNEL D: hits 5 of window 8; premiere-proxy 0; replicable yes
+  CHANNEL E: hits 1 of window 12; premiere-proxy 0; replicable yes
+  CHANNEL F: hits 1 of window 3; premiere-proxy 1; replicable yes
+  CHANNEL G: hits 0 of window 47; premiere-proxy 0; replicable yes
+  CHANNEL H: hits 0 of window 7; premiere-proxy 0; replicable yes
+  WITHOUT top 2 channels by hits: hits 13 of window 85 = 15.29 %; top 2 carry 24 of 37 hits
+LANE night_cozy_instrumental_jazz ALL channels: window 103 hits 27; premiere-proxy videos 57 of 103, hits among premiere-proxy 25/57, among others 2/46; season-word titles 20 of 103
+LANE night_cozy_instrumental_jazz REPLICABLE: window 82 hits 27; premiere-proxy videos 57 of 82, hits among premiere-proxy 25/57, among others 2/25; season-word titles 0 of 82
+  CHANNEL A: hits 15 of window 21; premiere-proxy 20; replicable yes
+  CHANNEL B: hits 11 of window 23; premiere-proxy 23; replicable yes
+  CHANNEL C: hits 1 of window 23; premiere-proxy 0; replicable yes
+  CHANNEL D: hits 0 of window 17; premiere-proxy 0; replicable no
+  CHANNEL E: hits 0 of window 15; premiere-proxy 14; replicable yes
+  CHANNEL F: hits 0 of window 4; premiere-proxy 0; replicable no

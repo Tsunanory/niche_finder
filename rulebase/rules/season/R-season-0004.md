@@ -13,7 +13,7 @@ evidence:
   - source: "docs/2026-10-16-response-to-astra-top10.md:38"
     n: "0/82"
     metric: "window videos in the lane with a seasonal title: 0 of 82 (doc); the doc names couples season October-March as the natural season"
-  - source: "DATA_DIR/osborn/recount-2026-10-20.txt:3"
+  - source: "rulebase/rules/evidence/recount-2026-10-20.txt:4-5"
     n: "0/82"
     metric: "same count reproduced with a rough season-word regex on titles; not a substitute for atoms_meta.season"
 osborn: none

@@ -6,7 +6,7 @@ front of you; the folder changes as collectors finish.
 - **Which files exist.** Often only `atoms_meta.csv` (32 columns), `portraits.csv`, `portraits_lane.json`, `portraits/`,
   `compare/`. No `atoms_thumb`, `atoms_watch`, `atoms_frames`, `atoms_audio`, `atoms_autoframes`: a missing file is "no"
   in the data-needs table. `pilot_pairs.csv`, `capture_sample.csv`, `watch_sample.csv` are sample plans, not atoms.
-  Also useful: `compare/intersections.md` (its header says what is provisional), `compare/facet-cross-<lane>.md` (splits such as
+  `compare/lanes-*.md` may be a single file (`lanes-rnb.md`) or absent: the Adapt lens then uses `compare/facet-cross-<lane>.md` and the portraits of sibling lanes. Also useful: `compare/intersections.md` (its header says what is provisional), `compare/facet-cross-<lane>.md` (splits such as
   premiere and chapters), `compare/lane-<lane>-channel.md`, `compare/lane-<lane>-hit.md`.
 - **Lane rows.** In `atoms_meta.csv` a lane is `lane == <lane>`; `canonical_niche` is an older taxonomy and gives different rows.
 - **Lane leaves are channel aggregates.** A lane portrait leaf is a median / mode / mean over the lane's channels, so a share can be
@@ -23,6 +23,8 @@ front of you; the folder changes as collectors finish.
   lane rows, so `lift_over_best_single` is then a lift over the lane, not over the best single tag. `label` is `;`-joined.
 - **`lane-<lane>-hit.md`** compares hit videos with non-hit videos of the channels that HAVE a hit only; channels with no hit are
   missing from the non-hit side. Read the n it prints.
+- **Raw text in leaves.** `title.templates` can hold a real title (seen twice) instead of a template, and `handle` columns hold names: do not copy them; note "leaf holds raw text" in Table 1 block A. Mood and function tags are title wording, not audience research.
+- **Lane quirks seen.** One zero-hit channel can drive the whole lane contrast (and is missing from the hit report's non-hit side); `eligible` can be 0 on many rows of one channel (unexplained: flag it); premiere rows can all sit in one channel while the lane leaf says 0.0; a hitting channel's hour, length and title length can be constants; some lane leaves are the median of channel shares or the mean over hit channels only (e.g. `premiere_share`, `axes.function`). Before trusting an `amplifies` row, leave one channel out (lens 9).
 - **Templates** that differ only by spacing (`vol.#` / `vol. #`) are one template: sum them.
 - **Names.** `portraits.csv` (`handle`) and some reports carry artist-like handles. Refer to channels by id or "channel A/B",
   never by handle or title (the no-artist-name rule covers them).
