@@ -59,23 +59,24 @@ def _text(t):
 
 
 def parse_heatmap(data):
-    """[(startMillis, durationMillis, score)] from the heatmap marker list (entity form; old heatMarkerRenderer form as fallback)."""
-    out = []
+    """[(startMillis, durationMillis, score)] from the heatmap marker list. The entity form wins; the old
+    heatMarkerRenderer form is used only when there is no entity list (a page may carry both for the same video)."""
+    ent, leg = [], []
     for d in _walk(data):
         if d.get("markerType") == "MARKER_TYPE_HEATMAP":
             for m in d.get("markers", []):
                 try:
-                    out.append((int(m["startMillis"]), int(m.get("durationMillis", 0)), float(m["intensityScoreNormalized"])))
+                    ent.append((int(m["startMillis"]), int(m.get("durationMillis", 0)), float(m["intensityScoreNormalized"])))
                 except (KeyError, TypeError, ValueError):
                     pass
         elif "heatMarkerRenderer" in d:
             m = d["heatMarkerRenderer"]
             try:
-                out.append((int(m["timeRangeStartMillis"]), int(m.get("markerDurationMillis", 0)),
+                leg.append((int(m["timeRangeStartMillis"]), int(m.get("markerDurationMillis", 0)),
                             float(m["heatMarkerIntensityScoreNormalized"])))
             except (KeyError, TypeError, ValueError):
                 pass
-    return sorted(out)
+    return sorted(ent or leg)
 
 
 def _player_chapters(data):
@@ -392,17 +393,11 @@ def _utc(now):
     return now().astimezone(timezone.utc)
 
 
-def _log_state(today):
-    """(pages counted today, ids that need no refetch). neterr never reached a page: not counted, retried later."""
-    n, done = 0, set()
+def _used_today(today):
+    """Every log line dated today counts toward the cap, whatever its status (a timed-out request may have reached
+    YouTube). Resume is separate: only a stored watch/<id>.json marks a page done."""
     log = DATA_DIR / "watch.log"
-    if log.exists():
-        for line in log.read_text().splitlines():
-            f = line.split()
-            if len(f) >= 3 and f[2] != "neterr":
-                n += f[0] == today
-                done.add(f[1])
-    return n, done
+    return sum(l.split()[0] == today for l in log.read_text().splitlines() if l.split()) if log.exists() else 0
 
 
 def _write_json(path, obj):
@@ -430,10 +425,10 @@ def fetch_run(max_n, cap, opener=http_get, sleep=time.sleep, now=lambda: datetim
     """Fetch up to max_n pages, never more than cap per UTC day (counted from watch.log), never past a stop signal."""
     today = _utc(now).strftime("%Y-%m-%d")
     stop_file, out = DATA_DIR / "YT_STOP", {"fetched": 0, "stopped": None}
-    used, done = _log_state(today)
+    used = _used_today(today)
     with open(DATA_DIR / "watch_sample.csv", encoding="utf-8", newline="") as f:
         todo = [r for r in sorted(csv.DictReader(f), key=lambda r: int(r["priority"]))
-                if r["video_id"] not in done and not (DATA_DIR / "watch" / (r["video_id"] + ".json")).exists()]
+                if not (DATA_DIR / "watch" / (r["video_id"] + ".json")).exists()]  # wall/noparse/httpNNN/neterr stay retryable
     budget = min(max_n, cap - used)
     out.update(used_today=used, cap=cap, left_in_sample=len(todo))
     bad = 0

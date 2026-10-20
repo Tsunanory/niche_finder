@@ -93,6 +93,16 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(p["chapters"], [{"start_s": 0, "title": "One"}, {"start_s": 95, "title": "Two"}])
         self.assertEqual(p["chapters_source"], "player")
 
+    def test_heatmap_forms_are_not_double_counted(self):
+        entity = heat_data([0.6, 0.2, 0.9, 0.1])
+        legacy = {"playerOverlays": {"markersMap": [{"key": "HEATSEEKER", "value": {"heatmap": {"heatmapRenderer": {"heatMarkers": [
+            {"heatMarkerRenderer": {"timeRangeStartMillis": i * 1000, "markerDurationMillis": 1000,
+                                    "heatMarkerIntensityScoreNormalized": v}} for i, v in enumerate([0.6, 0.2, 0.9, 0.1])]}}}}]}}
+        both = dict(entity, **legacy)
+        self.assertEqual(len(watch.parse_heatmap(both)), 4)  # entity wins
+        self.assertEqual(watch.parse_heatmap(both), watch.parse_heatmap(entity))
+        self.assertEqual(watch.parse_heatmap(legacy), [(0, 1000, 0.6), (1000, 1000, 0.2), (2000, 1000, 0.9), (3000, 1000, 0.1)])
+
     def test_no_player_response_is_not_ok(self):
         self.assertFalse(watch.parse_page("<html>nothing here</html>")["ok"])
 
@@ -329,8 +339,14 @@ class FetchTest(unittest.TestCase):
         self.sample(["v%d" % i for i in range(10)])
         (self.d / "watch.log").write_text("".join("2026-10-20 old%d ok 1 0 0\n" % i for i in range(17))
                                           + "2026-10-19 y ok 1 0 0\n2026-10-20 e neterr 0 0 0\n2026-10-20 w wall 0 0 0\n")
-        r = self.run_(self.opener(self.ok()), max_n=60, cap=20)  # 17 ok + 1 wall today = 18 counted (neterr is not a page read)
-        self.assertEqual(r["fetched"], 2)
+        r = self.run_(self.opener(self.ok()), max_n=60, cap=20)  # 17 ok + neterr + wall = 19 today (a timeout may have reached YouTube)
+        self.assertEqual(r["fetched"], 1)
+
+    def test_neterr_timeouts_cannot_exceed_the_cap_across_restarts(self):
+        self.sample(["v%d" % i for i in range(60)])
+        for _ in range(30):  # every request times out; each run stops after 2 bad pages in a row
+            self.run_(self.opener(OSError("timed out")))
+        self.assertEqual(len(self.urls), 20)
 
     def test_cap_reached_no_requests(self):
         self.sample(["v1"])
@@ -342,15 +358,22 @@ class FetchTest(unittest.TestCase):
         self.sample(["v1", "v2", "v3"])
         self.assertEqual(self.run_(self.opener(self.ok()), max_n=1)["fetched"], 1)
 
-    def test_resume_skips_done_and_retries_neterr(self):
-        self.sample(["have", "logged", "retry", "new"])
+    def test_resume_skips_only_stored_pages_wall_noparse_http_neterr_are_retried(self):
+        self.sample(["have", "walled", "noparse", "http500", "retry", "new"])
         (self.d / "watch").mkdir()
         (self.d / "watch" / "have.json").write_text(json.dumps(
             {"video_id": "have", "fetched_at": "x", "http_status": 200, "duration_s": 1, "heat_n": 0, "heat_markers": [], "chapters": [],
              "chapters_source": "none", "probe": {}}))
-        (self.d / "watch.log").write_text("2026-10-19 logged ok 1 0 0\n2026-10-19 retry neterr 0 0 0\n")
+        (self.d / "watch.log").write_text("2026-10-19 have ok 1 0 0\n2026-10-19 walled wall 0 0 0\n2026-10-19 noparse noparse 5 0 0\n"
+                                          "2026-10-19 http500 http500 0 0 0\n2026-10-19 retry neterr 0 0 0\n")
         self.run_(self.opener(self.ok()))
-        self.assertEqual([u.rsplit("=", 1)[1] for u in self.urls], ["retry", "new"])
+        self.assertEqual([u.rsplit("=", 1)[1] for u in self.urls], ["walled", "noparse", "http500", "retry", "new"])
+
+    def test_first_sample_id_walled_yesterday_is_the_first_request_today(self):
+        self.sample(["first", "second"])
+        (self.d / "watch.log").write_text("2026-10-19 first wall 0 0 0\n")
+        self.run_(self.opener(self.ok()), max_n=1)
+        self.assertEqual([u.rsplit("=", 1)[1] for u in self.urls], ["first"])
 
     def test_stop_file_blocks_everything(self):
         self.sample(["v1"])
@@ -421,15 +444,28 @@ class FetchTest(unittest.TestCase):
     def test_curl_get_same_contract(self):
         self.check_client(watch.curl_get)
 
-    def check_client(self, client):
-        seen = {}
+    def test_cookie_check_catches_a_client_with_a_cookie_jar(self):
+        import urllib.request
+        import http.cookiejar
+        op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+        def jar_client(url):
+            with op.open(url) as r:
+                return r.status, r.geturl(), r.read().decode()
+        first, second = self.two_requests(jar_client)
+        self.assertNotIn("cookie", first)
+        self.assertIn("cookie", second)  # the test below would fail for this client
+
+    def two_requests(self, client):
+        """Run client twice against a local server that sets a cookie on every reply; return the 2 header dicts."""
+        seen = []
 
         class H(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                seen.update({k.lower(): v for k, v in self.headers.items()})
+                seen.append({k.lower(): v for k, v in self.headers.items()})
                 body = "h\u00e9llo".encode()
                 self.send_response(200)
-                self.send_header("Set-Cookie", "a=b")
+                self.send_header("Set-Cookie", "a=b; Path=/")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -440,12 +476,20 @@ class FetchTest(unittest.TestCase):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
-        status, final, body = client("http://127.0.0.1:%d/watch" % srv.server_port)
+        url = "http://127.0.0.1:%d/watch" % srv.server_port
+        status, final, body = client(url)
         self.assertEqual((status, body), (200, "h\u00e9llo"))
         self.assertTrue(final.endswith("/watch"))
-        self.assertNotIn("cookie", seen)
-        self.assertEqual(seen["accept-language"], "en-US,en;q=0.9")
-        self.assertIn("Chrome", seen["user-agent"])
+        client(url)
+        self.assertEqual(len(seen), 2)
+        return seen
+
+    def check_client(self, client):
+        first, second = self.two_requests(client)
+        for seen in (first, second):  # the server set a cookie on reply 1; request 2 must not send it back
+            self.assertNotIn("cookie", seen)
+            self.assertEqual(seen["accept-language"], "en-US,en;q=0.9")
+            self.assertIn("Chrome", seen["user-agent"])
 
 
 class SummaryTest(unittest.TestCase):
