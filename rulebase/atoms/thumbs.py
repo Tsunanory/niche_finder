@@ -8,14 +8,17 @@ Public CDN i.ytimg.com only, anonymous, <= 2 req/s, one connection. Stops on 403
   python3 rulebase/atoms/thumbs.py wayback <video_id> [...]                            # Wayback CDX, no Pillow needed at call time
 Tests: uv run --with pillow --with numpy python -m unittest discover -s rulebase/atoms -p 'test_thumbs.py' -v
 """
+import argparse
 import csv
 import http.client
 import io
 import json
 import os
+import statistics
 import subprocess
 import sys
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -475,3 +478,192 @@ def run_pipeline(items, fetcher, max_n, mode="run", workers=3, checkpoint=250):
         pool.shutdown(wait=True)
         finalize()
     return st
+
+
+# ---------------------------------------------------------------- wayback + report
+def parse_cdx(text):
+    """Wayback CDX json -> (captures, max distinct digests under one original URL). Distinct digests = distinct image files seen."""
+    try:
+        rows = json.loads(text)
+    except ValueError:
+        return 0, 0
+    if not isinstance(rows, list) or len(rows) < 2:
+        return 0, 0
+    oi, di = rows[0].index("original"), rows[0].index("digest")
+    seen = {}
+    for r in rows[1:]:
+        seen.setdefault(r[oi], set()).add(r[di])
+    return len(rows) - 1, max(len(v) for v in seen.values())
+
+
+def cmd_wayback(a):
+    """One public archive.org CDX request per id, 1 s apart; counts only - nothing is downloaded. Not YouTube, so YT_STOP does not apply."""
+    import urllib.error
+    import urllib.request
+    n = c1 = c2 = 0
+    for vid in a.ids:
+        url = "http://web.archive.org/cdx/search/cdx?url=i.ytimg.com/vi/%s/*&output=json&filter=statuscode:200" % vid
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=60) as r:
+                caps, digs = parse_cdx(r.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as e:
+            print("%s HTTP %s - stopping" % (vid, e.code))
+            return 2
+        except OSError as e:
+            print("%s error %s - stopping" % (vid, e))
+            return 2
+        n, c1, c2 = n + 1, c1 + (caps > 0), c2 + (digs > 1)
+        print("%s captures=%d distinct_images_max=%d" % (vid, caps, digs), flush=True)
+        time.sleep(1.0)
+    print("videos %d | with >=1 capture %d | with >=2 distinct images under one URL %d" % (n, c1, c2))
+    return 0
+
+
+def _med(x):
+    return round(statistics.median(x), 4) if x else None
+
+
+def hit_vs_nonhit(rows):
+    """rows: dicts lane, hit (0/1), value (float), reuse_group -> {lane|"ALL": counts and medians}.
+    *_indep collapses each reuse group to ONE observation (mean) per hit class: a shared-asset bundle is one observation."""
+    def indep(sel):
+        groups, singles = {}, []
+        for r in sel:
+            (groups.setdefault(r["reuse_group"], []) if r["reuse_group"] else singles).append(r["value"])
+        return singles + [statistics.mean(v) for v in groups.values()]
+    out = {}
+    for lane in sorted({r["lane"] for r in rows}) + ["ALL"]:
+        d = {}
+        for name, h in (("hit", 1), ("non", 0)):
+            sel = [r for r in rows if r["hit"] == h and (lane == "ALL" or r["lane"] == lane)]
+            ind = indep(sel)
+            d.update({"n_" + name: len(sel), "med_" + name: _med([r["value"] for r in sel]),
+                      "n_%s_indep" % name: len(ind), "med_%s_indep" % name: _med(ind)})
+        out[lane] = d
+    return out
+
+
+def share_by_lane(rows):
+    """rows: dicts lane, value (0/1) -> {lane|"ALL": {n, share}}."""
+    out = {}
+    for lane in sorted({r["lane"] for r in rows}) + ["ALL"] * bool(rows):
+        v = [r["value"] for r in rows if lane == "ALL" or r["lane"] == lane]
+        out[lane] = {"n": len(v), "share": round(sum(v) / len(v), 4)}
+    return out
+
+
+def group_stats(rows):
+    """rows with reuse_group, channel_id, phash -> groups biggest first: n, distinct channels, diameter (max pairwise Hamming;
+    diameter > REUSE_DIST means single linkage chained covers that are not all the same picture)."""
+    g = {}
+    for r in rows:
+        if r["reuse_group"]:
+            g.setdefault(r["reuse_group"], []).append(r)
+    out = []
+    for name, m in g.items():
+        diam = max((hamming(a["phash"], b["phash"]) for i, a in enumerate(m) for b in m[i + 1:]), default=0)
+        out.append({"group": name, "n": len(m), "channels": len({r["channel_id"] for r in m}), "diameter": diam,
+                    "video_ids": sorted(r["video_id"] for r in m)})
+    return sorted(out, key=lambda x: (-x["n"], x["group"]))
+
+
+def _fnum(x):
+    return float(x) if x not in ("", None) else None
+
+
+def cmd_report(a):
+    vids, cls = load_videos()
+    by = {v["video_id"]: v for v in vids}
+    trows = {r["video_id"]: r for r in read_csv(DATA_DIR / "atoms_thumb.csv")}
+    arows = {r["video_id"]: r for r in read_csv(DATA_DIR / "atoms_autoframes.csv")}
+    win = [v for v in vids if v["window"]]
+    meas = {k: r for k, r in trows.items() if r["phash"]}
+    print("# S2 numbers (generated by thumbs.py report; AS_OF 2026-10-15T13:30Z)\n")
+    print("## Coverage")
+    print("- window videos: %d | in atoms_thumb.csv %d (measured %d, blank stubs %d) | in atoms_autoframes.csv %d (static_proxy filled %d)" % (
+        len(win), sum(v["video_id"] in trows for v in win), sum(v["video_id"] in meas for v in win),
+        sum(v["video_id"] in trows and v["video_id"] not in meas for v in win), sum(v["video_id"] in arows for v in win),
+        sum(v["video_id"] in arows and arows[v["video_id"]]["static_proxy"] != "" for v in win)))
+    print("- all rows: thumb %d (measured %d, stubs %d) | autoframes %d (filled %d) | eligible measured %d of %d | all uploads measured %d of %d" % (
+        len(trows), len(meas), len(trows) - len(meas), len(arows), sum(r["static_proxy"] != "" for r in arows.values()),
+        sum(v["eligible"] and v["video_id"] in meas for v in vids), sum(v["eligible"] for v in vids), len(meas), len(vids)))
+    print("- acceptance ids present:", {i: (i in trows, i in arows) for i in ACCEPT})
+    print("- thumbnail res:", dict(Counter(r["thumb_res"] for r in meas.values())))
+
+    print("\n## Acceptance check (same-cover evidence)")
+    lose = [i for i in ACCEPT[:3] if i in meas]
+    if len(lose) == 3:
+        print("- LOSE CONTROL x3: pairwise Hamming %s | reuse_group %s" % (
+            [hamming(meas[x]["phash"], meas[y]["phash"]) for i, x in enumerate(lose) for y in lose[i + 1:]], [meas[i]["reuse_group"] for i in lose]))
+    if all(i in meas for i in ACCEPT[3:]):
+        d = hamming(meas[ACCEPT[3]]["phash"], meas[ACCEPT[4]]["phash"])
+        print("- OBSESSION / DON'T STOP (same base photo, different captions): Hamming %d -> %s at <= %d | reuse_group %s / %s" % (
+            d, "groups" if d <= REUSE_DIST else "does NOT group", REUSE_DIST, meas[ACCEPT[3]]["reuse_group"] or "-", meas[ACCEPT[4]]["reuse_group"] or "-"))
+
+    print("\n## Reuse")
+    gs = group_stats(list(meas.values()))
+    inside = [r for r in meas.values() if r["reuse_prev_dist"] != "" and int(r["reuse_prev_dist"]) <= REUSE_DIST]
+    cross = [r for r in meas.values() if r["reuse_group"] and len({m["channel_id"] for m in meas.values() if m["reuse_group"] == r["reuse_group"]}) > 1]
+    print("- measured %d | in a reuse group %d (%d groups) | same-channel repeat of previous cover (reuse_prev_dist <= 8) %d | in a group spanning >= 2 channels %d" % (
+        len(meas), sum(g["n"] for g in gs), len(gs), len(inside), len(cross)))
+    print("- 5 largest groups (diameter = max pairwise Hamming inside; > 8 means the group chains covers):")
+    for g in gs[:5]:
+        chans = sorted({cls[by[v]["channel_id"]]["title"] for v in g["video_ids"] if v in by})
+        lanes = sorted({by[v]["lane"] for v in g["video_ids"] if v in by})
+        print("  - %s: n=%d videos, %d channels, diameter %d, lanes %s, channels %s | sample ids %s" % (
+            g["group"], g["n"], g["channels"], g["diameter"], lanes, chans[:6], g["video_ids"][:3]))
+
+    def rep(title, sel):
+        print("\n## %s - red_share median, hit vs non-hit, window videos (views-based proxy for CTR; CTR itself is creator-only)" % title)
+        rows = [{"lane": v["lane"], "hit": v["hit"], "value": _fnum(meas[v["video_id"]]["red_share"]), "reuse_group": meas[v["video_id"]]["reuse_group"]}
+                for v in win if sel(v) and v["video_id"] in meas]
+        print("| lane | n hit | med hit | n non | med non | n hit indep | med hit indep | n non indep | med non indep |\n|---|---|---|---|---|---|---|---|---|")
+        for lane, d in hit_vs_nonhit(rows).items():
+            thin = " (thin: n<10)" if min(d["n_hit"], d["n_non"]) < 10 else ""
+            print("| %s%s | %d | %s | %d | %s | %d | %s | %d | %s |" % (lane, thin, d["n_hit"], d["med_hit"], d["n_non"], d["med_non"],
+                  d["n_hit_indep"], d["med_hit_indep"], d["n_non_indep"], d["med_non_indep"]))
+    rep("Replicable (target + ai_original)", lambda v: v["target"] == "target" and v["origin"] == "ai_original")
+    rep("All 272 channels", lambda v: True)
+
+    print("\n## static_proxy = 1 share per lane, window videos with the three auto-frames (PROXY: 3 frames; blind to loops and small motion)")
+    rows = [{"lane": v["lane"], "value": int(arows[v["video_id"]]["static_proxy"])} for v in win
+            if v["video_id"] in arows and arows[v["video_id"]]["static_proxy"] != ""]
+    print("| lane | n | static_proxy=1 share |\n|---|---|---|")
+    for lane, d in share_by_lane(rows).items():
+        print("| %s | %d | %s |" % (lane, d["n"], d["share"]))
+    ht = [meas[v["video_id"]] for v in win if v["video_id"] in meas]
+    filled = [r for r in ht if r["has_text"] != ""]
+    print("\n## Other atoms, window videos (n=%d measured): has_text share %s (of %d with OCR result) | layout %s" % (
+        len(ht), round(sum(r["has_text"] == "1" for r in filled) / len(filled), 4) if filled else None, len(filled),
+        dict(Counter(r["layout"] for r in ht))))
+    return 0
+
+
+def cmd_run(a):
+    vids, cls = load_videos()
+    print("contracts section 3 expected values:")
+    if not expected_check(vids, cls):
+        sys.exit("expected values differ - stopping before any request")
+    mode = "rebuild" if a.cmd == "rebuild" else "refetch" if a.refetch else "run"
+    st = run_pipeline(work_list(vids), None if mode == "rebuild" else Fetcher(), a.max, mode=mode)
+    print("done:", st, "| thumbnail changes seen in history:", len(thumb_changes(read_csv(DATA_DIR / "thumb_history.csv"))))
+    return 2 if st["stopped"] else 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", help="fetch + measure what is missing (resumable); stops on YT_STOP / 403 / 429")
+    r.add_argument("--max", type=int, required=True, help="process at most N videos in this call")
+    r.add_argument("--refetch", action="store_true", help="download again even if cached/measured (history shows changes)")
+    b = sub.add_parser("rebuild", help="re-measure every cached image, no network")
+    b.add_argument("--max", type=int, default=10**9)
+    sub.add_parser("report", help="print counts, acceptance check, reuse groups, red_share hits vs non-hits, static proxy per lane")
+    w = sub.add_parser("wayback", help="Wayback CDX capture counts for video ids (public archive.org API, 1 req/s)")
+    w.add_argument("ids", nargs="+")
+    a = ap.parse_args(argv)
+    return {"run": cmd_run, "rebuild": cmd_run, "report": cmd_report, "wayback": cmd_wayback}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

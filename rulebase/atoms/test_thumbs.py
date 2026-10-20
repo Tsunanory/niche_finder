@@ -2,6 +2,7 @@
 Run: uv run --with pillow --with numpy python -m unittest discover -s rulebase/atoms -p 'test_thumbs.py' -v
 """
 import io
+import json
 import shutil
 import tempfile
 import threading
@@ -528,6 +529,45 @@ class TestChanges(unittest.TestCase):
              {"video_id": "y", "fetched_at": "t1", "phash": "0" * 16}, {"video_id": "y", "fetched_at": "t2", "phash": "%016x" % 0xff}]
         ch = thumbs.thumb_changes(h)
         self.assertEqual([(c["video_id"], c["dist"]) for c in ch], [("y", 8)])
+
+
+class TestWaybackAndReport(unittest.TestCase):
+    def test_parse_cdx_empty(self):
+        self.assertEqual(thumbs.parse_cdx("[]"), (0, 0))
+        self.assertEqual(thumbs.parse_cdx(""), (0, 0))
+
+    def test_parse_cdx_counts_captures_and_distinct_images_per_url(self):
+        hdr = ["urlkey", "timestamp", "original", "mimetype", "statuscode", "digest", "length"]
+        rows = [hdr,
+                ["k", "20260101000000", "https://i.ytimg.com/vi/x/maxresdefault.jpg", "image/jpeg", "200", "D1", "1"],
+                ["k", "20260201000000", "https://i.ytimg.com/vi/x/maxresdefault.jpg", "image/jpeg", "200", "D2", "1"],
+                ["k", "20260301000000", "https://i.ytimg.com/vi/x/hqdefault.jpg", "image/jpeg", "200", "D9", "1"]]
+        self.assertEqual(thumbs.parse_cdx(json.dumps(rows)), (3, 2))
+
+    def test_hit_vs_nonhit_medians_and_group_collapse(self):
+        rows = [{"lane": "L", "hit": 1, "value": v, "reuse_group": g} for v, g in
+                ((0.9, "g1"), (0.7, "g1"), (0.8, "g1"), (0.1, ""))]            # a 3-cover bundle + one single
+        rows += [{"lane": "L", "hit": 0, "value": v, "reuse_group": ""} for v in (0.0, 0.2, 0.4)]
+        r = thumbs.hit_vs_nonhit(rows)["L"]
+        self.assertEqual((r["n_hit"], r["n_non"]), (4, 3))
+        self.assertEqual(r["med_hit"], 0.75)                                  # median of 0.1, 0.7, 0.8, 0.9
+        self.assertEqual(r["med_non"], 0.2)
+        self.assertEqual(r["n_hit_indep"], 2)                                 # bundle = ONE observation (mean 0.8) + the single
+        self.assertAlmostEqual(r["med_hit_indep"], 0.45)
+        self.assertEqual(thumbs.hit_vs_nonhit(rows)["ALL"]["n_hit"], 4)
+
+    def test_group_stats_diameter_flags_chains(self):
+        rows = [{"video_id": v, "channel_id": c, "reuse_group": "g1", "phash": "%016x" % x}
+                for v, c, x in (("a", "c1", 0), ("b", "c2", (1 << 8) - 1), ("c", "c3", (1 << 16) - 1))]
+        g = thumbs.group_stats(rows)[0]
+        self.assertEqual((g["group"], g["n"], g["channels"], g["diameter"]), ("g1", 3, 3, 16))
+
+    def test_share_by_lane(self):
+        rows = [{"lane": "L", "value": 1}, {"lane": "L", "value": 0}, {"lane": "L", "value": 1}, {"lane": "M", "value": 0}]
+        r = thumbs.share_by_lane(rows)
+        self.assertEqual((r["L"]["n"], r["L"]["share"]), (3, round(2 / 3, 4)))
+        self.assertEqual((r["ALL"]["n"], r["ALL"]["share"]), (4, 0.5))
+        self.assertEqual(thumbs.share_by_lane([]), {})
 
 
 if __name__ == "__main__":
