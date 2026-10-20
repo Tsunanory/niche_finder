@@ -241,9 +241,24 @@ def _lanes(root):
     return set((f if f.exists() else HERE / "lanes.txt").read_text(encoding="utf-8").split())
 
 
-def load_rules(root):
-    """(cards, errors) for every card file under root; errors are 'relative/path: message'."""
+def _base_ids(base):
+    """id -> path for the cards of a read-only base rules dir; unparsable files are skipped (its own run reports them)."""
+    ids = {}
+    for p in sorted(Path(base).rglob("*.md")) if base else []:
+        if p.name == "INDEX.md":
+            continue
+        try:
+            ids.setdefault(parse_card(p.read_text(encoding="utf-8")).get("id"), p)
+        except (ValueError, OSError):
+            pass
+    return ids
+
+
+def load_rules(root, base=None):
+    """(cards, errors) for every card file under root; errors are 'relative/path: message'.
+    base = an existing rules dir (read-only): its ids count for conflicts, duplicates and --next-id."""
     root = Path(root)
+    base_ids = _base_ids(base)
     files = sorted(p for p in root.rglob("*.md") if p.name != "INDEX.md")
     parsed, errors = [], []
     for p in files:
@@ -256,8 +271,10 @@ def load_rules(root):
         i = c.get("id")
         if i in ids:
             errors.append(f"{p.relative_to(root)}: duplicate id {i} (also in {ids[i].relative_to(root)})")
+        if i in base_ids:
+            errors.append(f"{p.relative_to(root)}: duplicate id {i} (also in base {base_ids[i]})")
         ids.setdefault(i, p)
-    ctx = {"lanes": _lanes(root), "ids": set(ids), "root": root}
+    ctx = {"lanes": _lanes(root), "ids": set(ids) | set(base_ids), "root": root}
     cards = []
     for p, c in parsed:
         errors += [f"{p.relative_to(root)}: {m}" for m in validate(c, dict(ctx, path=p))]
@@ -279,8 +296,8 @@ def write_index(root, cards):
     os.replace(tmp, target)
 
 
-def next_id(root, facet):
-    nums = [int(m.group(1)) for p in Path(root).rglob("*.md")
+def next_id(roots, facet):
+    nums = [int(m.group(1)) for r in roots for p in Path(r).rglob("*.md")
             if (m := re.match(rf"^R-{facet}-(\d+)$", p.stem))]
     return f"R-{facet}-{max(nums, default=0) + 1:04d}"
 
@@ -290,15 +307,17 @@ def main(argv=None):
     ap.add_argument("--rules", default=str(HERE), help="rules directory (default: next to this script)")
     ap.add_argument("--no-write", action="store_true", help="validate only, leave INDEX.md alone")
     ap.add_argument("--next-id", metavar="FACET", help="print the next free card id for FACET and exit")
+    ap.add_argument("--base", metavar="DIR", help="existing rules dir (read-only): its ids count for conflicts, "
+                    "duplicates and --next-id; use it to validate a candidate batch against the real rule base")
     a = ap.parse_args(argv)
     root = Path(a.rules)
     if a.next_id:
         if a.next_id not in FACETS:
             print(f"unknown facet {a.next_id!r}; facets: {', '.join(FACETS)}", file=sys.stderr)
             return 2
-        print(next_id(root, a.next_id))
+        print(next_id([root] + ([Path(a.base)] if a.base else []), a.next_id))
         return 0
-    cards, errors = load_rules(root)
+    cards, errors = load_rules(root, a.base)
     if errors:
         print("\n".join(errors))
         print(f"INVALID: {len(errors)} error(s) in {len(cards)} cards")

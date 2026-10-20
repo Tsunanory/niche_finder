@@ -272,6 +272,50 @@ class TestValidate(Base):
         self.assertEqual(self.errors(), [])
 
 
+class TestBase(Base):
+    """--base: validate a candidate batch against an existing rules dir."""
+
+    def setUp(self):
+        super().setUp()
+        self.base = self.dir / "base"
+        (self.base / "title").mkdir(parents=True)
+        (self.base / "title" / "R-title-0002.md").write_text(render({"id": "R-title-0002", "facet": "title"}),
+                                                             encoding="utf-8")
+        self.cand = self.dir / "cand"
+        self.cand.mkdir()
+
+    def put_cand(self, text, facet="thumbnail", name=None):
+        d = self.cand / facet
+        d.mkdir(exist_ok=True)
+        (d / f"{name or index.parse_card(text)['id']}.md").write_text(text, encoding="utf-8")
+
+    def test_conflict_to_a_base_card_needs_the_base(self):
+        self.put_cand(render({"conflicts": ["R-title-0002"]}))
+        self.has(index.load_rules(self.cand)[1], "unknown conflict id")
+        self.assertEqual(index.load_rules(self.cand, self.base)[1], [])
+
+    def test_duplicate_id_with_base(self):
+        self.put_cand(render({"id": "R-title-0002", "facet": "title"}), facet="title")
+        self.has(index.load_rules(self.cand, self.base)[1], "duplicate id R-title-0002")
+
+    def test_next_id_counts_the_base(self):
+        code, out = self.run_main("--rules", str(self.cand), "--base", str(self.base), "--next-id", "title")
+        self.assertEqual((code, out.strip()), (0, "R-title-0003"))
+
+    def test_invalid_base_card_does_not_fail_the_batch(self):
+        (self.base / "title" / "R-title-0009.md").write_text("not a card", encoding="utf-8")
+        self.put_cand(render())
+        code, _ = self.run_main("--rules", str(self.cand), "--base", str(self.base), "--no-write")
+        self.assertEqual(code, 0)
+
+    def test_base_cards_are_not_indexed_into_the_batch(self):
+        self.put_cand(render())
+        self.run_main("--rules", str(self.cand), "--base", str(self.base))
+        text = (self.cand / "INDEX.md").read_text(encoding="utf-8")
+        self.assertIn("R-thumbnail-0001", text)
+        self.assertNotIn("R-title-0002", text)
+
+
 class TestCli(Base):
     def test_writes_index_with_one_line_per_card(self):
         self.put(render())
