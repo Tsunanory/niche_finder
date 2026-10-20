@@ -11,6 +11,7 @@ import json
 import os
 import re
 import random
+import statistics
 import sys
 import time
 import urllib.error
@@ -465,3 +466,89 @@ def fetch_run(max_n, cap, opener=http_get, sleep=time.sleep, now=lambda: datetim
                 break
     out["atoms_rows"] = build_atoms()
     return out
+
+
+# ---------------------------------------------------------------- summary (descriptive; n next to every number)
+def _med(xs):
+    return round(statistics.median(xs), 4) if xs else None
+
+
+def summary_data(js, lane_of):
+    groups = {}
+    for j in js:
+        groups.setdefault(lane_of.get(j["video_id"], "?"), []).append(j)
+    groups["ALL"] = list(js)
+    out = {}
+    for name, g in groups.items():
+        rows = [(atoms_row(j), j.get("duration_s")) for j in g]
+        heat = [(r, d) for r, d in rows if r["heat_n"]]
+        p1 = [(r["heat_peak1_s"], d) for r, d in heat if r["heat_peak1_s"] != ""]
+        first = [r["peak_track_is_first"] for r, _ in heat if r["peak_track_is_first"] != ""]
+        buckets = {"<1": 0, "1-3": 0, "3-10": 0, "10+": 0}
+        for s, _ in p1:
+            buckets["<1" if s < 60 else "1-3" if s < 180 else "3-10" if s < 600 else "10+"] += 1
+        rel = [s / d for s, d in p1 if d]
+        drops = [r["heat_intro_drop"] for r, _ in heat if r["heat_intro_drop"] != ""]
+        chap = [r["chapters_n"] for r, _ in rows if r["chapters_n"]]
+        out[name] = {"pages": len(rows), "with_heat": len(heat), "intro_drop_median": _med(drops), "intro_drop_n": len(drops),
+                     "peak1_minutes": buckets, "peak1_n": len(p1), "peak1_rel_median": _med(rel), "peak1_rel_n": len(rel),
+                     "peak_first_k": sum(first), "peak_first_n": len(first), "chapters_median": _med(chap),
+                     "with_chapters": len(chap)}
+    return out
+
+
+def summary_lines(js, lane_of):
+    lines = ["heatmap = relative replay intensity, proxy for retention, not retention (n = pages read, descriptive only)"]
+    for name, g in sorted(summary_data(js, lane_of).items(), key=lambda kv: (kv[0] == "ALL", kv[0])):
+        pct = lambda k, n: "%d/%d" % (k, n) + (" (%.0f%%)" % (100 * k / n) if n else "")
+        lines += ["%s  n=%d pages" % (name, g["pages"]),
+                  "  heatmap present: %s, n=%d" % (pct(g["with_heat"], g["pages"]), g["pages"]),
+                  "  intro drop (marker0 - mean of markers 1-4) median: %s, n=%d" % (g["intro_drop_median"], g["intro_drop_n"]),
+                  "  peak1 by minute %s, n=%d; peak1 / duration median %s, n=%d"
+                  % (g["peak1_minutes"], g["peak1_n"], g["peak1_rel_median"], g["peak1_rel_n"]),
+                  "  peak track is the first track: %s, n=%d (videos with chapters and a peak)"
+                  % (pct(g["peak_first_k"], g["peak_first_n"]), g["peak_first_n"]),
+                  "  chapters per video (videos that have any) median: %s, n=%d of %d pages"
+                  % (g["chapters_median"], g["with_chapters"], g["pages"])]
+    return lines
+
+
+# ---------------------------------------------------------------- CLI
+def cmd_run(a):
+    r = fetch_run(a.max, a.cap)
+    print("fetched %(fetched)d; counted today %(used_today)d of cap %(cap)d before this run; %(left_in_sample)d pages left in "
+          "watch_sample.csv; atoms rows %(atoms_rows)d" % r)
+    if r["stopped"]:
+        print("STOPPED:", r["stopped"])
+    return 0
+
+
+def cmd_atoms(_a):
+    print("atoms_watch.csv rows:", build_atoms())
+    return 0
+
+
+def cmd_summary(_a):
+    js = [json.loads(f.read_text()) for f in sorted((DATA_DIR / "watch").glob("*.json"))]
+    with open(DATA_DIR / "watch_sample.csv", encoding="utf-8", newline="") as f:
+        lane_of = {r["video_id"]: r["lane"] for r in csv.DictReader(f)}
+    print("\n".join(summary_lines(js, lane_of)))
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("sample", help="check §3 expected values, write pilot_pairs.csv + watch_sample.csv").set_defaults(fn=cmd_sample)
+    r = sub.add_parser("run", help="fetch pages (resumes; daily cap counted from watch.log)")
+    r.add_argument("--max", type=int, default=20, help="pages in this call (keep a call under 10 min: <= 60)")
+    r.add_argument("--cap", type=int, default=20, help="pages per UTC day; raise only after the lead's 'S3 full: <N>/day'")
+    r.set_defaults(fn=cmd_run)
+    sub.add_parser("atoms", help="rebuild atoms_watch.csv from watch/*.json").set_defaults(fn=cmd_atoms)
+    sub.add_parser("summary", help="descriptive summary of what was fetched").set_defaults(fn=cmd_summary)
+    a = ap.parse_args(argv)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

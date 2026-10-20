@@ -419,5 +419,34 @@ class FetchTest(unittest.TestCase):
         self.assertIn("Chrome", seen["user-agent"])
 
 
+class SummaryTest(unittest.TestCase):
+    def setUp(self):
+        a = hundred()                                   # peak1 at 30 s of 100 s, first track, 3 chapters
+        b = dict(hundred(peaks=(50, 70, 10)), video_id="v2")  # peak1 at 50 s -> track B, not first
+        c = dict(hundred(), video_id="v3", heat_start_ms=[], heat_score=[], chapters=[])  # no heatmap, no chapters
+        d = dict(hundred(), video_id="v4", chapters=[])  # heatmap, no chapters
+        self.js = [a, b, c, d]
+        self.lane = {"v1": "A", "v2": "A", "v3": "B", "v4": "B"}
+
+    def test_numbers(self):
+        g = watch.summary_data(self.js, self.lane)
+        A, B, ALL = g["A"], g["B"], g["ALL"]
+        self.assertEqual((A["pages"], A["with_heat"], B["pages"], B["with_heat"], ALL["pages"], ALL["with_heat"]), (2, 2, 2, 1, 4, 3))
+        self.assertEqual((A["intro_drop_median"], A["intro_drop_n"]), (0.6, 2))
+        self.assertEqual(A["peak1_minutes"], {"<1": 2, "1-3": 0, "3-10": 0, "10+": 0})
+        self.assertEqual((A["peak1_rel_median"], A["peak1_rel_n"]), (0.4, 2))  # (0.3 + 0.5) / 2
+        self.assertEqual((A["peak_first_k"], A["peak_first_n"]), (1, 2))
+        self.assertEqual((B["peak_first_k"], B["peak_first_n"]), (0, 0))  # no chapters -> no denominator
+        self.assertEqual((A["chapters_median"], A["with_chapters"]), (3, 2))
+        self.assertEqual(B["with_chapters"], 0)
+
+    def test_lines_carry_n_and_the_proxy_label(self):
+        text = "\n".join(watch.summary_lines(self.js, self.lane))
+        self.assertIn("proxy for retention, not retention", text)
+        for line in text.splitlines():
+            if line.startswith(("  heatmap", "  intro", "  peak1", "  peak track", "  chapters")):
+                self.assertIn("n=", line, line)
+
+
 if __name__ == "__main__":
     unittest.main()
