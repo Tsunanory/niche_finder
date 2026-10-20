@@ -95,7 +95,7 @@ def parse_card(text, name="card"):
     card, key = {}, None
     for n, raw in enumerate(lines[1:end], 2):
         line = _strip_comment(raw)
-        if not line.strip():
+        if not line.strip() or raw.lstrip().startswith("#"):
             continue
         if line[0] in " \t":  # evidence block: '  - source: "…"' then '    n: "…"' …
             m = re.match(r"\s*(-\s+)?(\w+):\s*(.*)$", line)
@@ -118,7 +118,7 @@ def parse_card(text, name="card"):
 
 def load_cards(rules_dir):
     cards, seen = [], {}
-    for path in sorted(Path(rules_dir).glob("*/*.md")):
+    for path in sorted(Path(rules_dir).rglob("*.md")):  # any depth, incl. directly in rules/ (same as index.py)
         if path.name == "INDEX.md":
             continue
         c = parse_card(path.read_text(encoding="utf-8"), path.name)
@@ -221,7 +221,9 @@ def portrait_block(lane, channel, lane_portraits, data_dir):
     # Per leaf: the facets_hit value only with >= 10 videos (and, for a lane, >= 2 channels) behind it, else the facets value.
     base, hit = p.get("facets") or {}, (p.get("facets_hit") or {}) if use_hit else {}
     n_all = p.get("n") or {}
-    n_base, n_hit = n_all.get("facets") or {}, n_all.get("facets_hit") or {}
+    # a channel portrait may carry a plain int per leaf: that is {videos: n, channels: 1}
+    fix = lambda m: {k: {"videos": v, "channels": 1 if channel else None} if isinstance(v, int) else v for k, v in m.items()}
+    n_base, n_hit = fix(n_all.get("facets") or {}), fix(n_all.get("facets_hit") or {})
     blocks, leaf_source, leaf_n, fell_back = {}, {}, {}, []
     for f in dict.fromkeys([*base, *hit]):
         blocks[f] = {}
@@ -264,6 +266,10 @@ def build_pack(lane, channel, tags, rules_dir, data_dir):
     modules = {m: [] for m in FACETS + ("adsafety",)}
     for c in sel:
         modules[c["facet"]].append(c["id"])
+    for c in sel:  # an APPLIED card that raises / includes explicit or sexualised content is a limited-ads lever
+        text = f"{c['statement']} {c.get('value', '')}".lower()
+        if c.get("direction") in ("increase", "include") and any(w in text for w in ("explicit", "sexualised", "sexualized")):
+            gaps.append(f"adsafety: applied card {c['id']} pushes explicit/sexualised content ({c['direction']}): limited-ads risk")
     flagged = [c for c in in_scope if is_adsafety(c)]  # the tags filter does not apply here (§8)
     modules["adsafety"] = [c["id"] for c in flagged]
     gaps += [f"no rule cards for facet {f}" for f in FACETS if not modules[f]]
@@ -298,7 +304,7 @@ DEFAULT = "default, not a rule"
 # A number with a unit on a sheet line needs an n, a rule id or the default marker on the same line.
 # ponytail: regex on units only; a wrong number next to a right id still passes.
 NUMBER = re.compile(r"\b\d+(?:[.,]\d+)?(?:\s*-\s*\d+(?:[.,]\d+)?)?\s*(?:%|min\b|minutes?\b|BPM\b|bpm\b|s\b|sec\b|h\b|hours?\b|videos?\b|channels?\b)|\b(?:BPM|bpm)\s*\d+")
-COVERAGE = re.compile(r"coverage\s+\d+\s+videos?")  # portrait.coverage counts are their own source
+COVERAGE = re.compile(r"coverage\s+\d+(?:\s+of\s+\d+)?\s+videos?(?:\s*\(\d+(?:[.,]\d+)?\s*%\))?")  # portrait.coverage counts are their own source
 ARTIST = re.compile(r"(in the style of|sounds? like|reminiscent of|inspired by|feat\.|featuring)\s+[A-Z]")
 
 
@@ -400,8 +406,9 @@ def check_problems(md_path, pack_path):
     if not sections or not sections[-1].startswith("ad-safety"):
         bad.append("last section must be 'Ad-safety check'")
     tags = pack_json["target"]
-    if (tags.get("mood") == "sensual" or any("sensual" in r.get("tags", []) for r in pack_json["rules"])) \
-            and WARNING not in text:
+    lever = (tags.get("mood") == "sensual" or any("sensual" in r.get("tags", []) for r in pack_json["rules"])
+             or any(g.startswith("adsafety: applied card") for g in pack_json["gaps"]))
+    if lever and WARNING not in text:
         bad.append(f"sensual lever in this sheet but the line '{WARNING}' is missing")
     js = md.with_suffix(".json")
     try:

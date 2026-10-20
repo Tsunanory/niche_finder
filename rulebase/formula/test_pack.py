@@ -71,6 +71,11 @@ evidence:
         self.assertEqual(c["tags"], ["christmas", "winter"])
         self.assertEqual([e["source"] for e in c["evidence"]], ["a:1", "b:2"])
 
+    def test_full_line_comments_inside_the_frontmatter_are_skipped(self):
+        text = "---\n# a note about the card\nid: R-x-0001\n   # indented note\ntags: [a]\n---\nbody\n"
+        c = pack.parse_card(text, "x")
+        self.assertEqual((c["id"], c["tags"]), ("R-x-0001", ["a"]))
+
     def test_malformed_cards_raise(self):
         for bad in ("no frontmatter", "---\nid: x\n", "---\nid R-x\n---\n", "---\ntags: [a, b\n---\n"):
             with self.subTest(bad=bad):
@@ -182,6 +187,17 @@ class TestSelect(Base):
         self.assertEqual(out["target"], {"lane": "lane_a", "channel": None, "season": None, "function": None, "mood": None})
 
 
+class TestCardDiscovery(Base):
+    def test_cards_are_found_recursively_including_directly_in_rules(self):
+        (self.rules / "R-sound-0100.md").write_text(card("R-sound-0100"))
+        deep = self.rules / "sound" / "old" / "deeper"
+        deep.mkdir(parents=True)
+        (deep / "R-sound-0101.md").write_text(card("R-sound-0101"))
+        self.put(id="R-sound-0102")
+        (deep / "INDEX.md").write_text("not a card")
+        self.assertEqual(sorted(self.build()["modules"]["sound"]), ["R-sound-0100", "R-sound-0101", "R-sound-0102"])
+
+
 class TestConflicts(Base):
     def test_owner_rule_in_channel_is_everywhere_and_survives_conflict(self):
         self.put(id="R-channel-0001", facet="channel", status="owner_rule", confidence="low", lever=["bpm"], direction="decrease")
@@ -245,6 +261,15 @@ class TestAdsafety(Base):
         self.assertEqual(sensual["modules"]["thumbnail"], ["R-thumbnail-0001"])
         self.assertEqual([c["id"] for c in quiet["adsafety_cards"]], ["R-thumbnail-0001"])  # statement for the sheet
         self.assertEqual(quiet["adsafety_cards"][0]["tags"], ["sensual"])
+
+    def test_applied_explicit_card_with_increase_or_include_warns(self):
+        self.put(id="R-sound-0001", statement="Explicit lyrics raise replays", direction="increase")
+        self.put(id="R-title-0001", facet="title", statement="Sexualized wording in titles", direction="include", tags=["romantic"])
+        self.put(id="R-thumbnail-0001", facet="thumbnail", statement="Keep packaging non-explicit", direction="exclude")
+        self.put(id="R-thumbnail-0002", facet="thumbnail", statement="Sexualised thumbnails bring limited ads", direction="set")
+        warn = lambda out: sorted(g.split()[3] for g in out["gaps"] if g.startswith("adsafety: applied card"))
+        self.assertEqual(warn(self.build()), ["R-sound-0001"])  # the title card is not applied without --mood romantic
+        self.assertEqual(warn(self.build(mood="romantic")), ["R-sound-0001", "R-title-0001"])
 
     def test_out_of_scope_and_rejected_cards_are_not_adsafety(self):
         self.put(id="R-sound-0001", scope="lane_b", tags=["sensual"])
@@ -365,6 +390,21 @@ class TestPortrait(Base):
         self.assertTrue(any("lane_b" in g and "lane_a" in g for g in big["gaps"]))
         with self.assertRaises(pack.UsageError):
             self.build(channel="UCmissing")
+
+
+class TestChannelN(Base):
+    def test_plain_int_n_of_a_channel_portrait_becomes_videos_and_one_channel(self):
+        (self.data / "portraits").mkdir()
+        ch = {"channel_id": "UCx", "lane": "lane_a", "hits": 31,
+              "facets": {"sound": {"bpm_median": 55, "tracks_per_video": 9}},
+              "facets_hit": {"sound": {"bpm_median": 50, "tracks_per_video": 14}},
+              "n": {"facets": {"sound.bpm_median": 40, "sound.tracks_per_video": 40},
+                    "facets_hit": {"sound.bpm_median": 12, "sound.tracks_per_video": 9}}}
+        (self.data / "portraits" / "UCx.json").write_text(json.dumps(ch))
+        po = self.build(channel="UCx")["portrait"]
+        self.assertEqual((po["sound"]["bpm_median"], po["sound"]["tracks_per_video"]), (50, 9))
+        self.assertEqual(po["n"]["sound.bpm_median"], {"videos": 12, "channels": 1})
+        self.assertEqual(po["n"]["sound.tracks_per_video"], {"videos": 40, "channels": 1})
 
 
 class TestNiche(Base):
@@ -522,6 +562,17 @@ class TestCheck(Base):
         js = good_jobs()
         js["tags"] = ["sensual"]
         self.assertEqual(self.problems(warned, js), [])
+
+    def test_pack_adsafety_warning_gap_requires_the_limited_ads_line(self):
+        self.put(id="R-sound-0002", statement="Explicit lyrics raise replays", direction="increase")
+        self.write_pack()
+        self.assertTrue(any("limited-ads risk" in g for g in self.problems()))
+
+    def test_coverage_share_wordings_are_their_own_source(self):
+        for ok in ("- Pilot-sized: audio coverage 8 of 190 videos (4%) [portrait.sound.bpm_median]",
+                   "- Pilot-sized: thumb coverage 0 of 120 videos (0%), no n in pack [portrait.thumbnail.layout_top]"):
+            self.assertEqual(self.problems(GOOD_MD.replace("## Ad-safety", ok + "\n\n## Ad-safety")), [], ok)
+        self.assertEqual(len(self.problems(GOOD_MD.replace("## Ad-safety", "- Pilot-sized: share is 4% [portrait.sound.bpm_median]\n\n## Ad-safety"))), 1)
 
     def test_artist_reference_in_md_or_job_prompt(self):
         got = self.problems(GOOD_MD.replace("Soft piano lead", "Soft piano lead in the style of Someone"))
