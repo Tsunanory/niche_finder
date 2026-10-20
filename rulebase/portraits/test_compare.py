@@ -172,5 +172,100 @@ class TestLanesAndCross(CompareBase):
         self.assertNotIn("title_has_year", line)
 
 
+def spread(prefix, n, hits, channels, **over):
+    """n window videos spread over channels; the first `hits` are hits, taken round-robin so every channel gets some."""
+    return [mk(f"{prefix}{i}", channels[i % len(channels)], age=10 + (i % 15), views=20000 if i < hits else 100, **over)
+            for i in range(n)]
+
+
+def combo(rows, name):
+    return next(r for r in rows if r["combo"] == name)
+
+
+class TestIntersections(Tmp):
+    def rows(self, meta, **atoms):
+        write_atoms(self.dir, meta, **atoms)
+        videos, _ = portrait.load_table(self.dir)
+        return compare.intersections(videos)
+
+    def amplify_world(self):
+        return (spread("g1_", 30, 12, "AB", season="autumn", function="study")
+                + spread("g2_", 30, 3, "A", season="autumn")
+                + spread("g3_", 30, 3, "B", function="study")
+                + spread("l2_", 30, 0, "C", lane="L2"))
+
+    def test_amplifies_needs_lift_n_and_two_units(self):
+        rows = self.rows(self.amplify_world())
+        r = combo(rows, "season=autumn × function=study")
+        self.assertEqual((r["n_videos"], r["hits"], r["hit_rate"]), (30, 12, 0.4))
+        self.assertEqual(r["best_single_rate"], 0.25)
+        self.assertEqual(r["lift_over_best_single"], 0.15)
+        self.assertEqual(r["baseline"], 0.15)                      # no lane in the combo -> overall 18/120
+        self.assertEqual((r["hit_channels"], r["independent_units"]), (2, 2))
+        self.assertEqual(r["label"], "amplifies;two_channel")
+        self.assertEqual(r["lane"], "")
+
+    def test_single_tag_with_same_rate_is_not_amplifies(self):
+        r = combo(self.rows(self.amplify_world()), "lane=L1 × season=autumn")
+        self.assertEqual(r["baseline"], 0.2)                       # lane L1: 18/90
+        self.assertEqual(r["lift_over_best_single"], 0.0)          # the season tag alone already gives 25 %
+        self.assertNotIn("amplifies", r["label"])
+        self.assertEqual(r["lane"], "L1")
+
+    def test_triples_enumerated(self):
+        rows = self.rows(self.amplify_world())
+        t = combo(rows, "lane=L1 × season=autumn × function=study")
+        self.assertEqual((t["n_videos"], t["hits"]), (30, 12))
+        self.assertIn("amplifies", t["label"])                     # best single is the 25 % tag, 40 % > 25 %
+
+    def test_below_min_n_not_listed(self):
+        rows = self.rows(spread("x", 19, 5, "AB", season="autumn", function="study"))
+        self.assertEqual(rows, [])
+
+    def test_one_channel_combo(self):
+        meta = spread("a", 25, 10, "A", season="autumn", mood="calm") + spread("b", 30, 0, "B")
+        r = combo(self.rows(meta), "season=autumn × mood=calm")
+        self.assertEqual((r["hit_channels"], r["independent_units"]), (1, 1))
+        self.assertEqual(r["label"], "one_channel")
+
+    def test_cross_channel_reuse_group_is_one_unit(self):
+        meta = spread("a", 40, 10, "AB", season="autumn", mood="calm")
+        self.assertEqual(combo(self.rows(meta), "season=autumn × mood=calm")["independent_units"], 2)
+        thumb = [dict(video_id="a0", channel_id="A", reuse_group="g1"), dict(video_id="a1", channel_id="B", reuse_group="g1")]
+        r = combo(self.rows(meta, thumb=thumb), "season=autumn × mood=calm")
+        self.assertEqual((r["hit_channels"], r["independent_units"]), (2, 1))
+        self.assertEqual(r["label"], "one_channel")
+
+    def test_video_with_two_tags_counts_in_both(self):
+        rows = self.rows(spread("a", 20, 4, "AB", season="autumn;halloween", function="study"))
+        self.assertEqual(combo(rows, "season=autumn × function=study")["n_videos"], 20)
+        self.assertEqual(combo(rows, "season=halloween × function=study")["n_videos"], 20)
+
+    def test_top10_needs_three_units(self):
+        meta = (spread("a", 30, 15, "ABC", season="autumn", function="study")        # 3 units
+                + spread("b", 30, 20, "AB", season="summer", function="study")       # 2 units, higher rate
+                + spread("z", 60, 0, "Z"))
+        rows = self.rows(meta)
+        top = compare.top_ranked(rows)
+        names = [r["combo"] for r in top]
+        self.assertIn("season=autumn × function=study", names)
+        self.assertNotIn("season=summer × function=study", names)
+        self.assertTrue(all(r["independent_units"] >= 3 for r in top))
+        self.assertLessEqual(len(top), 10)
+
+    def test_render_has_sections_csv_columns_and_n(self):
+        write_atoms(self.dir, self.amplify_world())
+        videos, sources = portrait.load_table(self.dir)
+        ctx = compare.make_ctx(videos, sources, "all")
+        text, rows = compare.render_intersections(ctx)
+        for title in ("## Top 10", "## amplifies", "## one_channel", "## two_channel"):
+            self.assertIn(title, text)
+        for ln in window_lines(text):
+            self.assertRegex(ln, r"\d+/\d+", ln)
+        csv_text = compare.intersections_csv(rows)
+        self.assertEqual(csv_text.splitlines()[0], "combo,lane,n_videos,hits,hit_rate,baseline,best_single_rate,"
+                         "lift_over_best_single,hit_channels,independent_units,label")
+
+
 if __name__ == "__main__":
     unittest.main()

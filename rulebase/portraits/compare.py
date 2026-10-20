@@ -4,8 +4,11 @@
     python3 rulebase/portraits/compare.py --lane L --split hit|channel [--scope all|replicable]
     python3 rulebase/portraits/compare.py --keywords | --lanes a,b,c | --intersections | --facet-cross --lane L
 """
+import csv
+import io
 import math
 from collections import defaultdict
+from itertools import combinations, product
 
 import portrait
 from portrait import DATA_DIR, LEAF_KEYS, LEAF_SOURCE, leaves
@@ -297,3 +300,129 @@ def render_facet_cross(ctx, lane):
     if not shown:
         out.append("\nNo pair has a cell with 20 or more videos.")
     return "\n".join(out) + "\n"
+
+
+# ------------------------------------------------------------------------------- mode 5: --intersections
+DIMS = ("lane", "season", "function", "mood")
+CSV_COLS = ("combo lane n_videos hits hit_rate baseline best_single_rate lift_over_best_single hit_channels "
+            "independent_units label").split()
+
+
+def channel_units(videos):
+    """channel_id -> unit id. Channels that share a reuse_group (same artwork bundle) are ONE independent unit."""
+    parent = {v["channel_id"]: v["channel_id"] for v in videos}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    groups = defaultdict(set)
+    for v in videos:
+        if v.get("reuse_group"):
+            groups[v["reuse_group"]].add(v["channel_id"])
+    for chans in groups.values():
+        first, *rest = sorted(chans)
+        for c in rest:
+            parent[find(c)] = find(first)
+    return find
+
+
+def intersections(vs, min_n=20, all_videos=None):
+    """Pairs and triples of lane / season / function / mood tags over window videos with >= min_n videos.
+    -> list of dicts (the intersections.csv columns + `_`-prefixed extras for the markdown)."""
+    win = [v for v in vs if v["window"] == 1]
+    find = channel_units(all_videos if all_videos is not None else vs)
+    singles = defaultdict(lambda: [0, 0])  # (dim, tag) -> [n, hits]
+    acc = defaultdict(lambda: [0, 0, set()])  # key -> [n, hits, hit channels]
+    for v in win:
+        hit = v["hit"] == 1
+        opts = {"lane": [v["lane"]], "season": sorted(set(v["season"])), "function": sorted(set(v["function"])),
+                "mood": sorted(set(v["mood"]))}
+        for d in DIMS:
+            for t in opts[d]:
+                singles[(d, t)][0] += 1
+                singles[(d, t)][1] += hit
+        for r in (2, 3):
+            for dims in combinations(DIMS, r):
+                for tags in product(*(opts[d] for d in dims)):
+                    a = acc[tuple(zip(dims, tags))]
+                    a[0] += 1
+                    a[1] += hit
+                    if hit:
+                        a[2].add(v["channel_id"])
+    all_hits = sum(v["hit"] == 1 for v in win)
+    rows = []
+    for key, (n, hits, hch) in acc.items():
+        if n < min_n:
+            continue
+        lane = dict(key).get("lane", "")
+        if lane:
+            base_n, base_k = singles[("lane", lane)]  # the lane's own window hit rate
+        else:
+            base_k, base_n = all_hits, len(win)       # overall rate of this scope
+        best = max(key, key=lambda dt: (singles[dt][1] / singles[dt][0], dt))
+        best_n, best_k = singles[best]
+        rate, base, best_rate = hits / n, base_k / base_n, best_k / best_n
+        lift = rate - best_rate
+        units = len({find(c) for c in hch})
+        label = [x for x, on in (("amplifies", lift > 1e-9 and n >= min_n and units >= 2),
+                                 ("one_channel", units == 1), ("two_channel", units == 2)) if on]
+        rows.append({"combo": " × ".join(f"{d}={t}" for d, t in key), "lane": lane, "n_videos": n, "hits": hits,
+                     "hit_rate": portrait.r4(rate), "baseline": portrait.r4(base),
+                     "best_single_rate": portrait.r4(best_rate), "lift_over_best_single": portrait.r4(lift),
+                     "hit_channels": len(hch), "independent_units": units, "label": ";".join(label),
+                     "_baseline_kn": (base_k, base_n), "_best": (f"{best[0]}={best[1]}", best_k, best_n),
+                     "_raw_gap": rate - base})
+    return sorted(rows, key=lambda r: r["combo"])
+
+
+def top_ranked(rows, k=10):
+    """Top k by (hit rate − baseline) among combos with >= 3 independent units."""
+    ok = [r for r in rows if r["independent_units"] >= 3]
+    return sorted(ok, key=lambda r: (-r["_raw_gap"], -r["n_videos"], r["combo"]))[:k]
+
+
+def intersections_csv(rows):
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(CSV_COLS)
+    for r in rows:
+        w.writerow([r[c] for c in CSV_COLS])
+    return buf.getvalue()
+
+
+def _rows_table(rows):
+    out = ["| combo | hit rate | baseline | best single tag | lift (pp) | hit channels | units | label |",
+           "|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        bk, bn = r["_baseline_kn"]
+        name, k, n = r["_best"]
+        out.append(f"| {r['combo']} | {rate_cell(r['hits'], r['n_videos'])} | {100 * bk / bn:.1f} % ({bk}/{bn}) | "
+                   f"{name}: {100 * k / n:.1f} % ({k}/{n}) | {100 * r['lift_over_best_single']:+.1f} | "
+                   f"{r['hit_channels']} | {r['independent_units']} | {r['label'] or '—'} |")
+    return out
+
+
+def render_intersections(ctx, cap=30):
+    rows = intersections(ctx["vs"], all_videos=ctx["all"])
+    by = lambda lab: [r for r in rows if lab in r["label"].split(";")]
+    amp = sorted(by("amplifies"), key=lambda r: (-r["lift_over_best_single"], -r["n_videos"], r["combo"]))
+    out = [head(ctx, "Axis intersections: lane × season × function × mood"),
+           "Combo = a pair or triple of tags from different dimensions; a video with several tags of one dimension counts "
+           "in each. Only window videos; combos need ≥ 20 of them. Baseline = the lane's window hit rate when the combo "
+           "has a lane, else the overall rate of this scope. Best single tag = highest window hit rate among the combo's "
+           "tags taken alone. Lift = combo hit rate − best single rate (percentage points). Independent units = distinct "
+           "hit channels, where channels that share a thumbnail reuse group count as one. Labels: `amplifies` (lift > 0, "
+           "n ≥ 20, ≥ 2 units), `one_channel` (hits from one unit), `two_channel` (two units). Intervals are Wilson, 95 percent.", "",
+           f"{len(rows)} combos: amplifies {len(amp)}, one_channel {len(by('one_channel'))}, "
+           f"two_channel {len(by('two_channel'))}. Full list: intersections csv.", ""]
+    top = top_ranked(rows)
+    out += ["## Top 10 by (hit rate − baseline), combos with ≥ 3 independent units"]
+    out += _rows_table(top) if top else ["", "No combo has ≥ 3 independent units."]
+    for lab, lst in (("amplifies", amp), ("one_channel", sorted(by("one_channel"), key=lambda r: (-r["n_videos"], r["combo"]))),
+                     ("two_channel", sorted(by("two_channel"), key=lambda r: (-r["n_videos"], r["combo"])))):
+        out += ["", f"## {lab}" + (f" (first {cap} of {len(lst)})" if len(lst) > cap else f" ({len(lst)})")]
+        out += _rows_table(lst[:cap]) if lst else ["", "None."]
+    return "\n".join(out) + "\n", rows
