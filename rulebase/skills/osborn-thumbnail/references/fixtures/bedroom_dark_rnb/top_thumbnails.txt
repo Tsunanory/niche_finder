@@ -1,0 +1,5 @@
+syn-bdr-h1
+syn-bdr-h2
+syn-bdr-h3
+syn-bdr-h4
+syn-bdr-h5

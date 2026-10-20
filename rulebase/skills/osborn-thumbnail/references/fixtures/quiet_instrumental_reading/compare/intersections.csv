@@ -1,0 +1,5 @@
+combo,lane,n_videos,hits,hit_rate,baseline,best_single_rate,lift_over_best_single,hit_channels,independent_units,label
+function=reading × season=autumn,quiet_instrumental_reading,18,8,0.444,0.3,0.3,1.48,3,3,amplifies
+function=reading × mood=calm,quiet_instrumental_reading,60,15,0.25,0.3,0.28,0.89,5,4,
+function=sleep × mood=calm,quiet_instrumental_reading,14,1,0.071,0.3,0.2,0.36,2,2,two_channel
+season=christmas,quiet_instrumental_reading,6,2,0.333,0.3,0.3,1.11,1,1,one_channel

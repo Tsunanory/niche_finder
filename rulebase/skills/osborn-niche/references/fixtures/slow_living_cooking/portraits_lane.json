@@ -1,0 +1,420 @@
+{
+ "niche:slow-living-cooking": {
+  "_synthetic": true,
+  "channel_id": null,
+  "handle": null,
+  "lane": "niche:slow-living-cooking",
+  "target": "target",
+  "content_origin": "ai_original",
+  "as_of": "2026-10-15T13:30:00Z",
+  "n_videos": 150,
+  "n_eligible": 140,
+  "n_window": 60,
+  "hits": 18,
+  "hit_rate": 0.3,
+  "vpd_median": null,
+  "coverage": {
+   "meta": 60,
+   "thumb": 55,
+   "autofr": 50,
+   "watch": 10,
+   "frames": 0,
+   "audio": 0
+  },
+  "n_channels": 5,
+  "n_hit_channels": 3,
+  "n_channels_all": 5,
+  "facets": {
+   "sound": {
+    "vocal_label": null,
+    "vocal_share": null,
+    "bpm_median": null,
+    "bpm_range": null,
+    "bpm_n_clips": null,
+    "key_top": null,
+    "tracks_per_video": null,
+    "lyric_themes": null,
+    "rhyme_top": null
+   },
+   "visual": {
+    "static_share": 0.1,
+    "static_proxy_share": 0.08,
+    "visual_kind_top": "full_motion",
+    "loop_s_median": null,
+    "cuts_per_min": 14.0,
+    "animated_share": 0.9,
+    "persona_label": 0.8
+   },
+   "thumbnail": {
+    "red_share_median": 0.22,
+    "palette_top": [
+     "#d9a441",
+     "#7a3e1d",
+     "#f4ede1"
+    ],
+    "text_share": 0.3,
+    "layout_top": "center",
+    "reuse_inside": 0.1,
+    "reuse_cross_group": 0.0
+   },
+   "title": {
+    "len_median": 55,
+    "year_share": 0.05,
+    "templates": {
+     "slow sunday #: <dish>": 0.25
+    }
+   },
+   "length": {
+    "duration_median_min": 24,
+    "duration_iqr_min": [
+     16,
+     38
+    ]
+   },
+   "cadence": {
+    "uploads_per_week": 2.0,
+    "weekday_mode": "Sat",
+    "hour_mode_utc": 15
+   },
+   "axes": {
+    "base": {
+     "niche:slow-living-cooking": 1.0
+    },
+    "season": {
+     "thanksgiving": 0.1,
+     "autumn": 0.2
+    },
+    "function": {
+     "cooking": 0.9,
+     "relax": 0.2
+    },
+    "mood": {
+     "calm": 0.5,
+     "playful_slow": 0.2
+    }
+   },
+   "engagement": {
+    "heat_intro_drop_median": 0.3,
+    "heat_peak_rel_median": 0.35,
+    "likes_per_1k": 30.0,
+    "comments_per_1k": 3.0,
+    "premiere_share": 0.0
+   }
+  },
+  "facets_hit": {
+   "sound": {
+    "vocal_label": null,
+    "vocal_share": null,
+    "bpm_median": null,
+    "bpm_range": null,
+    "bpm_n_clips": null,
+    "key_top": null,
+    "tracks_per_video": null,
+    "lyric_themes": null,
+    "rhyme_top": null
+   },
+   "visual": {
+    "static_share": 0.05,
+    "static_proxy_share": 0.04,
+    "visual_kind_top": "full_motion",
+    "loop_s_median": null,
+    "cuts_per_min": 11.0,
+    "animated_share": 0.95,
+    "persona_label": 0.9
+   },
+   "thumbnail": {
+    "red_share_median": 0.3,
+    "palette_top": [
+     "#d9a441",
+     "#a23b1c",
+     "#f4ede1"
+    ],
+    "text_share": 0.35,
+    "layout_top": "center",
+    "reuse_inside": 0.05,
+    "reuse_cross_group": 0.0
+   },
+   "title": {
+    "len_median": 52,
+    "year_share": 0.04,
+    "templates": {
+     "slow sunday #: <dish>": 0.35
+    }
+   },
+   "length": {
+    "duration_median_min": 26,
+    "duration_iqr_min": [
+     18,
+     40
+    ]
+   },
+   "cadence": {
+    "uploads_per_week": 2.0,
+    "weekday_mode": "Sat",
+    "hour_mode_utc": 15
+   },
+   "axes": {
+    "base": {
+     "niche:slow-living-cooking": 1.0
+    },
+    "season": {
+     "thanksgiving": 0.2,
+     "autumn": 0.3
+    },
+    "function": {
+     "cooking": 0.95,
+     "relax": 0.25
+    },
+    "mood": {
+     "calm": 0.55,
+     "playful_slow": 0.3
+    }
+   },
+   "engagement": {
+    "heat_intro_drop_median": 0.25,
+    "heat_peak_rel_median": 0.33,
+    "likes_per_1k": 38.0,
+    "comments_per_1k": 4.0,
+    "premiere_share": 0.0
+   }
+  },
+  "n": {
+   "facets": {
+    "visual.static_share": {
+     "videos": 55,
+     "channels": 5
+    },
+    "visual.static_proxy_share": {
+     "videos": 55,
+     "channels": 5
+    },
+    "visual.visual_kind_top": {
+     "videos": 55,
+     "channels": 5
+    },
+    "visual.cuts_per_min": {
+     "videos": 55,
+     "channels": 5
+    },
+    "visual.animated_share": {
+     "videos": 55,
+     "channels": 5
+    },
+    "visual.persona_label": {
+     "videos": 55,
+     "channels": 5
+    },
+    "thumbnail.red_share_median": {
+     "videos": 55,
+     "channels": 5
+    },
+    "thumbnail.palette_top": {
+     "videos": 55,
+     "channels": 5
+    },
+    "thumbnail.text_share": {
+     "videos": 55,
+     "channels": 5
+    },
+    "thumbnail.layout_top": {
+     "videos": 55,
+     "channels": 5
+    },
+    "thumbnail.reuse_inside": {
+     "videos": 55,
+     "channels": 5
+    },
+    "thumbnail.reuse_cross_group": {
+     "videos": 55,
+     "channels": 5
+    },
+    "title.len_median": {
+     "videos": 55,
+     "channels": 5
+    },
+    "title.year_share": {
+     "videos": 55,
+     "channels": 5
+    },
+    "title.templates": {
+     "videos": 55,
+     "channels": 5
+    },
+    "length.duration_median_min": {
+     "videos": 55,
+     "channels": 5
+    },
+    "length.duration_iqr_min": {
+     "videos": 55,
+     "channels": 5
+    },
+    "cadence.uploads_per_week": {
+     "videos": 55,
+     "channels": 5
+    },
+    "cadence.weekday_mode": {
+     "videos": 55,
+     "channels": 5
+    },
+    "cadence.hour_mode_utc": {
+     "videos": 55,
+     "channels": 5
+    },
+    "axes.base": {
+     "videos": 55,
+     "channels": 5
+    },
+    "axes.season": {
+     "videos": 55,
+     "channels": 5
+    },
+    "axes.function": {
+     "videos": 55,
+     "channels": 5
+    },
+    "axes.mood": {
+     "videos": 55,
+     "channels": 5
+    },
+    "engagement.heat_intro_drop_median": {
+     "videos": 55,
+     "channels": 5
+    },
+    "engagement.heat_peak_rel_median": {
+     "videos": 55,
+     "channels": 5
+    },
+    "engagement.likes_per_1k": {
+     "videos": 55,
+     "channels": 5
+    },
+    "engagement.comments_per_1k": {
+     "videos": 55,
+     "channels": 5
+    },
+    "engagement.premiere_share": {
+     "videos": 55,
+     "channels": 5
+    }
+   },
+   "facets_hit": {
+    "visual.static_share": {
+     "videos": 17,
+     "channels": 3
+    },
+    "visual.static_proxy_share": {
+     "videos": 17,
+     "channels": 3
+    },
+    "visual.visual_kind_top": {
+     "videos": 17,
+     "channels": 3
+    },
+    "visual.cuts_per_min": {
+     "videos": 17,
+     "channels": 3
+    },
+    "visual.animated_share": {
+     "videos": 17,
+     "channels": 3
+    },
+    "visual.persona_label": {
+     "videos": 17,
+     "channels": 3
+    },
+    "thumbnail.red_share_median": {
+     "videos": 17,
+     "channels": 3
+    },
+    "thumbnail.palette_top": {
+     "videos": 17,
+     "channels": 3
+    },
+    "thumbnail.text_share": {
+     "videos": 17,
+     "channels": 3
+    },
+    "thumbnail.layout_top": {
+     "videos": 17,
+     "channels": 3
+    },
+    "thumbnail.reuse_inside": {
+     "videos": 17,
+     "channels": 3
+    },
+    "thumbnail.reuse_cross_group": {
+     "videos": 17,
+     "channels": 3
+    },
+    "title.len_median": {
+     "videos": 17,
+     "channels": 3
+    },
+    "title.year_share": {
+     "videos": 17,
+     "channels": 3
+    },
+    "title.templates": {
+     "videos": 17,
+     "channels": 3
+    },
+    "length.duration_median_min": {
+     "videos": 17,
+     "channels": 3
+    },
+    "length.duration_iqr_min": {
+     "videos": 17,
+     "channels": 3
+    },
+    "cadence.uploads_per_week": {
+     "videos": 17,
+     "channels": 3
+    },
+    "cadence.weekday_mode": {
+     "videos": 17,
+     "channels": 3
+    },
+    "cadence.hour_mode_utc": {
+     "videos": 17,
+     "channels": 3
+    },
+    "axes.base": {
+     "videos": 17,
+     "channels": 3
+    },
+    "axes.season": {
+     "videos": 17,
+     "channels": 3
+    },
+    "axes.function": {
+     "videos": 17,
+     "channels": 3
+    },
+    "axes.mood": {
+     "videos": 17,
+     "channels": 3
+    },
+    "engagement.heat_intro_drop_median": {
+     "videos": 17,
+     "channels": 3
+    },
+    "engagement.heat_peak_rel_median": {
+     "videos": 17,
+     "channels": 3
+    },
+    "engagement.likes_per_1k": {
+     "videos": 17,
+     "channels": 3
+    },
+    "engagement.comments_per_1k": {
+     "videos": 17,
+     "channels": 3
+    },
+    "engagement.premiere_share": {
+     "videos": 17,
+     "channels": 3
+    }
+   }
+  }
+ }
+}

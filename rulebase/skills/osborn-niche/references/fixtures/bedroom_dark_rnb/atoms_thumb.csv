@@ -1,0 +1,11 @@
+video_id,channel_id,fetched_at,thumb_res,w,h,phash,palette,red_share,warm_share,sat_mean,val_mean,contrast,has_text,text_share,face_count,layout,reuse_group,reuse_prev_dist
+syn-bdr-h1,syn-ch-0,2026-10-19T10:00:00Z,maxres,1280,720,0000000000000000,#8b1e3f;#1a1a2e;#e94560;#8b1e3f;#1a1a2e,0.34,0.54,0.5,0.4,0.2,0,0.04,,center,g0,3
+syn-bdr-n1,syn-ch-1,2026-10-19T10:00:00Z,maxres,1280,720,0000000000000001,#8b1e3f;#1a1a2e;#e94560;#8b1e3f;#1a1a2e,0.22,0.42,0.5,0.4,0.2,1,0.07,,center,,12
+syn-bdr-h2,syn-ch-2,2026-10-19T10:00:00Z,maxres,1280,720,0000000000000002,#8b1e3f;#1a1a2e;#e94560;#8b1e3f;#1a1a2e,0.36,0.56,0.5,0.4,0.2,1,0.05,,center,g0,4
+syn-bdr-n2,syn-ch-0,2026-10-19T10:00:00Z,maxres,1280,720,0000000000000003,#8b1e3f;#1a1a2e;#e94560;#8b1e3f;#1a1a2e,0.25,0.45,0.5,0.4,0.2,1,0.08,,center,,15
+syn-bdr-h3,syn-ch-1,2026-10-19T10:00:00Z,maxres,1280,720,0000000000000004,#8b1e3f;#1a1a2e;#e94560;#8b1e3f;#1a1a2e,0.38,0.58,0.5,0.4,0.2,1,0.06,,center,g1,6
+syn-bdr-n3,syn-ch-2,2026-10-19T10:00:00Z,maxres,1280,720,0000000000000005,#8b1e3f;#1a1a2e;#e94560;#8b1e3f;#1a1a2e,0.26,0.46,0.5,0.4,0.2,1,0.09,,center,g1,7
+syn-bdr-h4,syn-ch-0,2026-10-19T10:00:00Z,maxres,1280,720,0000000000000006,#8b1e3f;#1a1a2e;#e94560;#8b1e3f;#1a1a2e,0.35,0.55,0.5,0.4,0.2,1,0.05,,center,,9
+syn-bdr-n4,syn-ch-1,2026-10-19T10:00:00Z,maxres,1280,720,0000000000000007,#8b1e3f;#1a1a2e;#e94560;#8b1e3f;#1a1a2e,0.21,0.41,0.5,0.4,0.2,1,0.06,,center,,20
+syn-bdr-h5,syn-ch-2,2026-10-19T10:00:00Z,maxres,1280,720,0000000000000008,#8b1e3f;#1a1a2e;#e94560;#8b1e3f;#1a1a2e,0.37,0.57,0.5,0.4,0.2,0,0.04,,center,g2,5
+syn-bdr-n5,syn-ch-0,2026-10-19T10:00:00Z,maxres,1280,720,0000000000000009,#8b1e3f;#1a1a2e;#e94560;#8b1e3f;#1a1a2e,0.24,0.44,0.5,0.4,0.2,1,0.08,,center,,18
