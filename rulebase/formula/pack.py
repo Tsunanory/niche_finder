@@ -298,6 +298,7 @@ DEFAULT = "default, not a rule"
 # A number with a unit on a sheet line needs an n, a rule id or the default marker on the same line.
 # ponytail: regex on units only; a wrong number next to a right id still passes.
 NUMBER = re.compile(r"\b\d+(?:[.,]\d+)?(?:\s*-\s*\d+(?:[.,]\d+)?)?\s*(?:%|min\b|minutes?\b|BPM\b|bpm\b|s\b|sec\b|h\b|hours?\b|videos?\b|channels?\b)|\b(?:BPM|bpm)\s*\d+")
+COVERAGE = re.compile(r"coverage\s+\d+\s+videos?")  # portrait.coverage counts are their own source
 ARTIST = re.compile(r"(in the style of|sounds? like|reminiscent of|inspired by|feat\.|featuring)\s+[A-Z]")
 
 
@@ -379,7 +380,7 @@ def check_problems(md_path, pack_path):
         last_section = sections and sections[-1].startswith("ad-safety")
         if not (RULE_ID.search(s) or PORTRAIT_REF.search(s) or GAP in s or (last_section and POLICY in s)):
             bad.append(f"{md.name}:{n}: no rule id, portrait.<facet>.<key> or '{GAP}': {s[:70]}")
-        if NUMBER.search(s) and not (RULE_ID.search(s) or "n=" in s or "no n in pack" in s or DEFAULT in s or POLICY in s):
+        if NUMBER.search(COVERAGE.sub("", s)) and not (RULE_ID.search(s) or "n=" in s or "no n in pack" in s or DEFAULT in s or POLICY in s):
             bad.append(f"{md.name}:{n}: number without n= / rule id / '{DEFAULT}': {s[:70]}")
         if ARTIST.search(s):
             bad.append(f"{md.name}:{n}: possible artist reference")

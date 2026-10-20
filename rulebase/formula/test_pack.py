@@ -578,6 +578,8 @@ class TestCheck(Base):
                    "- Median 70 BPM, no n in pack [portrait.sound.bpm_median]", "- Export 20 min (default, not a rule) — NO RULE — gap"):
             self.assertEqual(self.problems(GOOD_MD.replace("## Ad-safety", ok + "\n\n## Ad-safety")), [], ok)
         self.assertEqual(len(self.problems(GOOD_MD.replace("## Ad-safety", "- Length 45-60 min — NO RULE — gap\n\n## Ad-safety"))), 1)
+        cov = "- Pilot-sized: audio coverage 8 videos, thumb coverage 0 videos [portrait.sound.bpm_median]"
+        self.assertEqual(self.problems(GOOD_MD.replace("## Ad-safety", cov + "\n\n## Ad-safety")), [], "a coverage count is its own source")
 
     def test_optional_loop_job_may_be_absent(self):
         js = good_jobs()

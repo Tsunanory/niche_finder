@@ -10,8 +10,8 @@
  "hits": 12,
  "coverage": {
   "meta": 190,
-  "thumb": 0,
-  "autoframes": 0,
+  "thumb": 60,
+  "autoframes": 60,
   "watch": 0,
   "frames": 8,
   "audio": 8
@@ -89,8 +89,8 @@
    }
   },
   "engagement": {
-   "heat_intro_drop_median": 0.12,
-   "heat_peak_rel_median": 0.35,
+   "heat_intro_drop_median": null,
+   "heat_peak_rel_median": null,
    "likes_per_1k": 9.0,
    "comments_per_1k": 0.4,
    "premiere_share": 0.05
@@ -169,8 +169,8 @@
    }
   },
   "engagement": {
-   "heat_intro_drop_median": 0.12,
-   "heat_peak_rel_median": 0.35,
+   "heat_intro_drop_median": null,
+   "heat_peak_rel_median": null,
    "likes_per_1k": 9.0,
    "comments_per_1k": 0.4,
    "premiere_share": 0.05

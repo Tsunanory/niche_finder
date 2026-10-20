@@ -1,7 +1,7 @@
 # Visual — fill in this order
 
 Sources: pack modules `visual`, `season` (scene), `positioning`; portrait `visual` block (frames coverage `portrait.coverage.frames`,
-auto-frames `coverage.autoframes`; say it when < 0.1).
+auto-frames `coverage.autoframes`; counts of videos, say "coverage <x> videos, pilot-sized" when below 10).
 
 1. **Kind:** still | subtle loop | slideshow. A card first; else `portrait.visual.visual_kind_top` (n) or `static_share`; if only
    `static_proxy_share` exists, write "static proxy (3 auto-frames)"; none -> `still`, labelled `(kind default, not a rule)` and listed under Gaps (never "subtle loop" by default).

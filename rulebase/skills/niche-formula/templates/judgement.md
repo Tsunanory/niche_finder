@@ -5,7 +5,7 @@
 - Part of a line is your own choice: put `(<what> default, not a rule)` INSIDE the line, e.g. `(genre default, not a rule)`, keep the ids at the end,
   and list the choice once under Gaps.
 - A line that is ONLY your own choice, or a process step no card covers (hand-offs), ends with `NO RULE — gap`.
-- Process reminders that an owner rule already states (human presses Download, no speed or pitch trick) live in Owner rules; do not repeat them elsewhere.
+- Process reminders that an owner rule already states (for example who presses Download) live in Owner rules; do not repeat them elsewhere.
 
 ## n and coverage
 - A number's n is the pack `portrait.n[<facet>.<key>]` = `{videos, channels}`: write "n=<videos> videos, <channels> channels". No entry -> write "no n in pack".

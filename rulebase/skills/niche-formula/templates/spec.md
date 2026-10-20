@@ -1,7 +1,7 @@
 # Length, edit, cadence
 
 ## Length and edit (sources: `length`, `edit` cards; portrait `length`, `visual.cuts_per_min`)
-- Duration: the `length` card; else `portrait.length.duration_median_min` with the IQR and n. Track count x planned track length must fit it.
+- Duration target (the single rule): the `length` card's range - take `portrait.length.duration_median_min` if it lies inside, else the midpoint; no card: the median with its IQR and n. A target you computed is `default, not a rule`. Track count x planned track length must fit it.
 - Cut tempo: `edit` card (crossfade seconds, hard cuts) or `portrait.visual.cuts_per_min`; else gap.
 - Export (resolution, loudness): no card means `default, not a rule` plus a Gaps line. Loudness work applies to the video mix only; the
   original Suno files stay unmodified.
