@@ -90,5 +90,76 @@ class ParserTest(unittest.TestCase):
         self.assertFalse(watch.parse_page("<html>nothing here</html>")["ok"])
 
 
+CH = [{"start_s": 0, "title": "A"}, {"start_s": 40, "title": "B"}, {"start_s": 80, "title": "C"}]
+
+
+def hundred(peaks=(30, 70, 10)):
+    """100 markers, 1 s each; marker 0 = 0.9, markers 1-4 = 0.3; peaks at 1.0 / 0.8 / 0.6, rest 0.1."""
+    sc = [0.1] * 100
+    sc[0] = 0.9
+    sc[1:5] = [0.3] * 4
+    for i, v in zip(peaks, (1.0, 0.8, 0.6)):
+        sc[i] = v
+    return {"video_id": "v1", "channel_id": "c1", "fetched_at": "2026-10-20T10:00:00Z", "http_status": 200,
+            "duration_s": 100, "heat_start_ms": [i * 1000 for i in range(100)], "heat_score": sc, "chapters": CH}
+
+
+class PeaksTest(unittest.TestCase):
+    def test_find_peaks_best_first_skips_marker_zero(self):
+        self.assertEqual(watch.find_peaks([9, 1, 5, 1, 7, 1, 3, 1]), [4, 2, 6])
+
+    def test_find_peaks_plateau_keeps_one_of_adjacent(self):
+        self.assertEqual(watch.find_peaks([0, 1, 8, 8, 1, 0, 6, 0]), [2, 6])
+
+    def test_find_peaks_fewer_than_three_and_degenerate(self):
+        self.assertEqual(watch.find_peaks([1, 0, 5, 0]), [2])
+        self.assertEqual(watch.find_peaks([1, 1, 1, 1, 1]), [])  # flat = no information
+        self.assertEqual(watch.find_peaks([3, 2]), [])
+        self.assertEqual(watch.find_peaks([]), [])
+
+    def test_find_peaks_last_marker_can_peak(self):
+        self.assertEqual(watch.find_peaks([0, 1, 0, 1, 2]), [4, 1])
+
+    def test_track_at(self):
+        self.assertEqual(watch.track_at(CH, 60, 100), "B")
+        self.assertEqual(watch.track_at(CH, 40, 100), "B")
+        self.assertEqual(watch.track_at(CH, 39.9, 100), "A")
+        self.assertEqual(watch.track_at(CH, 99, 100), "C")
+        self.assertEqual(watch.track_at([], 60, 100), "")
+        self.assertEqual(watch.track_at(CH, 100, 100), "")  # at/after the end
+        self.assertEqual(watch.track_at([{"start_s": 5, "title": "X"}], 2, 100), "")  # before first chapter
+
+    def test_atoms_row_full(self):
+        r = watch.atoms_row(hundred())
+        self.assertEqual(list(r), watch.COLUMNS)
+        self.assertEqual((r["heat_n"], r["http_status"], r["chapters_n"]), (100, 200, 3))
+        self.assertEqual((r["heat_peak1_s"], r["heat_peak2_s"], r["heat_peak3_s"]), (30.0, 70.0, 10.0))
+        self.assertEqual(r["heat_peak1_score"], 1.0)
+        self.assertEqual(r["heat_intro_drop"], 0.6)  # 0.9 - mean(0.3 x4)
+        self.assertEqual(r["heat_mean"], round(sum(hundred()["heat_score"]) / 100, 4))
+        self.assertEqual((r["track_at_60s"], r["track_at_peak1"], r["track_at_peak2"]), ("B", "A", "B"))  # peak2 at 70 s is inside B (40-80)
+        self.assertEqual(r["peak_track_is_first"], 1)
+
+    def test_atoms_row_peak_not_in_first_track(self):
+        self.assertEqual(watch.atoms_row(hundred(peaks=(50, 70, 10)))["peak_track_is_first"], 0)
+
+    def test_atoms_row_no_heat(self):
+        j = hundred()
+        j["heat_start_ms"], j["heat_score"] = [], []
+        r = watch.atoms_row(j)
+        self.assertEqual(r["heat_n"], 0)
+        for k in ("heat_peak1_s", "heat_peak2_s", "heat_peak3_s", "heat_peak1_score", "heat_intro_drop", "heat_mean",
+                  "track_at_peak1", "track_at_peak2", "peak_track_is_first"):
+            self.assertEqual(r[k], "", k)
+        self.assertEqual((r["chapters_n"], r["track_at_60s"]), (3, "B"))  # chapters do not depend on the heatmap
+
+    def test_atoms_row_no_chapters(self):
+        j = hundred()
+        j["chapters"] = []
+        r = watch.atoms_row(j)
+        self.assertEqual((r["chapters_n"], r["track_at_60s"], r["track_at_peak1"], r["peak_track_is_first"]), (0, "", "", ""))
+        self.assertEqual(r["heat_peak1_s"], 30.0)
+
+
 if __name__ == "__main__":
     unittest.main()

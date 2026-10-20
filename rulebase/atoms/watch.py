@@ -129,3 +129,61 @@ def parse_page(html):
             "playability": ((player or {}).get("playabilityStatus") or {}).get("status"),
             "heat": parse_heatmap(data or {}), "chapters": chapters, "chapters_source": src,
             "probe": {k: html.count(k) for k in PROBE}}
+
+
+# ---------------------------------------------------------------- peaks, tracks, atoms row
+COLUMNS = ["video_id", "channel_id", "fetched_at", "http_status", "heat_n", "heat_peak1_s", "heat_peak2_s", "heat_peak3_s",
+           "heat_peak1_score", "heat_intro_drop", "heat_mean", "chapters_n", "track_at_60s", "track_at_peak1",
+           "track_at_peak2", "peak_track_is_first"]
+
+
+def find_peaks(scores):
+    """Up to 3 marker indices, best first: local maxima (>= both neighbours), marker 0 skipped, >= 2 markers apart."""
+    n = len(scores)
+    if n < 3 or max(scores) == min(scores):
+        return []
+    cand = [i for i in range(1, n) if scores[i] >= scores[i - 1] and (i == n - 1 or scores[i] >= scores[i + 1])]
+    peaks = []
+    for i in sorted(cand, key=lambda i: (-scores[i], i)):  # ponytail: greedy by score, ties -> earlier marker
+        if all(abs(i - j) >= 2 for j in peaks):
+            peaks.append(i)
+        if len(peaks) == 3:
+            break
+    return peaks
+
+
+def _chapter_idx(chapters, t, duration_s):
+    if not chapters or (duration_s is not None and t >= duration_s):
+        return None
+    idx = [i for i, c in enumerate(chapters) if c["start_s"] <= t]
+    return idx[-1] if idx else None
+
+
+def track_at(chapters, t, duration_s):
+    i = _chapter_idx(chapters, t, duration_s)
+    return "" if i is None else chapters[i]["title"]
+
+
+def atoms_row(j):
+    """One atoms_watch.csv row from a watch/<id>.json dict. No heatmap -> heat_n 0 and every heat/peak column ''."""
+    sc, st, ch, dur = j["heat_score"], j["heat_start_ms"], j["chapters"], j.get("duration_s")
+    r = {k: "" for k in COLUMNS}
+    r.update(video_id=j["video_id"], channel_id=j["channel_id"], fetched_at=j["fetched_at"], http_status=j["http_status"],
+             heat_n=len(sc), chapters_n=len(ch), track_at_60s=track_at(ch, 60, dur))
+    if not sc:
+        return r
+    r["heat_mean"] = round(sum(sc) / len(sc), 4)
+    if len(sc) >= 2:
+        tail = sc[1:5]
+        r["heat_intro_drop"] = round(sc[0] - sum(tail) / len(tail), 4)
+    peaks = find_peaks(sc)
+    for n, i in enumerate(peaks, 1):
+        r["heat_peak%d_s" % n] = round(st[i] / 1000, 2)
+    if peaks:
+        r["heat_peak1_score"] = round(sc[peaks[0]], 4)
+        r["track_at_peak1"] = track_at(ch, st[peaks[0]] / 1000, dur)
+        if ch:
+            r["peak_track_is_first"] = int(_chapter_idx(ch, st[peaks[0]] / 1000, dur) == 0)
+    if len(peaks) > 1:
+        r["track_at_peak2"] = track_at(ch, st[peaks[1]] / 1000, dur)
+    return r
