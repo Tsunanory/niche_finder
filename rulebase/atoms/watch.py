@@ -20,7 +20,7 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-DATA_DIR = Path(os.environ.get("RULEBASE_DATA", "/Users/tsunanory/Desktop/niche_finder/analysis_inputs/rulebase"))
+DATA_DIR = Path(os.environ.get("RULEBASE_DATA", "/Users/tsunanory/Library/Application Support/Claude/side-session-notes/local_45b0899d-795b-48fd-99f0-72aedb2a3956/data"))
 
 # substrings counted in every page and kept (as numbers) in watch/<id>.json, so a parser gap is visible without raw HTML
 PROBE = ("MARKER_TYPE_HEATMAP", "heatMarkerRenderer", "chapterRenderer", "macroMarkersListItemRenderer",
@@ -59,19 +59,20 @@ def _text(t):
 
 
 def parse_heatmap(data):
-    """[(startMillis, score)] from the heatmap marker list (entity form; old heatMarkerRenderer form as fallback)."""
+    """[(startMillis, durationMillis, score)] from the heatmap marker list (entity form; old heatMarkerRenderer form as fallback)."""
     out = []
     for d in _walk(data):
         if d.get("markerType") == "MARKER_TYPE_HEATMAP":
             for m in d.get("markers", []):
                 try:
-                    out.append((int(m["startMillis"]), float(m["intensityScoreNormalized"])))
+                    out.append((int(m["startMillis"]), int(m.get("durationMillis", 0)), float(m["intensityScoreNormalized"])))
                 except (KeyError, TypeError, ValueError):
                     pass
         elif "heatMarkerRenderer" in d:
             m = d["heatMarkerRenderer"]
             try:
-                out.append((int(m["timeRangeStartMillis"]), float(m["heatMarkerIntensityScoreNormalized"])))
+                out.append((int(m["timeRangeStartMillis"]), int(m.get("markerDurationMillis", 0)),
+                            float(m["heatMarkerIntensityScoreNormalized"])))
             except (KeyError, TypeError, ValueError):
                 pass
     return sorted(out)
@@ -120,7 +121,7 @@ def parse_chapters(player, data):
         got = _desc_chapters(((player or {}).get("videoDetails") or {}).get("shortDescription"))
         src = "desc"
     if not got:
-        return [], ""
+        return [], "none"
     return [{"start_s": s, "title": t} for s, t in sorted(got, key=lambda x: x[0])], src
 
 
@@ -172,11 +173,12 @@ def track_at(chapters, t, duration_s):
     return "" if i is None else chapters[i]["title"]
 
 
-def atoms_row(j):
-    """One atoms_watch.csv row from a watch/<id>.json dict. No heatmap -> heat_n 0 and every heat/peak column ''."""
-    sc, st, ch, dur = j["heat_score"], j["heat_start_ms"], j["chapters"], j.get("duration_s")
+def atoms_row(j, channel_id=""):
+    """One atoms_watch.csv row from a watch/<id>.json dict (channel_id comes from watch_sample.csv, not from the page). No heatmap -> heat_n 0 and every heat/peak column ''."""
+    st, sc = [m[0] for m in j["heat_markers"]], [m[2] for m in j["heat_markers"]]
+    ch, dur = j["chapters"], j.get("duration_s")
     r = {k: "" for k in COLUMNS}
-    r.update(video_id=j["video_id"], channel_id=j["channel_id"], fetched_at=j["fetched_at"], http_status=j["http_status"],
+    r.update(video_id=j["video_id"], channel_id=channel_id, fetched_at=j["fetched_at"], http_status=j["http_status"],
              heat_n=len(sc), chapters_n=len(ch), track_at_60s=track_at(ch, 60, dur))
     if not sc:
         return r
@@ -411,7 +413,14 @@ def _write_json(path, obj):
 
 
 def build_atoms():
-    rows = [atoms_row(json.loads(f.read_text())) for f in sorted((DATA_DIR / "watch").glob("*.json"))]
+    """Rewrite atoms_watch.csv (atomically) from every watch/*.json."""
+    sample = DATA_DIR / "watch_sample.csv"
+    chan = {}
+    if sample.exists():
+        with open(sample, encoding="utf-8", newline="") as f:
+            chan = {r["video_id"]: r["channel_id"] for r in csv.DictReader(f)}
+    js = [json.loads(f.read_text()) for f in sorted((DATA_DIR / "watch").glob("*.json"))]
+    rows = [atoms_row(j, chan.get(j["video_id"], "")) for j in js]
     if rows:
         write_csv(DATA_DIR / "atoms_watch.csv", COLUMNS, rows)
     return len(rows)
@@ -469,17 +478,17 @@ def fetch_run(max_n, cap, opener=http_get, sleep=time.sleep, now=lambda: datetim
         if word in ("ok", "unplayable"):
             bad = 0
             out["fetched"] += 1
-            _write_json(DATA_DIR / "watch" / (vid + ".json"), {
-                "video_id": vid, "channel_id": r["channel_id"], "fetched_at": stamp, "http_status": status,
-                "duration_s": page["duration_s"], "playability": page["playability"],
-                "heat_start_ms": [h[0] for h in page["heat"]], "heat_score": [h[1] for h in page["heat"]],
-                "chapters": page["chapters"], "chapters_source": page["chapters_source"], "probe": page["probe"]})
+            _write_json(DATA_DIR / "watch" / (vid + ".json"), {  # contract §4.3 shape (+ playability)
+                "video_id": vid, "fetched_at": stamp, "http_status": status, "duration_s": page["duration_s"],
+                "heat_n": heat_n, "heat_markers": [list(h) for h in page["heat"]], "chapters": page["chapters"],
+                "chapters_source": page["chapters_source"], "probe": page["probe"], "playability": page["playability"]})
+            out["atoms_rows"] = build_atoms()  # atoms_watch.csv is rewritten after every page
         else:
             bad += 1
             if bad >= 2:
                 out["stopped"] = "two bad pages in a row (last: %s)" % word
                 break
-    out["atoms_rows"] = build_atoms()
+    out["atoms_rows"] = build_atoms()  # also when nothing new was fetched
     return out
 
 
@@ -495,7 +504,7 @@ def summary_data(js, lane_of):
     groups["ALL"] = list(js)
     out = {}
     for name, g in groups.items():
-        rows = [(atoms_row(j), j.get("duration_s")) for j in g]
+        rows = [(atoms_row(j), j.get("duration_s")) for j in g]  # channel_id is not needed here
         heat = [(r, d) for r, d in rows if r["heat_n"]]
         p1 = [(r["heat_peak1_s"], d) for r, d in heat if r["heat_peak1_s"] != ""]
         first = [r["peak_track_is_first"] for r, _ in heat if r["peak_track_is_first"] != ""]

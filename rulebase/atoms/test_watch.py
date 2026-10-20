@@ -46,8 +46,8 @@ class ParserTest(unittest.TestCase):
         p = watch.parse_page(fixture("heat_chapters.html"))
         self.assertTrue(p["ok"])
         self.assertEqual(len(p["heat"]), 12)
-        self.assertEqual(p["heat"][0], (0, 0.9))
-        self.assertEqual(p["heat"][4], (200000, 1.0))
+        self.assertEqual(p["heat"][0], (0, 50000, 0.9))
+        self.assertEqual(p["heat"][4], (200000, 50000, 1.0))
         self.assertEqual(p["duration_s"], 600)
         self.assertEqual(p["playability"], "OK")
         self.assertEqual(p["chapters"], [{"start_s": 0, "title": "Alpha Track"}, {"start_s": 200, "title": "Beta Track"},
@@ -64,18 +64,18 @@ class ParserTest(unittest.TestCase):
 
     def test_nothing(self):
         p = watch.parse_page(fixture("no_heat_nothing.html"))
-        self.assertEqual((p["heat"], p["chapters"], p["chapters_source"]), ([], [], ""))
+        self.assertEqual((p["heat"], p["chapters"], p["chapters_source"]), ([], [], "none"))
 
     def test_hundred_markers(self):
         scores = [i / 100 for i in range(100)]
         p = watch.parse_page(page({"videoDetails": {"lengthSeconds": "100"}}, heat_data(scores)))
         self.assertEqual(len(p["heat"]), 100)
-        self.assertEqual(p["heat"][99], (99000, 0.99))
+        self.assertEqual(p["heat"][99], (99000, 1000, 0.99))
 
     def test_desc_needs_three_lines_and_zero_start(self):
         for desc in ("0:00 a\n1:00 b", "0:30 a\n1:00 b\n2:00 c", "no times"):
             p = watch.parse_page(page({"videoDetails": {"lengthSeconds": "300", "shortDescription": desc}}, {}))
-            self.assertEqual((p["chapters"], p["chapters_source"]), ([], ""), desc)
+            self.assertEqual((p["chapters"], p["chapters_source"]), ([], "none"), desc)
 
     def test_desc_hours_and_brackets(self):
         desc = "[0:00] Intro\n1:05:00 - Late\n1:10:30. Later"
@@ -107,8 +107,9 @@ def hundred(peaks=(30, 70, 10)):
     sc[1:5] = [0.3] * 4
     for i, v in zip(peaks, (1.0, 0.8, 0.6)):
         sc[i] = v
-    return {"video_id": "v1", "channel_id": "c1", "fetched_at": "2026-10-20T10:00:00Z", "http_status": 200,
-            "duration_s": 100, "heat_start_ms": [i * 1000 for i in range(100)], "heat_score": sc, "chapters": CH}
+    return {"video_id": "v1", "fetched_at": "2026-10-20T10:00:00Z", "http_status": 200, "duration_s": 100, "heat_n": 100,
+            "heat_markers": [[i * 1000, 1000, sc[i]] for i in range(100)], "chapters": CH, "chapters_source": "player",
+            "probe": {}}
 
 
 class PeaksTest(unittest.TestCase):
@@ -137,23 +138,23 @@ class PeaksTest(unittest.TestCase):
         self.assertEqual(watch.track_at([{"start_s": 5, "title": "X"}], 2, 100), "")  # before first chapter
 
     def test_atoms_row_full(self):
-        r = watch.atoms_row(hundred())
+        r = watch.atoms_row(hundred(), "c1")
         self.assertEqual(list(r), watch.COLUMNS)
-        self.assertEqual((r["heat_n"], r["http_status"], r["chapters_n"]), (100, 200, 3))
+        self.assertEqual((r["heat_n"], r["http_status"], r["chapters_n"], r["channel_id"]), (100, 200, 3, "c1"))
         self.assertEqual((r["heat_peak1_s"], r["heat_peak2_s"], r["heat_peak3_s"]), (30.0, 70.0, 10.0))
         self.assertEqual(r["heat_peak1_score"], 1.0)
         self.assertEqual(r["heat_intro_drop"], 0.6)  # 0.9 - mean(0.3 x4)
-        self.assertEqual(r["heat_mean"], round(sum(hundred()["heat_score"]) / 100, 4))
+        self.assertEqual(r["heat_mean"], round(sum(m[2] for m in hundred()["heat_markers"]) / 100, 4))
         self.assertEqual((r["track_at_60s"], r["track_at_peak1"], r["track_at_peak2"]), ("B", "A", "B"))  # peak2 at 70 s is inside B (40-80)
         self.assertEqual(r["peak_track_is_first"], 1)
 
     def test_atoms_row_peak_not_in_first_track(self):
-        self.assertEqual(watch.atoms_row(hundred(peaks=(50, 70, 10)))["peak_track_is_first"], 0)
+        self.assertEqual(watch.atoms_row(hundred(peaks=(50, 70, 10)), "c1")["peak_track_is_first"], 0)
 
     def test_atoms_row_no_heat(self):
         j = hundred()
-        j["heat_start_ms"], j["heat_score"] = [], []
-        r = watch.atoms_row(j)
+        j["heat_markers"], j["heat_n"] = [], 0
+        r = watch.atoms_row(j, "c1")
         self.assertEqual(r["heat_n"], 0)
         for k in ("heat_peak1_s", "heat_peak2_s", "heat_peak3_s", "heat_peak1_score", "heat_intro_drop", "heat_mean",
                   "track_at_peak1", "track_at_peak2", "peak_track_is_first"):
@@ -163,7 +164,7 @@ class PeaksTest(unittest.TestCase):
     def test_atoms_row_no_chapters(self):
         j = hundred()
         j["chapters"] = []
-        r = watch.atoms_row(j)
+        r = watch.atoms_row(j, "c1")
         self.assertEqual((r["chapters_n"], r["track_at_60s"], r["track_at_peak1"], r["peak_track_is_first"]), (0, "", "", ""))
         self.assertEqual(r["heat_peak1_s"], 30.0)
 
@@ -296,12 +297,33 @@ class FetchTest(unittest.TestCase):
         self.assertTrue(all(6 <= x <= 10 for x in self.sleeps), self.sleeps)
         self.assertTrue(all(re.fullmatch(r"2026-10-20 v\d ok \d+ 12 3", l) for l in self.log_lines()), self.log_lines())
         j = json.loads((self.d / "watch" / "v1.json").read_text())
-        self.assertEqual((j["video_id"], j["channel_id"], j["http_status"], j["duration_s"]), ("v1", "Cv1", 200, 600))
-        self.assertEqual(len(j["heat_score"]), 12)
+        self.assertEqual((j["video_id"], j["http_status"], j["duration_s"], j["heat_n"]), ("v1", 200, 600, 12))
+        self.assertEqual(j["heat_markers"][1], [50000, 50000, 0.5])
+        self.assertEqual((j["chapters_source"], len(j["chapters"])), ("player", 3))
+        self.assertEqual(set(j), {"video_id", "fetched_at", "http_status", "duration_s", "heat_n", "heat_markers", "chapters",
+                                  "chapters_source", "probe", "playability"})  # contract §4.3 + playability
         self.assertNotIn("ytInitialData", (self.d / "watch" / "v1.json").read_text())  # extracted fields only, no raw HTML
         with open(self.d / "atoms_watch.csv", encoding="utf-8", newline="") as f:
             rows = list(csv.DictReader(f))
         self.assertEqual((len(rows), rows[0]["video_id"], rows[0]["heat_n"], rows[0]["track_at_60s"]), (3, "v1", "12", "Alpha Track"))
+        self.assertEqual(rows[0]["channel_id"], "Cv1")  # from watch_sample.csv, not from the page json
+
+    def test_atoms_csv_rewritten_after_every_page(self):
+        self.sample(["v1", "v2", "v3"])
+        counts = []
+        op = self.opener(self.ok())
+
+        def op2(url):
+            f = self.d / "atoms_watch.csv"
+            n = 0
+            if f.exists():
+                with open(f, encoding="utf-8", newline="") as fh:
+                    n = len(list(csv.DictReader(fh)))
+            counts.append(n)
+            return op(url)
+        self.run_(op2)
+        self.assertEqual(counts, [0, 1, 2])  # each request sees the rows of the pages before it
+        self.assertFalse(list(self.d.glob("*.tmp")))
 
     def test_daily_cap_counts_todays_log_lines_only(self):
         self.sample(["v%d" % i for i in range(10)])
@@ -324,7 +346,8 @@ class FetchTest(unittest.TestCase):
         self.sample(["have", "logged", "retry", "new"])
         (self.d / "watch").mkdir()
         (self.d / "watch" / "have.json").write_text(json.dumps(
-            {"video_id": "have", "channel_id": "C", "fetched_at": "x", "http_status": 200, "heat_start_ms": [], "heat_score": [], "chapters": []}))
+            {"video_id": "have", "fetched_at": "x", "http_status": 200, "duration_s": 1, "heat_n": 0, "heat_markers": [], "chapters": [],
+             "chapters_source": "none", "probe": {}}))
         (self.d / "watch.log").write_text("2026-10-19 logged ok 1 0 0\n2026-10-19 retry neterr 0 0 0\n")
         self.run_(self.opener(self.ok()))
         self.assertEqual([u.rsplit("=", 1)[1] for u in self.urls], ["retry", "new"])
@@ -429,7 +452,7 @@ class SummaryTest(unittest.TestCase):
     def setUp(self):
         a = hundred()                                   # peak1 at 30 s of 100 s, first track, 3 chapters
         b = dict(hundred(peaks=(50, 70, 10)), video_id="v2")  # peak1 at 50 s -> track B, not first
-        c = dict(hundred(), video_id="v3", heat_start_ms=[], heat_score=[], chapters=[])  # no heatmap, no chapters
+        c = dict(hundred(), video_id="v3", heat_markers=[], heat_n=0, chapters=[])  # no heatmap, no chapters
         d = dict(hundred(), video_id="v4", chapters=[])  # heatmap, no chapters
         self.js = [a, b, c, d]
         self.lane = {"v1": "A", "v2": "A", "v3": "B", "v4": "B"}
