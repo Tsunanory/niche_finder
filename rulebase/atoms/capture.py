@@ -22,7 +22,9 @@ import re
 import shutil
 import sys
 import tempfile
+import statistics
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -547,6 +549,77 @@ def cmd_run(args, analyzer=None):
     return 0
 
 
+# ---------------------------------------------------------------- summary
+
+def _read(name):
+    p = DATA_DIR / name
+    if not p.exists():
+        return []
+    with open(p, newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+def _med(xs):
+    return round(statistics.median(xs), 1) if xs else "-"
+
+
+def _clipstats(clips):
+    n = len(clips)
+    bpm = [float(c["bpm"]) for c in clips if c["bpm"] != ""]
+    tags = Counter(t for c in clips for t in c["genre_tags"].split(";") if t)
+    themes = Counter(c["lyrics_theme"] for c in clips if c["lyrics_theme"])
+    return (f"n={n}: vocal {sum(c['vocals'] == '1' for c in clips)}/{n}; BPM median {_med(bpm)}; "
+            f"top genre tags {dict(tags.most_common(3))}; themes {dict(themes)}")
+
+
+def summarize(sample, fr, au, auto):
+    """Descriptive markdown: per lane hit vs partner, peak vs 60 s clips of the same videos, static vs S2's static_proxy,
+    motion_mean distribution (calibration of T). Every number carries its n."""
+    role = {r["video_id"]: (r["lane"], r["role"]) for r in sample}
+    frb = {r["video_id"]: r for r in fr}
+    aub = {}
+    for r in au:
+        aub.setdefault(r["video_id"], []).append(r)
+    L = ["# S4 pilot summary (descriptive)", "",
+         "n = 10 pairs proves nothing: this calibrates the method, it is not a finding. Visual kind, tags, theme and rhyme are "
+         "classifier/keyword output; BPM is a beat-tracker value (folded into the genre window when the CLAP genre fits).", ""]
+    if not fr:
+        L.append("no frames rows yet")
+    for lane in sorted({lr[0] for lr in role.values()}):
+        L.append(f"## {lane}")
+        for rl in ("hit", "partner"):
+            vids = [v for v, lr in role.items() if lr == (lane, rl)]
+            f = [frb[v] for v in vids if v in frb]
+            a = {v: aub[v] for v in vids if v in aub}
+            bpm = [statistics.median(float(c["bpm"]) for c in cl if c["bpm"] != "") for cl in a.values() if any(c["bpm"] != "" for c in cl)]
+            loops = [float(r["loop_s"]) for r in f if r["loop_s"] != ""]
+            cuts = [float(r["cuts_per_min"]) for r in f if r["cuts_per_min"] != ""]
+            L.append(f"- {rl}: videos {len(vids)}; frames n={len(f)}: {dict(Counter(r['visual_kind'] for r in f))}; "
+                     f"loop_s median {_med(loops)} (n={len(loops)}); cuts/min median {_med(cuts)} (n={len(cuts)}); "
+                     f"audio n={len(a)}: vocal {sum(any(c['vocals'] == '1' for c in cl) for cl in a.values())}/{len(a)}; "
+                     f"BPM per-video median {_med(bpm)}" + (f", range {min(bpm)}-{max(bpm)}" if bpm else ""))
+        L.append("")
+    both = [v for v, cl in aub.items() if any(c["clip_reason"] in ("peak1", "peak2") for c in cl)]
+    pk = [c for v in both for c in aub[v] if c["clip_reason"] in ("peak1", "peak2")]
+    base = [c for v in both for c in aub[v] if c["clip_reason"] == "60s"]
+    L += ["## Peak clips vs 60 s clips (same videos)", f"- videos with a peak clip: {len(both)}",
+          f"- peak clips {_clipstats(pk)}", f"- 60s clips of those videos {_clipstats(base)}", ""]
+    proxy = {r["video_id"]: r["static_proxy"] for r in auto}
+    pair = Counter((frb[v]["static"], proxy[v]) for v in frb if v in proxy and frb[v]["static"] != "" and proxy[v] != "")
+    L += ["## static (S4, 60 s probes x3) vs static proxy (S2, 3 auto-frames)", f"- videos with both: {sum(pair.values())}"]
+    L += [f"- static={a} & proxy={b}: {pair[(a, b)]}" for a in "01" for b in "01"]
+    mm = sorted(float(r["motion_mean"]) for r in fr if r["motion_mean"] != "")
+    L += ["", "## Motion calibration (T = 0.30 is uncalibrated)", f"- motion_mean n={len(mm)}: {mm}"]
+    return "\n".join(L)
+
+
+def cmd_summary(args):
+    text = summarize(_read("capture_sample.csv"), _read("atoms_frames.csv"), _read("atoms_audio.csv"), _read("atoms_autoframes.csv"))
+    if args.out:
+        Path(args.out).write_text(text + "\n", encoding="utf-8")
+    print(text)
+
+
 # ---------------------------------------------------------------- CLI
 
 def main(argv=None):
@@ -556,6 +629,9 @@ def main(argv=None):
     s.add_argument("--uploads", type=Path, default=ROOT / "analysis_inputs/uploads-2026-10-15.jsonl")
     s.add_argument("--classification", type=Path, default=ROOT / "docs/niche-analysis-2026-10-16/data/classification-272.csv")
     s.set_defaults(fn=cmd_sample)
+    m = sub.add_parser("summary", help="descriptive tables from the written atoms")
+    m.add_argument("--out", help="also write the markdown to this file")
+    m.set_defaults(fn=cmd_summary)
     r = sub.add_parser("run", help="real capture of the sampled videos (only after the lead's go)")
     r.add_argument("--go", metavar="MACHINE", help="required; the machine named in the lead's 'S4 pilot: <machine>'")
     r.add_argument("--max", type=int, default=DAILY_CAP, help="videos in this call (the UTC-day cap still applies)")

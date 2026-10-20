@@ -328,6 +328,30 @@ class SessionCleanup(unittest.TestCase):
         self.assertFalse(Path(made[0]).exists())
 
 
+class Summary(unittest.TestCase):
+    def test_summarize(self):
+        samp = [{"lane": "laneA", "pair": "1", "role": "hit", "video_id": "h"}, {"lane": "laneA", "pair": "1", "role": "partner", "video_id": "p"}]
+        fr = [{"video_id": "h", "visual_kind": "subtle_loop", "static": "0", "loop_s": "8", "cuts_per_min": "0", "motion_mean": "0.9"},
+              {"video_id": "p", "visual_kind": "still", "static": "1", "loop_s": "", "cuts_per_min": "0", "motion_mean": "0.0"}]
+        ac = lambda v, reason, bpm, voc, g: {"video_id": v, "clip_reason": reason, "bpm": bpm, "vocals": voc, "genre_tags": g,
+                                             "lyrics_theme": "love" if voc == "1" else ""}
+        au = [ac("h", "60s", "70", "1", "R&B;soul"), ac("h", "peak1", "80", "0", "R&B"), ac("p", "60s", "90", "0", "jazz")]
+        auto = [{"video_id": "h", "static_proxy": "0"}, {"video_id": "p", "static_proxy": "1"}]
+        text = capture.summarize(samp, fr, au, auto)
+        self.assertIn("proves nothing", text)
+        self.assertIn("- hit: videos 1", text)
+        self.assertIn("{'subtle_loop': 1}", text)
+        self.assertIn("vocal 1/1", text)                 # hit: any-vocal over its clips
+        self.assertIn("static=1 & proxy=1: 1", text)     # p agrees
+        self.assertIn("static=0 & proxy=0: 1", text)     # h agrees
+        self.assertIn("peak clips n=1: vocal 0/1", text)  # peak vs 60 s of the SAME videos
+        self.assertIn("60s clips of those videos n=1: vocal 1/1", text)
+        self.assertIn("motion_mean n=2", text)
+
+    def test_empty_inputs_do_not_crash(self):
+        self.assertIn("no frames rows yet", capture.summarize([], [], [], []))
+
+
 MARK = "zxqmarker"
 
 
