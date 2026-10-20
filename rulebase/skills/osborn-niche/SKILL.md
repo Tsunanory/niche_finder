@@ -29,7 +29,7 @@ a data-needs file. Everything you need is in this folder; no other skill is call
 - **Asks.** Requests in the user's message that break a rule or want an unmeasurable number get one row at the top of `ranked.md`: ask - answer - why.
 - **Scope.** Music-only atoms (bpm, key, vocals, lyrics, tracks) => scope `music` or the lane. Non-music niche => `any` or `niche:<slug>`, never `music`; "sound" becomes voice/ambience in the data-needs matrix.
 - **Independence.** A shared-asset bundle counts as ONE observation: quote `independent_units`; below 2 it caps evidence at 4/10. Report premiere share with and without premieres.
-- Unmeasured stays unmeasured. Where fixtures or files disagree, say so in data-needs (block A) and use the leaf with its n.
+- Unmeasured stays unmeasured. Where fixtures or files disagree, say so in data-needs, Table 1 block A, and use the leaf with its n.
 
 | Excuse | Reality |
 |---|---|

@@ -6,9 +6,15 @@ matrix judges every atom for the niche family you are in and for the others.
 
 ## Table 1 - questions -> atoms -> collector
 
-| Question (lens) | Atom needed | Exists? (file.column, n) | Cheapest collector | Blocker |
-|---|---|---|---|---|
-| e.g. does loop length separate hits? (modify) | `loop_s` | no - `atoms_frames.csv`, pilot only | S4 capture (needs the owner's informed yes) or the owner's own channel test | owner decision |
+Two blocks in the one table (a Block column, rows numbered A1.. and B1..):
+- **A. Disagreements and doubts**: files that contradict each other or a card (channel / hit / video counts that do
+  not match, a leaf whose n exceeds the coverage behind it), placeholder or constant columns, undefined labels. State
+  which side you used and why (the leaf with its n).
+- **B. Missing atoms**: one row per `UNKNOWN` of the lens log.
+
+| Row | Question (lens) | Atom needed | Exists? (file.column, n) | Cheapest collector | Blocker |
+|---|---|---|---|---|---|
+| B1 | does loop length separate hits? (modify) | `loop_s` | no - `atoms_frames.csv`, pilot only | S4 capture (needs the owner's informed yes) or the owner's own channel test | owner decision |
 
 - "Exists?" names the file and column and the count behind it, or `no`. A leaf that is `null` in the portrait is `no`.
 - Cheapest collector, in this order: stored data already on disk (`atoms_meta`) -> public CDN thumbnails (`atoms_thumb`,
