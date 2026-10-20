@@ -16,7 +16,8 @@
 
 | portrait keys | coverage key |
 |---|---|
-| `sound.*` | `audio` |
+| `sound.bpm_*`, `key_top`, `lyric_themes`, `rhyme_top` | `audio` |
+| `sound.vocal_label`, `vocal_share`, `tracks_per_video` (labels, title hints, description chapters) | `meta` (no label) |
 | `visual.visual_kind_top`, `static_share`, `loop_s_median`, `cuts_per_min`, `animated_share` | `frames` |
 | `visual.static_proxy_share` (say "static proxy (3 auto-frames)") | `autoframes` |
 | `thumbnail.*` | `thumb` |
