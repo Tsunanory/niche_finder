@@ -98,6 +98,12 @@ class Matcher(unittest.TestCase):
         self.assertNotIn("dark", tags("Dark Academia Study")["mood"])
         self.assertNotIn("party", tags("Dinner Party Jazz")["function"])
 
+    def test_noisy_words_were_pruned_after_the_corpus_check(self):
+        # decades are not a mood; bare road/car/club are places or objects; "slow jams" is romantic R&B, not playful
+        self.assertEqual(tags("70s Soul and 1980s Funk"), {"season": [], "function": [], "mood": []})
+        self.assertEqual(tags("Country Road Car Club"), {"season": [], "function": [], "mood": []})
+        self.assertEqual(tags("Slow Jams Mix")["mood"], ["romantic"])
+
     def test_several_non_nested_tags_can_co_occur(self):
         t = tags("Rainy Night Jazz for Studying")
         self.assertEqual(t["function"], ["study", "late_night", "rain_cozy"])  # section 6 order, not text order
