@@ -1,7 +1,12 @@
 """Tests for portrait.py — synthetic fixtures only (no real ids, titles or handles)."""
+import contextlib
 import csv
+import io
+import json
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -239,6 +244,106 @@ class TestLeaves(Tmp):
         self.assertEqual(L["sound.rhyme_top"], ("AABB", 2))
         self.assertEqual(L["sound.vocal_label"], ("instrumental", 3))
         self.assertEqual(L["visual.persona_label"], (0, 3))
+
+
+BLOCKS = {"sound": 9, "visual": 7, "thumbnail": 6, "title": 3, "length": 2, "cadence": 3, "axes": 4, "engagement": 5}
+
+
+class TestPortraits(Tmp):
+    def table(self, meta, **atoms):
+        write_atoms(self.dir, meta, **atoms)
+        return portrait.load_table(self.dir)[0]
+
+    def chan_a(self):
+        return [mk("a1", "A", views=20000, title_len=50, duration_s=1800, season="autumn"),
+                mk("a2", "A", views=15000, title_len=60, duration_s=2400, season="autumn"),
+                mk("a3", "A", views=100, title_len=10, duration_s=3000),
+                mk("a4", "A", views=900, title_len=999, duration_s=300, eligible=0)]
+
+    def test_channel_portrait_shape(self):
+        vs = self.table(self.chan_a())
+        p = portrait.build_channel("A", vs, "@a")
+        self.assertEqual((p["channel_id"], p["handle"], p["lane"], p["target"], p["content_origin"]),
+                         ("A", "@a", "L1", "target", "ai_original"))
+        self.assertEqual(p["as_of"], "2026-10-15T13:30:00Z")
+        self.assertEqual((p["n_videos"], p["n_eligible"], p["n_window"], p["hits"]), (4, 3, 3, 2))
+        self.assertEqual(p["hit_rate"], 0.6667)
+        self.assertEqual({b: len(k) for b, k in p["facets"].items()}, BLOCKS)
+        self.assertEqual({b: len(k) for b, k in p["facets_hit"].items()}, BLOCKS)
+        self.assertEqual(p["facets"]["title"]["len_median"], 50.0)       # eligible only: 50, 60, 10
+        self.assertEqual(p["facets_hit"]["title"]["len_median"], 55.0)   # hit == 1 only: 50, 60
+        self.assertEqual(p["n"]["facets"]["title.len_median"], 3)
+        self.assertEqual(p["n"]["facets_hit"]["title.len_median"], 2)
+        self.assertIsNone(p["facets"]["visual"]["static_share"])
+        self.assertEqual(p["n"]["facets"]["visual.static_share"], 0)
+        self.assertEqual(p["coverage"], {"meta": 3, "thumb": 0, "autoframes": 0, "watch": 0, "frames": 0, "audio": 0})
+        self.assertEqual(p["facets_hit"]["axes"]["season"], {"autumn": 1.0})
+        self.assertEqual(p["vpd_median"], round(sorted(v["vpd"] for v in vs if v["eligible"] and v["vpd"] is not None)[1], 4))
+
+    def test_channel_without_window_videos(self):
+        vs = self.table([mk("z1", "Z", age=3, views=10), mk("z2", "Z", age=40, views=10)])
+        p = portrait.build_channel("Z", vs, "")
+        self.assertEqual((p["n_window"], p["hits"], p["hit_rate"]), (0, 0, None))
+        self.assertEqual(p["n"]["facets_hit"]["title.len_median"], 0)
+        self.assertIsNone(p["facets_hit"]["title"]["len_median"])
+
+    def test_lane_aggregate(self):
+        meta = (self.chan_a()
+                + [mk("b1", "B", views=20000, duration_s=600 * 60 // 10, season="halloween"),
+                   mk("b2", "B", views=50, duration_s=3600)]
+                + [mk("c1", "C", views=40, duration_s=5400, target="not_target", content_origin="human")])
+        vs = self.table(meta)
+        ps = [portrait.build_channel(c, [v for v in vs if v["channel_id"] == c], "") for c in "ABC"]
+        lane = portrait.build_lane(ps)
+        self.assertEqual((lane["lane"], lane["n_channels"], lane["n_channels_replicable"]), ("L1", 3, 2))
+        self.assertEqual((lane["n_videos"], lane["hits"], lane["n_window"]), (7, 3, 6))
+        # numeric leaf = median over channels: channel medians 40, 60, 90 min
+        self.assertEqual(lane["facets"]["length"]["duration_median_min"], 60.0)
+        self.assertEqual(lane["n"]["channels"]["facets"]["length.duration_median_min"], 3)
+        self.assertEqual(lane["n"]["facets"]["length.duration_median_min"], 6)  # eligible videos summed
+        # map leaf = top-3 by mean share over channels with a value (C has {} -> counts as 0)
+        self.assertEqual(lane["facets"]["axes"]["season"], {"autumn": 0.2222, "halloween": 0.1667})
+        # hit portrait: channel C has no hits -> only A and B contribute
+        self.assertEqual(lane["n"]["channels"]["facets_hit"]["length.duration_median_min"], 2)
+        self.assertEqual(lane["facets"]["sound"]["vocal_label"], "instrumental")
+        self.assertIsNone(lane["facets"]["visual"]["static_share"])
+        self.assertEqual(lane["n"]["channels"]["facets"]["visual.static_share"], 0)
+
+    def test_csv_columns_and_json_leaves(self):
+        write_atoms(self.dir, self.chan_a())
+        portrait.write_all(self.dir, handles={"A": "@a"}, lanes=True)
+        rows = portrait.read_csv(self.dir / "portraits.csv")
+        self.assertEqual(len(rows), 1)
+        head = list(rows[0])
+        self.assertEqual(head[:17], ("channel_id handle lane target content_origin n_videos n_eligible n_window hits "
+                                     "hit_rate vpd_median cov_meta cov_thumb cov_autoframes cov_watch cov_frames "
+                                     "cov_audio").split())
+        self.assertIn("facets.sound.vocal_share", head)
+        self.assertIn("facets_hit.axes.season", head)
+        self.assertEqual(len(head), 17 + 2 * 39)
+        self.assertEqual(json.loads(rows[0]["facets.axes.season"]), {"autumn": 0.6667})
+        self.assertEqual(rows[0]["facets.visual.static_share"], "")
+        self.assertEqual(rows[0]["handle"], "@a")
+        self.assertTrue((self.dir / "portraits" / "A.json").exists())
+        self.assertIn("L1", json.loads((self.dir / "portraits_lane.json").read_text()))
+        self.assertEqual([f for f in os.listdir(self.dir) if f.endswith(".tmp")], [])
+
+    def test_check_expected_mismatch_raises(self):
+        vs = self.table([mk("a1", "A")])
+        with self.assertRaises(ValueError) as cm, contextlib.redirect_stdout(io.StringIO()):
+            portrait.check_expected(vs)
+        self.assertIn("uploads", str(cm.exception))
+
+    def test_cli_build_writes_files(self):
+        write_atoms(self.dir, self.chan_a())
+        up = self.dir / "uploads.jsonl"
+        up.write_text(json.dumps({"channel_id": "A", "url": "https://www.youtube.com/@handlea"}) + "\n")
+        out = subprocess.run([sys.executable, str(Path(portrait.__file__)), "build", "--lanes", "--no-check",
+                              "--uploads", str(up)], env={**os.environ, "RULEBASE_DATA": str(self.dir)},
+                             capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads((self.dir / "portraits" / "A.json").read_text())["handle"], "@handlea")
+        self.assertIn("atoms_meta", out.stdout)
 
 
 if __name__ == "__main__":

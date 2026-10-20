@@ -3,9 +3,12 @@
 
     python3 rulebase/portraits/portrait.py build [--lanes]
 """
+import argparse
 import csv
+import json
 import os
 import re
+import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -280,3 +283,212 @@ def leaves(vs):
                                             if v["comments"] is not None and v["views"])
     L["engagement.premiere_share"] = _share(v["premiere"] for v in vs)
     return L
+
+
+# ------------------------------------------------------------------------------------- portraits (§5)
+AS_OF_ISO = "2026-10-15T13:30:00Z"
+SOURCES = ["meta", "thumb", "autoframes", "watch", "frames", "audio"]
+
+
+def _nest(L):
+    """{"block.key": (value, n)} -> ({block: {key: value}}, {"block.key": n})"""
+    facets, ns = {}, {}
+    for k, (val, n) in L.items():
+        block, key = k.split(".", 1)
+        facets.setdefault(block, {})[key] = val
+        ns[k] = n
+    return facets, ns
+
+
+def build_channel(cid, vs, handle=""):
+    """One channel portrait. vs = every video of the channel (eligible ones feed `facets`, hit == 1 ones `facets_hit`)."""
+    elig = [v for v in vs if v["eligible"] == 1]
+    hits = [v for v in vs if v["hit"] == 1]
+    n_window = sum(v["window"] == 1 for v in vs)
+    facets, n_f = _nest(leaves(elig))
+    facets_hit, n_h = _nest(leaves(hits))
+    first = vs[0]
+    return {
+        "channel_id": cid, "handle": handle, "lane": first["lane"], "target": first["target"],
+        "content_origin": first["content_origin"], "as_of": AS_OF_ISO,
+        "n_videos": len(vs), "n_eligible": len(elig), "n_window": n_window, "hits": len(hits),
+        "hit_rate": r4(len(hits) / n_window) if n_window else None,
+        "vpd_median": _med(v["vpd"] for v in elig)[0],
+        "coverage": {s: sum(1 for v in elig if s == "meta" or v.get(f"has_{s}")) for s in SOURCES},
+        "facets": facets, "facets_hit": facets_hit, "n": {"facets": n_f, "facets_hit": n_h},
+    }
+
+
+def _agg(key, items):
+    """Lane value of one leaf from the channels' (value, n) pairs. -> (value, n_videos, n_channels)"""
+    have = [(v, n) for v, n in items if v is not None]
+    if not have:
+        return None, 0, 0
+    vals, n_vid, k = [v for v, _ in have], sum(n for _, n in have), len(have)
+    if key in MAP_LEAVES:  # top-3 by mean share over the channels that have the leaf (absent entry = 0)
+        names = {t for m in vals for t in m}
+        mean = {t: sum(m.get(t, 0) for m in vals) / k for t in names}
+        top = sorted(mean, key=lambda t: (-mean[t], t))[:3]
+        return {t: r4(mean[t]) for t in top}, n_vid, k
+    if key in STR_LEAVES:
+        return mode(vals), n_vid, k
+    if key == "sound.bpm_range":  # sampled range over the lane
+        return [min(v[0] for v in vals), max(v[1] for v in vals)], n_vid, k
+    if key == "length.duration_iqr_min":
+        return [r4(median(v[i] for v in vals)) for i in (0, 1)], n_vid, k
+    if key == "sound.bpm_n_clips":
+        return sum(vals), n_vid, k
+    if key == "visual.persona_label":  # channel label 0/1 -> share of persona channels
+        return r4(sum(vals) / k), n_vid, k
+    return r4(median(vals)), n_vid, k
+
+
+def build_lane(ps):
+    """Lane portrait from the channel portraits of ONE lane: numeric leaf = median over channels, map leaf = top-3 by
+    mean share, string leaf = mode; n = videos summed, n.channels = channels behind the leaf."""
+    n_window = sum(p["n_window"] for p in ps)
+    hits = sum(p["hits"] for p in ps)
+    out = {"lane": ps[0]["lane"], "as_of": AS_OF_ISO, "n_channels": len(ps),
+           "n_channels_replicable": sum(p["target"] == "target" and p["content_origin"] == "ai_original" for p in ps),
+           "n_videos": sum(p["n_videos"] for p in ps), "n_eligible": sum(p["n_eligible"] for p in ps),
+           "n_window": n_window, "hits": hits, "hit_rate": r4(hits / n_window) if n_window else None,
+           "vpd_median": _med(p["vpd_median"] for p in ps)[0],
+           "coverage": {s: sum(p["coverage"][s] for p in ps) for s in SOURCES}}
+    n = {"facets": {}, "facets_hit": {}, "channels": {"facets": {}, "facets_hit": {}}}
+    for block in ("facets", "facets_hit"):
+        out[block] = {}
+        for key in LEAF_KEYS:
+            b, k = key.split(".", 1)
+            items = [(p[block][b][k], p["n"][block][key]) for p in ps]
+            val, n_vid, n_ch = _agg(key, items)
+            out[block].setdefault(b, {})[k] = val
+            n[block][key], n["channels"][block][key] = n_vid, n_ch
+    out["n"] = n
+    return out
+
+
+def load_handles(path):
+    """channel_id -> '@handle' from the uploads jsonl (`url` field). {} when the file is missing."""
+    handles = {}
+    if path and Path(path).exists():
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                r = json.loads(line)
+                m = re.search(r"/(@[^/?#]+)", r.get("url", ""))
+                handles[r["channel_id"]] = m.group(1) if m else ""
+    return handles
+
+
+def atomic_write(path, text):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+BASE_COLS = ("channel_id handle lane target content_origin n_videos n_eligible n_window hits hit_rate vpd_median "
+             "cov_meta cov_thumb cov_autoframes cov_watch cov_frames cov_audio").split()
+
+
+def _cell(v):
+    if v is None:
+        return ""
+    return json.dumps(v, ensure_ascii=False, separators=(",", ":")) if isinstance(v, (dict, list)) else v
+
+
+def write_all(data_dir, handles=None, lanes=False):
+    """portraits/<cid>.json, portraits.csv, and with lanes=True portraits_lane.json. -> (channel portraits, lane dict)"""
+    data_dir, handles = Path(data_dir), handles or {}
+    videos, _ = load_table(data_dir)
+    by_channel = defaultdict(list)
+    for v in videos:
+        by_channel[v["channel_id"]].append(v)
+    ps = [build_channel(c, by_channel[c], handles.get(c, "")) for c in sorted(by_channel)]
+    for p in ps:
+        atomic_write(data_dir / "portraits" / f"{p['channel_id']}.json", json.dumps(p, ensure_ascii=False, indent=1))
+    cols = BASE_COLS + [f"{b}.{k}" for b in ("facets", "facets_hit") for k in LEAF_KEYS]
+    tmp = data_dir / "portraits.csv.tmp"
+    with open(tmp, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(cols)
+        for p in ps:
+            base = [p["channel_id"], p["handle"], p["lane"], p["target"], p["content_origin"], p["n_videos"],
+                    p["n_eligible"], p["n_window"], p["hits"], p["hit_rate"], p["vpd_median"]]
+            base += [p["coverage"][s] for s in SOURCES]
+            leaf_cells = [_cell(p[b][k.split(".")[0]][k.split(".", 1)[1]]) for b in ("facets", "facets_hit")
+                          for k in LEAF_KEYS]
+            w.writerow([_cell(c) for c in base] + leaf_cells)
+    os.replace(tmp, data_dir / "portraits.csv")
+    lane_dict = {}
+    if lanes:
+        by_lane = defaultdict(list)
+        for p in ps:
+            by_lane[p["lane"]].append(p)
+        lane_dict = {ln: build_lane(by_lane[ln]) for ln in sorted(by_lane)}
+        atomic_write(data_dir / "portraits_lane.json", json.dumps(lane_dict, ensure_ascii=False, indent=1))
+    return ps, lane_dict
+
+
+# ------------------------------------------------------------------------------- expected values (§3)
+EXPECTED = {"uploads": 12026, "eligible": 10924, "window": 4066, "hits": 633, "channels_with_window": 263,
+            "lanes": 61, "premiere_window": 435, "premiere_hits": 82, "target_window": 3636, "target_hits": 525,
+            "replicable_window": 2022, "replicable_hits": 294}
+
+
+def expected_stats(vs):
+    win = [v for v in vs if v["window"] == 1]
+    rep = lambda v: v["target"] == "target" and v["content_origin"] == "ai_original"
+    return {"uploads": len(vs), "eligible": sum(v["eligible"] == 1 for v in vs), "window": len(win),
+            "hits": sum(v["hit"] == 1 for v in vs), "channels_with_window": len({v["channel_id"] for v in win}),
+            "lanes": len({v["lane"] for v in vs}), "premiere_window": sum(v["premiere"] == 1 for v in win),
+            "premiere_hits": sum(v["premiere"] == 1 and v["hit"] == 1 for v in win),
+            "target_window": sum(v["target"] == "target" for v in win),
+            "target_hits": sum(v["target"] == "target" and v["hit"] == 1 for v in win),
+            "replicable_window": sum(rep(v) for v in win),
+            "replicable_hits": sum(rep(v) and v["hit"] == 1 for v in win)}
+
+
+def check_expected(vs):
+    """Print the §3 expected values next to the table's; ValueError when any differs."""
+    got = expected_stats(vs)
+    bad = []
+    for k, want in EXPECTED.items():
+        print(f"  {k:22s} {got[k]:>7,} (expected {want:,}){'' if got[k] == want else '  <-- DIFFERS'}")
+        if got[k] != want:
+            bad.append(k)
+    if bad:
+        raise ValueError("§3 expected values differ: " + ", ".join(bad))
+
+
+def print_sources(sources):
+    for name, s in sources.items():
+        print(f"  atoms_{name}.csv: {s['rows']:,} rows, mtime {s['mtime']}, orphans {s['orphans']}")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Channel and lane portraits (contract §5)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("build", help="write portraits/*.json, portraits.csv (and portraits_lane.json with --lanes)")
+    b.add_argument("--lanes", action="store_true", help="also write portraits_lane.json")
+    b.add_argument("--uploads", default=str(DATA_DIR.parent / "uploads-2026-10-15.jsonl"),
+                   help="uploads jsonl, read-only, only for channel handles")
+    b.add_argument("--no-check", action="store_true", help="skip the §3 expected-values check (synthetic data only)")
+    a = ap.parse_args(argv)
+    videos, sources = load_table(DATA_DIR)
+    print(f"DATA_DIR {DATA_DIR}")
+    print_sources(sources)
+    if not a.no_check:
+        try:
+            check_expected(videos)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 3
+    ps, lane_dict = write_all(DATA_DIR, load_handles(a.uploads), lanes=a.lanes)
+    print(f"wrote {len(ps)} channel portraits, portraits.csv" + (f", portraits_lane.json ({len(lane_dict)} lanes)"
+                                                                 if a.lanes else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
