@@ -6,7 +6,7 @@ Thumbnail only. Each lens changes ONE lever so a result can be attributed to it.
 prop) - then write `lever: [none]` in the card and add the element to the data-needs line of the report.
 
 Baseline values come from `portraits_lane.json[lane].facets_hit.thumbnail` (hit videos) beside `facets.thumbnail` (all),
-`n.facets_hit.thumbnail.<key>` gives the count behind each leaf (in a lane object `{videos, channels}`: N of a video-level leaf is `videos`, `channels` is the number of independent sources), `null` means not measured. Look at the lane's top
+`n.facets_hit["thumbnail.<key>"]` (a flat dotted key) gives the count behind each leaf (in a lane object `{videos, channels}`: N of a video-level leaf is `videos`, `channels` is the number of independent sources), `null` means not measured. Look at the lane's top
 thumbnails (`top_thumbnails.txt`; cached images under `$DATA_DIR/thumbs/<id>.jpg` only if the file exists - read it
 locally, never fetch it) before you write a brief.
 

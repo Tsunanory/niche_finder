@@ -24,6 +24,10 @@ One brief:
 Rules for the set: each brief differs from the others in lever or direction; at least one brief moves a lever DOWN or
 removes an element (so the test can fail); the lane's top thumbnails are described by what they share, not copied.
 
+Stopped run (the thumbnail leaves are all `null`): the file holds only (1) the header with "validator: not run, 0 cards", (2) the
+*Asks* table, (3) the line "No baseline - nothing to vary", (4) *Data needs* as a table `Atom | Collector | State`
+(State: missing / blocked by `YT_STOP` / needs a rebuild of the portraits) and a *Doubts* list. No cards are written.
+
 Candidate cards: one per tested lever (not per brief), facet `thumbnail`, `status: hypothesis`, `confidence: low`,
 `osborn: <lens>`, evidence from the portrait leaf or the `lane-<lane>-hit.md` line with its n, `test` = the within-lane
 comparison on the window videos. Validate them (see `card-format.md`).

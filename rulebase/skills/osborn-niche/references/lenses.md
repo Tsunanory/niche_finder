@@ -3,7 +3,7 @@
 One question per lens, then 3-6 niche questions. Every niche question is answered against the atoms:
 `A: <answer> [source, n]` or `UNKNOWN: needs <atom>` (that row goes to the data-needs table). Never fill a gap with a
 number. Leaf paths below are the portrait shape of the contract: `facets.<block>.<key>` (all videos of the lane) and
-`facets_hit.<block>.<key>` (hit videos only); `n.facets.<block>.<key>` holds the count behind each leaf (in a lane object it is `{videos, channels}`: N of a video-level leaf is `videos`, `channels` is the number of independent sources; in a channel portrait a plain integer); `null` = not
+`facets_hit.<block>.<key>` (hit videos only); `n.facets["<block>.<key>"]` (a flat dotted key) holds the count behind each leaf (in a lane object it is `{videos, channels}`: N of a video-level leaf is `videos`, `channels` is the number of independent sources; in a channel portrait a plain integer); `null` = not
 measured. A lane portrait, `compare/intersections.csv` and `compare/lane-<lane>-hit.md` are the inputs.
 
 Read first: the owner_rule cards in `$RULEBASE_ROOT/rulebase/rules/INDEX.md`. A lens answer that breaks one is not a card; it goes to
