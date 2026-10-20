@@ -289,6 +289,52 @@ class TestPortrait(Base):
                 self.assertEqual(out["portrait"]["source"], "facets")
                 self.assertIn("no hit-based portrait: n_hit_videos=40", out["gaps"])
 
+    def test_each_leaf_picks_facets_hit_only_with_10_videos_from_2_channels(self):
+        n = lambda v, c: {"videos": v, "channels": c}
+        self.lane_file(
+            40, 3,
+            facets={"sound": {"bpm_median": 70, "tracks_per_video": 11, "vocal_share": 0.1, "key_top": "A minor"},
+                    "visual": {"static_share": 0.5}},
+            facets_hit={"sound": {"bpm_median": 64, "tracks_per_video": 12, "vocal_share": 1.0, "key_top": None},
+                        "visual": {"static_share": 0.9}},
+            n={"facets": {"sound.bpm_median": n(90, 5), "sound.tracks_per_video": n(90, 5), "sound.vocal_share": n(90, 5),
+                          "sound.key_top": n(60, 4), "visual.static_share": n(90, 5)},
+               "facets_hit": {"sound.bpm_median": n(40, 3), "sound.tracks_per_video": n(3, 1), "sound.vocal_share": n(9, 3),
+                              "sound.key_top": n(20, 3), "visual.static_share": n(10, 2)}})
+        out = self.build()
+        po = out["portrait"]
+        self.assertEqual(po["source"], "facets_hit")  # the lane gate passed
+        self.assertEqual(po["sound"], {"bpm_median": 64, "tracks_per_video": 11, "vocal_share": 0.1, "key_top": "A minor"})
+        self.assertEqual(po["visual"]["static_share"], 0.9)  # exactly 10 videos from 2 channels qualifies
+        self.assertEqual(po["leaf_source"], {"sound.bpm_median": "facets_hit", "sound.tracks_per_video": "facets",
+                                             "sound.vocal_share": "facets", "sound.key_top": "facets",
+                                             "visual.static_share": "facets_hit"})
+        self.assertEqual(po["n"]["sound.bpm_median"], n(40, 3))
+        self.assertEqual(po["n"]["sound.tracks_per_video"], n(90, 5))
+        gap = next(g for g in out["gaps"] if g.startswith("portrait: 2 leaves use facets"))
+        self.assertIn("sound.tracks_per_video", gap)
+
+    def test_leaf_without_a_hit_n_entry_uses_facets(self):
+        self.lane_file(40, 3)  # facets_hit visual.static_share has no n entry in the helper
+        po = self.build()["portrait"]
+        self.assertEqual((po["visual"]["static_share"], po["leaf_source"]["visual.static_share"]), (0.5, "facets"))
+
+    def test_lane_gate_failure_means_every_leaf_from_facets(self):
+        self.lane_file(5, 3)
+        po = self.build()["portrait"]
+        self.assertEqual(set(po["leaf_source"].values()), {"facets"})
+
+    def test_channel_leaf_needs_10_videos_only(self):
+        (self.data / "portraits").mkdir()
+        ch = {"channel_id": "UCx", "lane": "lane_a", "hits": 31,
+              "facets": {"sound": {"bpm_median": 55, "tracks_per_video": 9}},
+              "facets_hit": {"sound": {"bpm_median": 50, "tracks_per_video": 14}},
+              "n": {"facets": {"sound.bpm_median": {"videos": 40, "channels": 1}, "sound.tracks_per_video": {"videos": 40, "channels": 1}},
+                    "facets_hit": {"sound.bpm_median": {"videos": 12, "channels": 1}, "sound.tracks_per_video": {"videos": 9, "channels": 1}}}}
+        (self.data / "portraits" / "UCx.json").write_text(json.dumps(ch))
+        po = self.build(channel="UCx")["portrait"]
+        self.assertEqual((po["sound"]["bpm_median"], po["sound"]["tracks_per_video"]), (50, 9))
+
     def test_all_null_facet_is_a_gap(self):
         self.lane_file(5, 3, facets={"sound": {"bpm_median": None, "key_top": None}, "visual": {"static_share": 0.5}})
         gaps = self.build()["gaps"]

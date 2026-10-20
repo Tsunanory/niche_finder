@@ -216,15 +216,33 @@ def portrait_block(lane, channel, lane_portraits, data_dir):
     # §8: lane -> facets_hit iff hits >= 30 and n_hit_channels >= 3; --channel -> its own hits >= 30.
     use_hit = (hits is not None and hits >= 30 and isinstance(p.get("facets_hit"), dict)
                and (bool(channel) or (isinstance(hit_channels, int) and hit_channels >= 3)))
-    src = "facets_hit" if use_hit else "facets"
     if not use_hit:
         gaps.append(f"no hit-based portrait: n_hit_videos={hits or 0}")
-    blocks = p.get(src) or {}
+    # Per leaf: the facets_hit value only with >= 10 videos (and, for a lane, >= 2 channels) behind it, else the facets value.
+    base, hit = p.get("facets") or {}, (p.get("facets_hit") or {}) if use_hit else {}
+    n_all = p.get("n") or {}
+    n_base, n_hit = n_all.get("facets") or {}, n_all.get("facets_hit") or {}
+    blocks, leaf_source, leaf_n, fell_back = {}, {}, {}, []
+    for f in dict.fromkeys([*base, *hit]):
+        blocks[f] = {}
+        for k in dict.fromkeys([*(base.get(f) or {}), *(hit.get(f) or {})]):
+            key, nh = f"{f}.{k}", n_hit.get(f"{f}.{k}")
+            if (use_hit and (hit.get(f) or {}).get(k) is not None and isinstance(nh, dict)
+                    and (nh.get("videos") or 0) >= 10 and (bool(channel) or (nh.get("channels") or 0) >= 2)):
+                blocks[f][k], leaf_source[key], leaf_n[key] = hit[f][k], "facets_hit", nh
+                continue
+            blocks[f][k], leaf_source[key] = (base.get(f) or {}).get(k), "facets"
+            if isinstance(n_base.get(key), dict):
+                leaf_n[key] = n_base[key]
+            if use_hit and (hit.get(f) or {}).get(k) is not None:
+                fell_back.append(key)
+    if fell_back:
+        shown = ", ".join(fell_back[:12]) + (", ..." if len(fell_back) > 12 else "")
+        gaps.append(f"portrait: {len(fell_back)} leaves use facets (hit-based n below 10 videos / 2 channels): {shown}")
     gaps += [f"portrait: facet {f} has no data" for f in PORTRAIT_FACETS
              if not any(v is not None for v in (blocks.get(f) or {}).values())]
-    return {"source": src, "n_hit_videos": hits, "n_channels": 1 if channel else hit_channels,
-            "as_of": p.get("as_of"), "coverage": p.get("coverage"), "n": (p.get("n") or {}).get(src) or {},
-            **blocks}, gaps
+    return {"source": "facets_hit" if use_hit else "facets", "n_hit_videos": hits, "n_channels": 1 if channel else hit_channels,
+            "as_of": p.get("as_of"), "coverage": p.get("coverage"), "n": leaf_n, "leaf_source": leaf_source, **blocks}, gaps
 
 
 def build_pack(lane, channel, tags, rules_dir, data_dir):
