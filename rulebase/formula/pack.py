@@ -318,6 +318,7 @@ def check_problems(md_path, pack_path):
     """Machine check of a finished build sheet against its pack JSON. [] = ok."""
     md, pack_json = Path(md_path), json.loads(Path(pack_path).read_text(encoding="utf-8"))
     ids = {r["id"] for r in pack_json["rules"]}
+    dropped = set(RULE_ID.findall(" ".join(pack_json["gaps"]))) - ids  # conflict losers: nameable in '## Gaps' only
     text = md.read_text(encoding="utf-8")
     bad, sections, first_ids = [], [], set()
     for n, line in enumerate(text.splitlines(), 1):
@@ -333,7 +334,7 @@ def check_problems(md_path, pack_path):
         if ARTIST.search(s):
             bad.append(f"{md.name}:{n}: possible artist reference")
         for rid in RULE_ID.findall(s):
-            if rid not in ids:
+            if rid not in ids and not (rid in dropped and sections and sections[-1].startswith("gaps")):
                 bad.append(f"{md.name}:{n}: unknown rule id {rid}")
             if len(sections) == 1:
                 first_ids.add(rid)

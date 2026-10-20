@@ -394,6 +394,15 @@ class TestCheck(Base):
         got = self.problems(GOOD_MD.replace("[R-sound-0001]", "[R-sound-0099]"))
         self.assertTrue(any("R-sound-0099" in g for g in got))
 
+    def test_dropped_card_may_be_named_only_in_the_gaps_section(self):
+        self.put(id="R-sound-0002", status="hypothesis", lever=["bpm"], direction="increase")
+        self.put(id="R-sound-0003", status="hypothesis", lever=["bpm"], direction="decrease")
+        self.write_pack()  # 0002 kept, 0003 dropped (equal strength, lower id kept)
+        gaps_md = GOOD_MD.replace("## Ad-safety", "## Gaps\n- R-sound-0003 dropped by conflict; tempo has NO RULE — gap\n\n## Ad-safety")
+        self.assertEqual(self.problems(gaps_md), [])
+        elsewhere = GOOD_MD.replace("Soft piano lead [R-sound-0001]", "Soft piano lead [R-sound-0003]")
+        self.assertTrue(any("R-sound-0003" in g for g in self.problems(elsewhere)))
+
     def test_first_section_must_hold_every_owner_rule(self):
         got = self.problems(GOOD_MD.replace("- AI is disclosed [R-channel-0001]", "- NO RULE — gap"))
         self.assertTrue(any("R-channel-0001" in g for g in got))
