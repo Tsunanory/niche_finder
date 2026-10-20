@@ -8,7 +8,7 @@
 - Process reminders that an owner rule already states (human presses Download, no speed or pitch trick) live in Owner rules; do not repeat them elsewhere.
 
 ## n and coverage
-- A number's n is the pack `portrait.n[<facet>.<key>]`. No entry -> write "no n in pack" beside the number.
+- A number's n is the pack `portrait.n[<facet>.<key>]` = `{videos, channels}`: write "n=<videos> videos, <channels> channels". No entry -> write "no n in pack".
 - Coverage label "coverage <x>, pilot-sized" when the value in `portrait.coverage` is below 0.1:
 
 | portrait keys | coverage key |
@@ -21,6 +21,7 @@
 | `title`, `length`, `cadence`, `axes`, likes / comments | `meta` (no label) |
 
 ## Disagreements
+- Conflicts `pack.py` already resolved (its gap line says which card was dropped): copy that line, do not re-decide.
 - Card vs card, `pack.py` kept both: the stronger wins (status, then confidence; equal -> the card whose tags match a requested tag; still equal -> both stay as labelled test variants).
   The loser is listed under Gaps as "not applied: disagrees with <id>".
 - Card vs a portrait number (a portrait number has no status): the brief follows the stronger CARD; a card that contradicts the portrait median is

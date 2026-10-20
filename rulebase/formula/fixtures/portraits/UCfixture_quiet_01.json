@@ -4,6 +4,9 @@
  "target": "target",
  "content_origin": "ai_original",
  "as_of": "2026-10-15T13:30:00Z",
+ "n_videos": 210,
+ "n_eligible": 190,
+ "n_window": 120,
  "hits": 12,
  "coverage": {
   "meta": 1.0,
@@ -175,38 +178,128 @@
  },
  "n": {
   "facets": {
-   "sound.bpm_median": 120,
-   "sound.bpm_range": 120,
-   "sound.key_top": 120,
-   "sound.tracks_per_video": 120,
-   "visual.static_share": 120,
-   "visual.static_proxy_share": 120,
-   "visual.visual_kind_top": 120,
-   "visual.loop_s_median": 120,
-   "thumbnail.red_share_median": 120,
-   "thumbnail.text_share": 120,
-   "thumbnail.layout_top": 120,
-   "title.len_median": 120,
-   "title.templates": 120,
-   "length.duration_median_min": 120,
-   "cadence.uploads_per_week": 120
+   "sound.bpm_median": {
+    "videos": 30,
+    "channels": 1
+   },
+   "sound.bpm_range": {
+    "videos": 30,
+    "channels": 1
+   },
+   "sound.key_top": {
+    "videos": 30,
+    "channels": 1
+   },
+   "sound.tracks_per_video": {
+    "videos": 30,
+    "channels": 1
+   },
+   "visual.static_share": {
+    "videos": 30,
+    "channels": 1
+   },
+   "visual.static_proxy_share": {
+    "videos": 30,
+    "channels": 1
+   },
+   "visual.visual_kind_top": {
+    "videos": 30,
+    "channels": 1
+   },
+   "visual.loop_s_median": {
+    "videos": 30,
+    "channels": 1
+   },
+   "thumbnail.red_share_median": {
+    "videos": 30,
+    "channels": 1
+   },
+   "thumbnail.text_share": {
+    "videos": 30,
+    "channels": 1
+   },
+   "thumbnail.layout_top": {
+    "videos": 30,
+    "channels": 1
+   },
+   "title.len_median": {
+    "videos": 30,
+    "channels": 1
+   },
+   "title.templates": {
+    "videos": 30,
+    "channels": 1
+   },
+   "length.duration_median_min": {
+    "videos": 30,
+    "channels": 1
+   },
+   "cadence.uploads_per_week": {
+    "videos": 30,
+    "channels": 1
+   }
   },
   "facets_hit": {
-   "sound.bpm_median": 40,
-   "sound.bpm_range": 40,
-   "sound.key_top": 40,
-   "sound.tracks_per_video": 40,
-   "visual.static_share": 40,
-   "visual.static_proxy_share": 40,
-   "visual.visual_kind_top": 40,
-   "visual.loop_s_median": 40,
-   "thumbnail.red_share_median": 40,
-   "thumbnail.text_share": 40,
-   "thumbnail.layout_top": 40,
-   "title.len_median": 40,
-   "title.templates": 40,
-   "length.duration_median_min": 40,
-   "cadence.uploads_per_week": 40
+   "sound.bpm_median": {
+    "videos": 12,
+    "channels": 1
+   },
+   "sound.bpm_range": {
+    "videos": 12,
+    "channels": 1
+   },
+   "sound.key_top": {
+    "videos": 12,
+    "channels": 1
+   },
+   "sound.tracks_per_video": {
+    "videos": 12,
+    "channels": 1
+   },
+   "visual.static_share": {
+    "videos": 12,
+    "channels": 1
+   },
+   "visual.static_proxy_share": {
+    "videos": 12,
+    "channels": 1
+   },
+   "visual.visual_kind_top": {
+    "videos": 12,
+    "channels": 1
+   },
+   "visual.loop_s_median": {
+    "videos": 12,
+    "channels": 1
+   },
+   "thumbnail.red_share_median": {
+    "videos": 12,
+    "channels": 1
+   },
+   "thumbnail.text_share": {
+    "videos": 12,
+    "channels": 1
+   },
+   "thumbnail.layout_top": {
+    "videos": 12,
+    "channels": 1
+   },
+   "title.len_median": {
+    "videos": 12,
+    "channels": 1
+   },
+   "title.templates": {
+    "videos": 12,
+    "channels": 1
+   },
+   "length.duration_median_min": {
+    "videos": 12,
+    "channels": 1
+   },
+   "cadence.uploads_per_week": {
+    "videos": 12,
+    "channels": 1
+   }
   }
  },
  "channel_id": "UCfixture_quiet_01",

@@ -33,7 +33,7 @@ Target: lane=<lane>; channel=<cid or none>; season=<s or none>; function=<f or n
 (fill from spec.md)
 
 ## Jobs
-- <job>:<n> — <one-line summary; the full prompt is in NAME.json> [<ids used>]
+- <id> <job> — <one-line summary; the full prompt is in NAME.json> [<ids used>]
 
 ## Gaps
 - <every pack.gaps line, shortened, plus each NO RULE — gap, each "default, not a rule" and each owner request not applied; endings as in judgement.md> — NO RULE — gap

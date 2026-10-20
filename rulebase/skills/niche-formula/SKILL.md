@@ -19,7 +19,7 @@ test -f "$RULEBASE_ROOT/rulebase/formula/pack.py" || echo "RULEBASE_ROOT is wron
 
 ## Steps
 1. Pack: `python3 "$RULEBASE_ROOT/rulebase/formula/pack.py" --lane L [--channel CID] [--season S] [--function F] [--mood M] > OUT/NAME.pack.json`
-   (`--rules DIR` overrides the cards folder). Exit 1 = a card is broken: stop and show stderr. Exit 2 = unknown lane or
+   (`--rules DIR` overrides the cards folder; `--lane niche:<slug>` packs a non-music niche: cards `any` + that niche only). Exit 1 = a card is broken: stop and show stderr. Exit 2 = unknown lane or
    channel: show the list, ask. Read the `gaps` array first.
 2. Copy `templates/sheet.md` to `OUT/NAME.md` and fill the sections in that order, each from its template (`judgement.md` applies to all):
    `sound.md`, `visual.md`, `packaging.md` (thumbnail, title, description), `spec.md` (length, edit, cadence), `jobs.md`,
@@ -29,7 +29,7 @@ test -f "$RULEBASE_ROOT/rulebase/formula/pack.py" || echo "RULEBASE_ROOT is wron
    (it also reads `OUT/NAME.json` beside the `.md`; no `--rules` needed). Not done before that.
 
 ## Sheet shape (the checker enforces it)
-- Bullets only, one line each; no code fences, no paragraphs. Suno prompts are one-line bullets with the prompt in backticks.
+- Bullets only, one line each (plus the title block: the `>` line and the `Target:` line); no code fences, no paragraphs. Suno prompts are one-line bullets with the prompt in backticks.
 - First section `Owner rules` (every pack `owner_rules` entry); `Gaps` second last; `Ad-safety check` LAST.
 - Conflict losers named in `gaps` may be mentioned only under `Gaps`.
 - Never write an artist's name anywhere (sheet, JSON, Gaps).

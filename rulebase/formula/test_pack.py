@@ -225,49 +225,69 @@ class TestConflicts(Base):
 
 
 class TestAdsafety(Base):
-    def test_sensual_and_explicit_cards_are_collected(self):
+    def test_sensual_tag_or_listed_phrases_in_statement_or_value(self):
         self.put(id="R-thumbnail-0001", facet="thumbnail", tags=["sensual"])
         self.put(id="R-sound-0001", statement="Explicit lyrics raise replays")
-        self.put(id="R-sound-0002", statement="Soft piano lead")
-        self.put(id="R-title-0001", facet="title", body="Caveat: sexualised wording risks limited ads.")
-        out = self.build(mood="sensual")
-        self.assertEqual(sorted(out["modules"]["adsafety"]), ["R-sound-0001", "R-thumbnail-0001", "R-title-0001"])
-        self.assertIn("R-thumbnail-0001", out["modules"]["thumbnail"])
-        self.assertEqual(self.build()["modules"]["adsafety"], ["R-sound-0001", "R-title-0001"])
+        self.put(id="R-sound-0002", statement="Soft piano lead", value="Sexualized wording")
+        self.put(id="R-title-0001", facet="title", statement="Sexualised titles bring Limited Ads")
+        self.put(id="R-sound-0003", statement="Soft piano lead")
+        self.put(id="R-title-0002", facet="title", statement="No swearing in the title", body="explicit caveat in the body")
+        out = self.build()
+        self.assertEqual(sorted(out["modules"]["adsafety"]),
+                         ["R-sound-0001", "R-sound-0002", "R-thumbnail-0001", "R-title-0001"])
+
+    def test_tags_filter_does_not_apply_but_the_facet_module_still_filters(self):
+        self.put(id="R-thumbnail-0001", facet="thumbnail", tags=["sensual"])
+        quiet, sensual = self.build(), self.build(mood="sensual")
+        for out in (quiet, sensual):
+            self.assertEqual(out["modules"]["adsafety"], ["R-thumbnail-0001"])
+        self.assertEqual(quiet["modules"]["thumbnail"], [])
+        self.assertEqual(sensual["modules"]["thumbnail"], ["R-thumbnail-0001"])
+        self.assertEqual([c["id"] for c in quiet["adsafety_cards"]], ["R-thumbnail-0001"])  # statement for the sheet
+        self.assertEqual(quiet["adsafety_cards"][0]["tags"], ["sensual"])
+
+    def test_out_of_scope_and_rejected_cards_are_not_adsafety(self):
+        self.put(id="R-sound-0001", scope="lane_b", tags=["sensual"])
+        self.put(id="R-sound-0002", status="rejected", tags=["sensual"])
+        self.assertEqual(self.build()["modules"]["adsafety"], [])
 
 
 class TestPortrait(Base):
-    def lane_file(self, hits, channels=3, **extra):
-        p = {"lane": "lane_a", "hits": hits, "n_channels": channels, "as_of": "2026-10-15T13:30:00Z",
-             "coverage": {"meta": 1},
+    def lane_file(self, hits, hit_channels=3, **extra):
+        p = {"lane": "lane_a", "hits": hits, "n_channels": 5, "n_hit_channels": hit_channels, "n_channels_all": 8,
+             "as_of": "2026-10-15T13:30:00Z", "coverage": {"meta": 1},
              "facets": {"sound": {"bpm_median": 70}, "visual": {"static_share": 0.5}},
              "facets_hit": {"sound": {"bpm_median": 64}, "visual": {"static_share": 0.9}},
-             "n": {"facets": {"sound.bpm_median": 90}, "facets_hit": {"sound.bpm_median": 40}}}
+             "n": {"facets": {"sound.bpm_median": {"videos": 90, "channels": 5}},
+                   "facets_hit": {"sound.bpm_median": {"videos": 40, "channels": 3}}}}
         p.update(extra)
-        (self.data / "portraits_lane.json").write_text(json.dumps({"lane_a": p}))
+        (self.data / "portraits_lane.json").write_text(json.dumps({"lane_a": p, "niche:slow-cooking": p}))
 
-    def test_forty_hits_three_channels_uses_facets_hit(self):
+    def test_forty_hits_three_hit_channels_uses_facets_hit(self):
         self.lane_file(40, 3)
-        po = self.build()["portrait"]
+        out = self.build()
+        po = out["portrait"]
         self.assertEqual((po["source"], po["n_hit_videos"], po["n_channels"]), ("facets_hit", 40, 3))
         self.assertEqual(po["sound"]["bpm_median"], 64)
-        self.assertEqual(po["n"]["sound.bpm_median"], 40)
+        self.assertEqual(po["n"]["sound.bpm_median"], {"videos": 40, "channels": 3})
         self.assertEqual(po["as_of"], "2026-10-15T13:30:00Z")
-        self.assertFalse(any(g.startswith("no hit-based portrait") for g in self.build()["gaps"]))
+        self.assertFalse(any(g.startswith("no hit-based portrait") for g in out["gaps"]))
 
     def test_five_hits_falls_back_to_facets_with_the_exact_gap(self):
         self.lane_file(5, 3)
         out = self.build()
         self.assertEqual(out["portrait"]["source"], "facets")
         self.assertEqual(out["portrait"]["sound"]["bpm_median"], 70)
-        self.assertEqual(out["portrait"]["n"]["sound.bpm_median"], 90)
+        self.assertEqual(out["portrait"]["n"]["sound.bpm_median"]["videos"], 90)
         self.assertIn("no hit-based portrait: n_hit_videos=5", out["gaps"])
 
-    def test_hits_from_two_channels_is_not_enough(self):
-        self.lane_file(40, 4, hit_channels=2)
-        out = self.build()
-        self.assertEqual(out["portrait"]["source"], "facets")
-        self.assertIn("no hit-based portrait: n_hit_videos=40", out["gaps"])
+    def test_hits_from_two_hit_channels_or_unknown_channel_count_is_not_enough(self):
+        for hit_channels in (2, None):
+            with self.subTest(hit_channels=hit_channels):
+                self.lane_file(40, hit_channels)
+                out = self.build()
+                self.assertEqual(out["portrait"]["source"], "facets")
+                self.assertIn("no hit-based portrait: n_hit_videos=40", out["gaps"])
 
     def test_all_null_facet_is_a_gap(self):
         self.lane_file(5, 3, facets={"sound": {"bpm_median": None, "key_top": None}, "visual": {"static_share": 0.5}})
@@ -283,17 +303,46 @@ class TestPortrait(Base):
         self.assertIn("portraits_lane.json not found: no portrait numbers", pack.build_pack(
             "lane_a", None, {}, self.rules, self.data / "nowhere")["gaps"])
 
-    def test_channel_portrait_is_read_from_portraits_dir(self):
+    def test_channel_portrait_uses_its_own_hits_only(self):
         (self.data / "portraits").mkdir()
-        ch = {"channel_id": "UCx", "lane": "lane_b", "hits": 60, "facets": {"sound": {"bpm_median": 55}},
-              "facets_hit": {"sound": {"bpm_median": 50}}, "n": {"facets": {"sound.bpm_median": 12}}}
-        (self.data / "portraits" / "UCx.json").write_text(json.dumps(ch))
-        out = self.build(channel="UCx")
-        po = out["portrait"]
-        self.assertEqual((po["source"], po["n_channels"], po["sound"]["bpm_median"]), ("facets", 1, 55))
-        self.assertTrue(any("lane_b" in g and "lane_a" in g for g in out["gaps"]))
+        def write(cid, hits):
+            ch = {"channel_id": cid, "lane": "lane_b", "hits": hits, "facets": {"sound": {"bpm_median": 55}},
+                  "facets_hit": {"sound": {"bpm_median": 50}}, "n": {"facets_hit": {"sound.bpm_median": {"videos": hits, "channels": 1}}}}
+            (self.data / "portraits" / f"{cid}.json").write_text(json.dumps(ch))
+        write("UCsmall", 12)
+        write("UCbig", 30)
+        small, big = self.build(channel="UCsmall"), self.build(channel="UCbig")
+        self.assertEqual((small["portrait"]["source"], small["portrait"]["n_channels"], small["portrait"]["sound"]["bpm_median"]),
+                         ("facets", 1, 55))
+        self.assertEqual((big["portrait"]["source"], big["portrait"]["n_hit_videos"], big["portrait"]["sound"]["bpm_median"]),
+                         ("facets_hit", 30, 50))
+        self.assertTrue(any("lane_b" in g and "lane_a" in g for g in big["gaps"]))
         with self.assertRaises(pack.UsageError):
             self.build(channel="UCmissing")
+
+
+class TestNiche(Base):
+    def test_niche_lane_takes_any_and_that_niche_only(self):
+        self.put(id="R-sound-0001", scope="any")
+        self.put(id="R-sound-0002", scope="music")
+        self.put(id="R-sound-0003", scope="lane_a")
+        self.put(id="R-sound-0004", scope="niche:slow-cooking")
+        self.put(id="R-sound-0005", scope="niche:other")
+        (self.data / "portraits_lane.json").write_text(json.dumps({"lane_b": {}}))
+        out = self.build("niche:slow-cooking")
+        self.assertEqual(sorted(out["modules"]["sound"]), ["R-sound-0001", "R-sound-0004"])
+        self.assertEqual(out["target"]["lane"], "niche:slow-cooking")
+        self.assertIn("no portrait for lane niche:slow-cooking", out["gaps"])  # exit 0, gap line
+        self.assertFalse(any("unknown scope" in g for g in out["gaps"]))
+
+    def test_lane_run_never_takes_a_niche_card(self):
+        self.put(id="R-sound-0004", scope="niche:slow-cooking")
+        self.assertEqual(self.build()["modules"]["sound"], [])
+
+    def test_niche_portrait_is_read_when_present(self):
+        (self.data / "portraits_lane.json").write_text(json.dumps({"niche:slow-cooking": {
+            "hits": 2, "facets": {"sound": {"bpm_median": 40}}, "n": {"facets": {}}}}))
+        self.assertEqual(self.build("niche:slow-cooking")["portrait"]["sound"]["bpm_median"], 40)
 
 
 class TestCli(Base):
@@ -328,6 +377,12 @@ class TestCli(Base):
                                          "function": None, "mood": "calm"})
         self.assertEqual(out["modules"]["season"], ["R-season-0001"])
 
+    def test_niche_lane_runs_with_a_gap_and_exit_0(self):
+        (self.data / "portraits_lane.json").write_text(json.dumps({"lane_b": {}}))
+        r = self.run_cli("--lane", "niche:slow-cooking")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("no portrait for lane niche:slow-cooking", json.loads(r.stdout)["gaps"])
+
     def test_help_works(self):
         self.assertEqual(self.run_cli("--help").returncode, 0)
 
@@ -351,11 +406,12 @@ Target: lane=lane_a
 
 
 def good_jobs():
-    def job(kind, deps=(), ids=(), n=1):
-        return {"job": kind, "n": n, "prompt": f"{kind} prompt", "rule_ids": list(ids), "depends_on": list(deps)}
+    def job(id, kind, deps=(), ids=()):
+        return {"id": id, "job": kind, "prompt": f"{kind} prompt", "rule_ids": list(ids), "depends_on": list(deps)}
     return {"lane": "lane_a", "tags": [], "jobs": [
-        job("suno_track", ids=["R-sound-0001"]), job("cover"), job("loop", ["cover:1"]), job("thumbnail"),
-        job("titles"), job("description", ["suno_track:1"]), job("montage_spec", ["loop:1", "suno_track:1"])]}
+        job("j01", "suno_track", ids=["R-sound-0001"]), job("j02", "cover"), job("j03", "loop", ["j02"]),
+        job("j04", "thumbnail"), job("j05", "titles"), job("j06", "description", ["j01"]),
+        job("j07", "montage_spec", ["j01", "j03"])]}
 
 
 class TestCheck(Base):
@@ -417,7 +473,9 @@ class TestCheck(Base):
         self.write_pack(mood="sensual")
         self.assertTrue(any("limited-ads risk" in g for g in self.problems()))
         warned = GOOD_MD + "- limited-ads risk — also test a calmer package [policy:advertiser-friendly]\n"
-        self.assertEqual(self.problems(warned), [])
+        js = good_jobs()
+        js["tags"] = ["sensual"]
+        self.assertEqual(self.problems(warned, js), [])
 
     def test_artist_reference_in_md_or_job_prompt(self):
         got = self.problems(GOOD_MD.replace("Soft piano lead", "Soft piano lead in the style of Someone"))
@@ -432,19 +490,39 @@ class TestCheck(Base):
             mutate(js)
             return self.problems(js=js)
         self.assertTrue(any("unknown job" in g for g in bad(lambda j: j["jobs"][1].update(job="mix"))))
-        self.assertTrue(any("depends_on" in g and "nowhere:1" in g
-                            for g in bad(lambda j: j["jobs"][2].update(depends_on=["nowhere:1"]))))
-        self.assertTrue(any("cycle" in g for g in bad(lambda j: j["jobs"][1].update(depends_on=["loop:1"]))))
+        self.assertTrue(any("depends_on" in g and "j99" in g for g in bad(lambda j: j["jobs"][2].update(depends_on=["j99"]))))
+        self.assertTrue(any("cycle" in g for g in bad(lambda j: j["jobs"][1].update(depends_on=["j03"]))))
         self.assertTrue(any("R-sound-0042" in g for g in bad(lambda j: j["jobs"][0].update(rule_ids=["R-sound-0042"]))))
         self.assertTrue(any("titles" in g for g in bad(lambda j: j["jobs"].pop(4))))
         self.assertTrue(any("duplicate" in g for g in bad(lambda j: j["jobs"].append(dict(j["jobs"][1])))))
         self.assertTrue(any("lane" in g for g in bad(lambda j: j.update(lane="lane_b"))))
+        self.assertTrue(any("tags" in g for g in bad(lambda j: j.update(tags=["christmas"]))))
+        self.assertTrue(any('"n"' in g for g in bad(lambda j: j["jobs"][0].update(n=1))))
+        self.assertTrue(any("id" in g for g in bad(lambda j: j["jobs"][0].pop("id"))))
+
+    def test_loop_depends_on_cover_and_montage_on_every_track_and_the_loop(self):
+        def bad(mutate):
+            js = good_jobs()
+            mutate(js)
+            return self.problems(js=js)
+        self.assertTrue(any("loop" in g and "cover" in g for g in bad(lambda j: j["jobs"][2].update(depends_on=[]))))
+        self.assertTrue(any("montage_spec" in g and "j03" in g for g in bad(lambda j: j["jobs"][6].update(depends_on=["j01"]))))
+        extra = {"id": "j08", "job": "suno_track", "prompt": "second track", "rule_ids": [], "depends_on": []}
+        self.assertTrue(any("montage_spec" in g and "j08" in g for g in bad(lambda j: j["jobs"].append(extra))))
 
     def test_optional_loop_job_may_be_absent(self):
         js = good_jobs()
         js["jobs"] = [j for j in js["jobs"] if j["job"] != "loop"]
-        js["jobs"][-1]["depends_on"] = ["suno_track:1"]
+        js["jobs"][-1]["depends_on"] = ["j01", "j02"]
         self.assertEqual(self.problems(js=js), [])
+
+    def test_adsafety_only_card_may_be_cited_in_the_last_section(self):
+        self.put(id="R-thumbnail-0001", facet="thumbnail", tags=["sensual"], statement="Warmer tint")
+        self.write_pack()  # sensual card is in modules.adsafety, not in rules (no --mood)
+        md = GOOD_MD + "- R-thumbnail-0001 touches the thumbnail tint - review before publishing [R-thumbnail-0001]\n"
+        self.assertEqual(self.problems(md), [])
+        elsewhere = GOOD_MD.replace("Soft piano lead [R-sound-0001]", "Tint [R-thumbnail-0001]")
+        self.assertTrue(any("R-thumbnail-0001" in g for g in self.problems(elsewhere)))
 
     def test_missing_json_is_a_problem(self):
         (self.data / "sheet.md").write_text(GOOD_MD)

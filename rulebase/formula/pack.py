@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 # Duplicated on purpose (02-contracts.md §1): no shared module.
-DATA_DIR = Path(os.environ.get("RULEBASE_DATA", "/Users/tsunanory/Desktop/niche_finder/analysis_inputs/rulebase"))
+DATA_DIR = Path(os.environ.get("RULEBASE_DATA", "/Users/tsunanory/Library/Application Support/Claude/side-session-notes/local_45b0899d-795b-48fd-99f0-72aedb2a3956/data"))
 RULES_DIR = Path(__file__).resolve().parent.parent / "rules"
 
 FACETS = ("sound", "visual", "edit", "thumbnail", "title", "description", "length", "cadence",
@@ -30,11 +30,8 @@ MOOD = ("calm", "sad", "romantic", "sensual", "dark", "dreamy", "happy", "uplift
 STATUS_RANK = {"owner_rule": 0, "supported": 1, "hypothesis": 2, "rejected": 3}
 CONF_RANK = {"high": 0, "medium": 1, "low": 2}
 OPPOSITE = {"increase": "decrease", "decrease": "increase", "include": "exclude", "exclude": "include"}
-# §8 adsafety: cards that touch mood sensual, explicit words or sexualised packaging.
-# ponytail: word list, not a classifier; a miss only means the card is absent from the checklist section.
-ADSAFE = re.compile(r"\b(sensual\w*|sex|sexy|sexual\w*|erotic\w*|explicit|nsfw|nud(?:e|ity)|lingerie|seduct\w*|"
-                    r"provocative|arous\w*|steamy|profan\w*|swear\w*|cursing)\b", re.I)
-
+# §8 adsafety: a card tagged sensual, or whose statement/value holds one of these phrases (case-insensitive).
+ADSAFE_PHRASES = ("limited ads", "sexualised", "sexualized", "explicit")
 
 class CardError(Exception):
     pass
@@ -145,22 +142,28 @@ def _strength(c):
     return (STATUS_RANK[c["status"]], CONF_RANK[c["confidence"]])
 
 
-def select(cards, lane, wanted, known):
-    """§8 card selection -> (cards strongest first, gaps)."""
+def scoped(cards, lane, known):
+    """In-scope, non-rejected cards, strongest first -> (cards, gaps). niche:<slug> takes `any` + that niche only."""
+    allowed = ("any", lane) if lane.startswith("niche:") else ("any", "music", lane)
     out, gaps = [], []
     for c in cards:
         scope = c["scope"]
-        if scope not in ("any", "music", lane):
-            if not scope.startswith("niche:") and scope not in known:
+        if scope not in allowed:
+            if scope not in ("any", "music") and not scope.startswith("niche:") and scope not in known:
                 gaps.append(f"card {c['id']} has unknown scope {scope!r} (never selected)")
-            continue
-        if c["status"] == "rejected":
-            continue
-        tags = c.get("tags") or []
-        if tags and not set(tags) & wanted:
-            continue
-        out.append(c)
+        elif c["status"] != "rejected":
+            out.append(c)
     return sorted(out, key=lambda c: (_strength(c), c["id"])), gaps
+
+
+def passes_tags(c, wanted):
+    tags = c.get("tags") or []
+    return not tags or bool(set(tags) & wanted)
+
+
+def is_adsafety(c):
+    text = f"{c['statement']} {c.get('value', '')}".lower()
+    return "sensual" in (c.get("tags") or []) or any(w in text for w in ADSAFE_PHRASES)
 
 
 def _conflict(a, b):
@@ -209,17 +212,17 @@ def portrait_block(lane, channel, lane_portraits, data_dir):
     else:
         p = lane_portraits[lane]
     hits = p.get("hits") if isinstance(p.get("hits"), int) else None
-    chans = p.get("hit_channels", p.get("n_channels"))
-    # §8: facets_hit only with >= 30 hit videos from >= 3 channels (a one-channel portrait never qualifies).
-    use_hit = (hits is not None and isinstance(chans, int) and hits >= 30 and chans >= 3
-               and isinstance(p.get("facets_hit"), dict))
+    hit_channels = p.get("n_hit_channels")
+    # §8: lane -> facets_hit iff hits >= 30 and n_hit_channels >= 3; --channel -> its own hits >= 30.
+    use_hit = (hits is not None and hits >= 30 and isinstance(p.get("facets_hit"), dict)
+               and (bool(channel) or (isinstance(hit_channels, int) and hit_channels >= 3)))
     src = "facets_hit" if use_hit else "facets"
     if not use_hit:
         gaps.append(f"no hit-based portrait: n_hit_videos={hits or 0}")
     blocks = p.get(src) or {}
     gaps += [f"portrait: facet {f} has no data" for f in PORTRAIT_FACETS
              if not any(v is not None for v in (blocks.get(f) or {}).values())]
-    return {"source": src, "n_hit_videos": hits, "n_channels": 1 if channel else p.get("n_channels"),
+    return {"source": src, "n_hit_videos": hits, "n_channels": 1 if channel else hit_channels,
             "as_of": p.get("as_of"), "coverage": p.get("coverage"), "n": (p.get("n") or {}).get(src) or {},
             **blocks}, gaps
 
@@ -233,19 +236,18 @@ def build_pack(lane, channel, tags, rules_dir, data_dir):
     lanes_txt = rules_dir / "lanes.txt"
     known = set(lanes_txt.read_text(encoding="utf-8").split()) if lanes_txt.exists() else set()
     known |= set(lane_portraits or {})
-    if lane not in known:
+    if lane not in known and not lane.startswith("niche:"):
         raise UsageError(f"unknown lane {lane!r}. Known lanes: "
                          + (", ".join(sorted(known)) or "none found (no lanes.txt, no portraits_lane.json)"))
     wanted = {t for t in tags.values() if t}
-    sel, gaps = select(cards, lane, wanted, known)
-    sel, more = resolve(sel)
+    in_scope, gaps = scoped(cards, lane, known)
+    sel, more = resolve([c for c in in_scope if passes_tags(c, wanted)])
     gaps += more
     modules = {m: [] for m in FACETS + ("adsafety",)}
     for c in sel:
         modules[c["facet"]].append(c["id"])
-        text = " ".join([c["statement"], c.get("value", ""), " ".join(c.get("tags") or []), c.get("body", "")])
-        if ADSAFE.search(text):
-            modules["adsafety"].append(c["id"])
+    flagged = [c for c in in_scope if is_adsafety(c)]  # the tags filter does not apply here (§8)
+    modules["adsafety"] = [c["id"] for c in flagged]
     gaps += [f"no rule cards for facet {f}" for f in FACETS if not modules[f]]
     gaps += [f"no rule card tagged {t}" for t in sorted(wanted)
              if not any(t in (c.get("tags") or []) for c in sel)]
@@ -260,6 +262,8 @@ def build_pack(lane, channel, tags, rules_dir, data_dir):
                    "confidence": c["confidence"], "value": c.get("value", ""), "tags": c.get("tags") or []}
                   for c in by_facet],
         "modules": modules,
+        "adsafety_cards": [{"id": c["id"], "facet": c["facet"], "statement": c["statement"], "tags": c.get("tags") or []}
+                           for c in flagged],  # extra key (contract request): statements for cards the tags filter kept out of `rules`
         "gaps": gaps + pgaps,
     }
 
@@ -276,34 +280,49 @@ ARTIST = re.compile(r"(in the style of|sounds? like|reminiscent of|inspired by|f
 
 
 def _job_problems(sheet, pack_json, ids):
-    bad, keys = [], set()
-    if sheet.get("lane") != pack_json["target"]["lane"]:
-        bad.append(f"lane {sheet.get('lane')!r} differs from pack lane {pack_json['target']['lane']!r}")
+    """§9: unique ids, depends_on lists ids, one suno_track per track, loop -> cover, montage_spec -> every track + loop, no cycles."""
+    target, bad, by_id = pack_json["target"], [], {}
+    if sheet.get("lane") != target["lane"]:
+        bad.append(f"lane {sheet.get('lane')!r} differs from pack lane {target['lane']!r}")
+    want_tags = sorted(v for v in (target.get("season"), target.get("function"), target.get("mood")) if v)
+    if sorted(sheet.get("tags") or []) != want_tags:
+        bad.append(f"tags {sheet.get('tags')!r} differ from the pack target tags {want_tags}")
     jobs = sheet.get("jobs")
     if not isinstance(jobs, list) or not jobs:
         return bad + ["jobs must be a non-empty list"]
     for j in jobs:
-        kind, n = j.get("job"), j.get("n")
-        key = f"{kind}:{n}"
-        if kind not in JOBS:
-            bad.append(f"unknown job kind {kind!r}")
-        if not isinstance(n, int) or n < 1:
-            bad.append(f"job {key}: n must be an integer >= 1")
-        if key in keys:
-            bad.append(f"duplicate job {key}")
-        keys.add(key)
+        jid = j.get("id")
+        if not isinstance(jid, str) or not jid:
+            bad.append("job without a string id")
+            continue
+        if jid in by_id:
+            bad.append(f"duplicate job id {jid}")
+        by_id[jid] = j
+        if j.get("job") not in JOBS:
+            bad.append(f"job {jid}: unknown job kind {j.get('job')!r}")
+        if "n" in j:
+            bad.append(f'job {jid}: "n" is not part of the job shape')
         if not isinstance(j.get("prompt"), str) or not j["prompt"].strip():
-            bad.append(f"job {key}: empty prompt")
+            bad.append(f"job {jid}: empty prompt")
         elif ARTIST.search(j["prompt"]):
-            bad.append(f"job {key}: possible artist reference in prompt")
+            bad.append(f"job {jid}: possible artist reference in prompt")
         for field in ("rule_ids", "depends_on"):
             if not isinstance(j.get(field), list) or not all(isinstance(x, str) for x in j[field]):
-                bad.append(f"job {key}: {field} must be a list of strings")
-        bad += [f"job {key}: unknown rule id {r}" for r in j.get("rule_ids") or [] if r not in ids]
-    deps = {f"{j.get('job')}:{j.get('n')}": [d for d in j.get("depends_on") or [] if isinstance(d, str)] for j in jobs}
+                bad.append(f"job {jid}: {field} must be a list of strings")
+        bad += [f"job {jid}: unknown rule id {r}" for r in j.get("rule_ids") or [] if r not in ids]
+    deps = {k: [d for d in j.get("depends_on") or [] if isinstance(d, str)] for k, j in by_id.items()}
     dangling = [f"job {k}: depends_on {d!r} not found" for k, ds in deps.items() for d in ds if d not in deps]
     bad += dangling
-    bad += [f"no {kind} job" for kind in REQUIRED_JOBS if not any(k.startswith(kind + ":") for k in deps)]
+    kinds = {k: j.get("job") for k, j in by_id.items()}
+    bad += [f"no {kind} job" for kind in REQUIRED_JOBS if kind not in kinds.values()]
+    tracks = {k for k, v in kinds.items() if v == "suno_track"}
+    for k, v in kinds.items():
+        if v == "loop" and not any(kinds.get(d) == "cover" for d in deps[k]):
+            bad.append(f"loop {k} must depend on a cover job")
+        if v == "montage_spec":
+            missing = sorted((tracks | {x for x, y in kinds.items() if y == "loop"}) - set(deps[k]))
+            if missing:
+                bad.append(f"montage_spec {k} must depend on every suno_track and the loop; missing {', '.join(missing)}")
     done = set()
     while not dangling and len(done) < len(deps):  # Kahn: a pass that frees nothing means a cycle
         ready = [k for k, ds in deps.items() if k not in done and set(ds) <= done]
@@ -318,7 +337,8 @@ def check_problems(md_path, pack_path):
     """Machine check of a finished build sheet against its pack JSON. [] = ok."""
     md, pack_json = Path(md_path), json.loads(Path(pack_path).read_text(encoding="utf-8"))
     ids = {r["id"] for r in pack_json["rules"]}
-    dropped = set(RULE_ID.findall(" ".join(pack_json["gaps"]))) - ids  # conflict losers: nameable in '## Gaps' only
+    flagged_only = set(pack_json["modules"]["adsafety"]) - ids  # kept out of `rules` by the tags filter: Ad-safety section only
+    dropped = set(RULE_ID.findall(" ".join(pack_json["gaps"]))) - ids - flagged_only  # conflict losers: nameable in '## Gaps' only
     text = md.read_text(encoding="utf-8")
     bad, sections, first_ids = [], [], set()
     for n, line in enumerate(text.splitlines(), 1):
@@ -334,8 +354,10 @@ def check_problems(md_path, pack_path):
         if ARTIST.search(s):
             bad.append(f"{md.name}:{n}: possible artist reference")
         for rid in RULE_ID.findall(s):
-            if rid not in ids and not (rid in dropped and sections and sections[-1].startswith("gaps")):
-                bad.append(f"{md.name}:{n}: unknown rule id {rid}")
+            home = sections[-1] if sections else ""
+            if not (rid in ids or (rid in flagged_only and home.startswith("ad-safety"))
+                    or (rid in dropped and home.startswith("gaps"))):
+                bad.append(f"{md.name}:{n}: rule id {rid} is unknown or not applied here")
             if len(sections) == 1:
                 first_ids.add(rid)
     if not sections or not sections[0].startswith("owner rules"):
