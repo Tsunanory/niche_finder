@@ -294,6 +294,10 @@ GAP = "NO RULE — gap"
 POLICY = "[policy:advertiser-friendly]"  # valid only inside the last section (the pre-publishing checklist)
 WARNING = "limited-ads risk — also test a calmer package"
 # ponytail: heuristic for "no artist names"; it catches the usual Suno phrasing, not a bare name.
+DEFAULT = "default, not a rule"
+# A number with a unit on a sheet line needs an n, a rule id or the default marker on the same line.
+# ponytail: regex on units only; a wrong number next to a right id still passes.
+NUMBER = re.compile(r"\b\d+(?:[.,]\d+)?(?:\s*-\s*\d+(?:[.,]\d+)?)?\s*(?:%|min\b|minutes?\b|BPM\b|bpm\b|s\b|sec\b|h\b|hours?\b|videos?\b|channels?\b)|\b(?:BPM|bpm)\s*\d+")
 ARTIST = re.compile(r"(in the style of|sounds? like|reminiscent of|inspired by|feat\.|featuring)\s+[A-Z]")
 
 
@@ -320,6 +324,8 @@ def _job_problems(sheet, pack_json, ids):
             bad.append(f"job {jid}: unknown job kind {j.get('job')!r}")
         if "n" in j:
             bad.append(f'job {jid}: "n" is not part of the job shape')
+        if "variant_of" in j and not isinstance(j["variant_of"], str):
+            bad.append(f"job {jid}: variant_of must be a job id")
         if not isinstance(j.get("prompt"), str) or not j["prompt"].strip():
             bad.append(f"job {jid}: empty prompt")
         elif ARTIST.search(j["prompt"]):
@@ -333,7 +339,11 @@ def _job_problems(sheet, pack_json, ids):
     bad += dangling
     kinds = {k: j.get("job") for k, j in by_id.items()}
     bad += [f"no {kind} job" for kind in REQUIRED_JOBS if kind not in kinds.values()]
-    tracks = {k for k, v in kinds.items() if v == "suno_track"}
+    for k, j in by_id.items():  # optional A/B marker: another job of the same kind
+        ref = j.get("variant_of")
+        if isinstance(ref, str) and (ref == k or kinds.get(ref) != kinds[k]):
+            bad.append(f"job {k}: variant_of {ref!r} must be another job of the same kind")
+    tracks = {k for k, v in kinds.items() if v == "suno_track" and "variant_of" not in by_id[k]}  # variants are alternatives
     for k, v in kinds.items():
         if v == "loop" and not any(kinds.get(d) == "cover" for d in deps[k]):
             bad.append(f"loop {k} must depend on a cover job")
@@ -369,6 +379,8 @@ def check_problems(md_path, pack_path):
         last_section = sections and sections[-1].startswith("ad-safety")
         if not (RULE_ID.search(s) or PORTRAIT_REF.search(s) or GAP in s or (last_section and POLICY in s)):
             bad.append(f"{md.name}:{n}: no rule id, portrait.<facet>.<key> or '{GAP}': {s[:70]}")
+        if NUMBER.search(s) and not (RULE_ID.search(s) or "n=" in s or "no n in pack" in s or DEFAULT in s or POLICY in s):
+            bad.append(f"{md.name}:{n}: number without n= / rule id / '{DEFAULT}': {s[:70]}")
         if ARTIST.search(s):
             bad.append(f"{md.name}:{n}: possible artist reference")
         for rid in RULE_ID.findall(s):

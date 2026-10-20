@@ -556,6 +556,29 @@ class TestCheck(Base):
         extra = {"id": "j08", "job": "suno_track", "prompt": "second track", "rule_ids": [], "depends_on": []}
         self.assertTrue(any("montage_spec" in g and "j08" in g for g in bad(lambda j: j["jobs"].append(extra))))
 
+    def test_variant_of_must_point_to_a_job_of_the_same_kind(self):
+        js = good_jobs()
+        js["jobs"].append({"id": "j08", "job": "thumbnail", "prompt": "red variant", "rule_ids": [], "depends_on": [], "variant_of": "j04"})
+        self.assertEqual(self.problems(js=js), [])
+        for ref in ("j99", "j05", "j08"):  # missing, another kind, itself
+            js["jobs"][-1]["variant_of"] = ref
+            self.assertTrue(any("variant_of" in g for g in self.problems(js=js)), ref)
+
+    def test_a_variant_track_is_not_a_required_montage_dependency(self):
+        js = good_jobs()
+        js["jobs"].append({"id": "j08", "job": "suno_track", "prompt": "alternative take", "rule_ids": [], "depends_on": [], "variant_of": "j01"})
+        self.assertEqual(self.problems(js=js), [])
+
+    def test_number_with_a_unit_needs_n_a_rule_id_or_a_default_marker(self):
+        flagged = GOOD_MD.replace("- Median BPM 70 (n=90) [portrait.sound.bpm_median]", "- Median BPM 70 [portrait.sound.bpm_median]")
+        got = self.problems(flagged)
+        self.assertEqual(len(got), 1)
+        self.assertIn("n=", got[0])
+        for ok in ("- Tempo 66 BPM [R-sound-0001]", "- Tracks 12, 45% hits (n=40 videos, 3 channels) [portrait.sound.tracks_per_video]",
+                   "- Median 70 BPM, no n in pack [portrait.sound.bpm_median]", "- Export 20 min (default, not a rule) — NO RULE — gap"):
+            self.assertEqual(self.problems(GOOD_MD.replace("## Ad-safety", ok + "\n\n## Ad-safety")), [], ok)
+        self.assertEqual(len(self.problems(GOOD_MD.replace("## Ad-safety", "- Length 45-60 min — NO RULE — gap\n\n## Ad-safety"))), 1)
+
     def test_optional_loop_job_may_be_absent(self):
         js = good_jobs()
         js["jobs"] = [j for j in js["jobs"] if j["job"] != "loop"]
