@@ -182,6 +182,14 @@
   },
   "n": {
    "facets": {
+    "sound.vocal_label": {
+     "videos": 120,
+     "channels": 4
+    },
+    "sound.vocal_share": {
+     "videos": 120,
+     "channels": 4
+    },
     "sound.bpm_median": {
      "videos": 120,
      "channels": 4
@@ -190,11 +198,23 @@
      "videos": 120,
      "channels": 4
     },
+    "sound.bpm_n_clips": {
+     "videos": 120,
+     "channels": 4
+    },
     "sound.key_top": {
      "videos": 120,
      "channels": 4
     },
     "sound.tracks_per_video": {
+     "videos": 120,
+     "channels": 4
+    },
+    "sound.lyric_themes": {
+     "videos": 120,
+     "channels": 4
+    },
+    "sound.rhyme_top": {
      "videos": 120,
      "channels": 4
     },
@@ -214,7 +234,23 @@
      "videos": 120,
      "channels": 4
     },
+    "visual.cuts_per_min": {
+     "videos": 120,
+     "channels": 4
+    },
+    "visual.animated_share": {
+     "videos": 120,
+     "channels": 4
+    },
+    "visual.persona_label": {
+     "videos": 120,
+     "channels": 4
+    },
     "thumbnail.red_share_median": {
+     "videos": 120,
+     "channels": 4
+    },
+    "thumbnail.palette_top": {
      "videos": 120,
      "channels": 4
     },
@@ -226,7 +262,19 @@
      "videos": 120,
      "channels": 4
     },
+    "thumbnail.reuse_inside": {
+     "videos": 120,
+     "channels": 4
+    },
+    "thumbnail.reuse_cross_group": {
+     "videos": 120,
+     "channels": 4
+    },
     "title.len_median": {
+     "videos": 120,
+     "channels": 4
+    },
+    "title.year_share": {
      "videos": 120,
      "channels": 4
     },
@@ -238,7 +286,35 @@
      "videos": 120,
      "channels": 4
     },
+    "length.duration_iqr_min": {
+     "videos": 120,
+     "channels": 4
+    },
     "cadence.uploads_per_week": {
+     "videos": 120,
+     "channels": 4
+    },
+    "cadence.weekday_mode": {
+     "videos": 120,
+     "channels": 4
+    },
+    "cadence.hour_mode_utc": {
+     "videos": 120,
+     "channels": 4
+    },
+    "axes.base": {
+     "videos": 120,
+     "channels": 4
+    },
+    "axes.season": {
+     "videos": 120,
+     "channels": 4
+    },
+    "axes.function": {
+     "videos": 120,
+     "channels": 4
+    },
+    "axes.mood": {
      "videos": 120,
      "channels": 4
     },
@@ -249,14 +325,38 @@
     "engagement.heat_peak_rel_median": {
      "videos": 0,
      "channels": 0
+    },
+    "engagement.likes_per_1k": {
+     "videos": 120,
+     "channels": 4
+    },
+    "engagement.comments_per_1k": {
+     "videos": 120,
+     "channels": 4
+    },
+    "engagement.premiere_share": {
+     "videos": 120,
+     "channels": 4
     }
    },
    "facets_hit": {
+    "sound.vocal_label": {
+     "videos": 40,
+     "channels": 3
+    },
+    "sound.vocal_share": {
+     "videos": 40,
+     "channels": 3
+    },
     "sound.bpm_median": {
      "videos": 40,
      "channels": 3
     },
     "sound.bpm_range": {
+     "videos": 40,
+     "channels": 3
+    },
+    "sound.bpm_n_clips": {
      "videos": 40,
      "channels": 3
     },
@@ -267,6 +367,14 @@
     "sound.tracks_per_video": {
      "videos": 4,
      "channels": 1
+    },
+    "sound.lyric_themes": {
+     "videos": 40,
+     "channels": 3
+    },
+    "sound.rhyme_top": {
+     "videos": 40,
+     "channels": 3
     },
     "visual.static_share": {
      "videos": 40,
@@ -284,7 +392,23 @@
      "videos": 4,
      "channels": 1
     },
+    "visual.cuts_per_min": {
+     "videos": 40,
+     "channels": 3
+    },
+    "visual.animated_share": {
+     "videos": 40,
+     "channels": 3
+    },
+    "visual.persona_label": {
+     "videos": 40,
+     "channels": 3
+    },
     "thumbnail.red_share_median": {
+     "videos": 40,
+     "channels": 3
+    },
+    "thumbnail.palette_top": {
      "videos": 40,
      "channels": 3
     },
@@ -296,7 +420,19 @@
      "videos": 40,
      "channels": 3
     },
+    "thumbnail.reuse_inside": {
+     "videos": 40,
+     "channels": 3
+    },
+    "thumbnail.reuse_cross_group": {
+     "videos": 40,
+     "channels": 3
+    },
     "title.len_median": {
+     "videos": 40,
+     "channels": 3
+    },
+    "title.year_share": {
      "videos": 40,
      "channels": 3
     },
@@ -308,7 +444,35 @@
      "videos": 40,
      "channels": 3
     },
+    "length.duration_iqr_min": {
+     "videos": 40,
+     "channels": 3
+    },
     "cadence.uploads_per_week": {
+     "videos": 40,
+     "channels": 3
+    },
+    "cadence.weekday_mode": {
+     "videos": 40,
+     "channels": 3
+    },
+    "cadence.hour_mode_utc": {
+     "videos": 40,
+     "channels": 3
+    },
+    "axes.base": {
+     "videos": 40,
+     "channels": 3
+    },
+    "axes.season": {
+     "videos": 40,
+     "channels": 3
+    },
+    "axes.function": {
+     "videos": 40,
+     "channels": 3
+    },
+    "axes.mood": {
      "videos": 40,
      "channels": 3
     },
@@ -319,6 +483,18 @@
     "engagement.heat_peak_rel_median": {
      "videos": 0,
      "channels": 0
+    },
+    "engagement.likes_per_1k": {
+     "videos": 40,
+     "channels": 3
+    },
+    "engagement.comments_per_1k": {
+     "videos": 40,
+     "channels": 3
+    },
+    "engagement.premiere_share": {
+     "videos": 40,
+     "channels": 3
     }
    }
   }
@@ -498,6 +674,14 @@
   },
   "n": {
    "facets": {
+    "sound.vocal_label": {
+     "videos": 60,
+     "channels": 5
+    },
+    "sound.vocal_share": {
+     "videos": 60,
+     "channels": 5
+    },
     "sound.bpm_median": {
      "videos": 0,
      "channels": 0
@@ -506,11 +690,23 @@
      "videos": 0,
      "channels": 0
     },
+    "sound.bpm_n_clips": {
+     "videos": 60,
+     "channels": 5
+    },
     "sound.key_top": {
      "videos": 0,
      "channels": 0
     },
     "sound.tracks_per_video": {
+     "videos": 60,
+     "channels": 5
+    },
+    "sound.lyric_themes": {
+     "videos": 60,
+     "channels": 5
+    },
+    "sound.rhyme_top": {
      "videos": 60,
      "channels": 5
     },
@@ -530,7 +726,23 @@
      "videos": 0,
      "channels": 0
     },
+    "visual.cuts_per_min": {
+     "videos": 0,
+     "channels": 0
+    },
+    "visual.animated_share": {
+     "videos": 0,
+     "channels": 0
+    },
+    "visual.persona_label": {
+     "videos": 60,
+     "channels": 5
+    },
     "thumbnail.red_share_median": {
+     "videos": 0,
+     "channels": 0
+    },
+    "thumbnail.palette_top": {
      "videos": 0,
      "channels": 0
     },
@@ -542,7 +754,19 @@
      "videos": 0,
      "channels": 0
     },
+    "thumbnail.reuse_inside": {
+     "videos": 0,
+     "channels": 0
+    },
+    "thumbnail.reuse_cross_group": {
+     "videos": 0,
+     "channels": 0
+    },
     "title.len_median": {
+     "videos": 60,
+     "channels": 5
+    },
+    "title.year_share": {
      "videos": 60,
      "channels": 5
     },
@@ -554,7 +778,35 @@
      "videos": 60,
      "channels": 5
     },
+    "length.duration_iqr_min": {
+     "videos": 60,
+     "channels": 5
+    },
     "cadence.uploads_per_week": {
+     "videos": 60,
+     "channels": 5
+    },
+    "cadence.weekday_mode": {
+     "videos": 60,
+     "channels": 5
+    },
+    "cadence.hour_mode_utc": {
+     "videos": 60,
+     "channels": 5
+    },
+    "axes.base": {
+     "videos": 60,
+     "channels": 5
+    },
+    "axes.season": {
+     "videos": 60,
+     "channels": 5
+    },
+    "axes.function": {
+     "videos": 60,
+     "channels": 5
+    },
+    "axes.mood": {
      "videos": 60,
      "channels": 5
     },
@@ -566,28 +818,28 @@
      "videos": 0,
      "channels": 0
     },
-    "thumbnail.palette_top": {
-     "videos": 0,
-     "channels": 0
+    "engagement.likes_per_1k": {
+     "videos": 60,
+     "channels": 5
     },
-    "thumbnail.reuse_inside": {
-     "videos": 0,
-     "channels": 0
+    "engagement.comments_per_1k": {
+     "videos": 60,
+     "channels": 5
     },
-    "thumbnail.reuse_cross_group": {
-     "videos": 0,
-     "channels": 0
-    },
-    "visual.cuts_per_min": {
-     "videos": 0,
-     "channels": 0
-    },
-    "visual.animated_share": {
-     "videos": 0,
-     "channels": 0
+    "engagement.premiere_share": {
+     "videos": 60,
+     "channels": 5
     }
    },
    "facets_hit": {
+    "sound.vocal_label": {
+     "videos": 5,
+     "channels": 2
+    },
+    "sound.vocal_share": {
+     "videos": 5,
+     "channels": 2
+    },
     "sound.bpm_median": {
      "videos": 0,
      "channels": 0
@@ -596,11 +848,23 @@
      "videos": 0,
      "channels": 0
     },
+    "sound.bpm_n_clips": {
+     "videos": 5,
+     "channels": 2
+    },
     "sound.key_top": {
      "videos": 0,
      "channels": 0
     },
     "sound.tracks_per_video": {
+     "videos": 5,
+     "channels": 2
+    },
+    "sound.lyric_themes": {
+     "videos": 5,
+     "channels": 2
+    },
+    "sound.rhyme_top": {
      "videos": 5,
      "channels": 2
     },
@@ -620,7 +884,23 @@
      "videos": 0,
      "channels": 0
     },
+    "visual.cuts_per_min": {
+     "videos": 0,
+     "channels": 0
+    },
+    "visual.animated_share": {
+     "videos": 0,
+     "channels": 0
+    },
+    "visual.persona_label": {
+     "videos": 5,
+     "channels": 2
+    },
     "thumbnail.red_share_median": {
+     "videos": 0,
+     "channels": 0
+    },
+    "thumbnail.palette_top": {
      "videos": 0,
      "channels": 0
     },
@@ -632,7 +912,19 @@
      "videos": 0,
      "channels": 0
     },
+    "thumbnail.reuse_inside": {
+     "videos": 0,
+     "channels": 0
+    },
+    "thumbnail.reuse_cross_group": {
+     "videos": 0,
+     "channels": 0
+    },
     "title.len_median": {
+     "videos": 5,
+     "channels": 2
+    },
+    "title.year_share": {
      "videos": 5,
      "channels": 2
     },
@@ -644,7 +936,35 @@
      "videos": 5,
      "channels": 2
     },
+    "length.duration_iqr_min": {
+     "videos": 5,
+     "channels": 2
+    },
     "cadence.uploads_per_week": {
+     "videos": 5,
+     "channels": 2
+    },
+    "cadence.weekday_mode": {
+     "videos": 5,
+     "channels": 2
+    },
+    "cadence.hour_mode_utc": {
+     "videos": 5,
+     "channels": 2
+    },
+    "axes.base": {
+     "videos": 5,
+     "channels": 2
+    },
+    "axes.season": {
+     "videos": 5,
+     "channels": 2
+    },
+    "axes.function": {
+     "videos": 5,
+     "channels": 2
+    },
+    "axes.mood": {
      "videos": 5,
      "channels": 2
     },
@@ -656,25 +976,17 @@
      "videos": 0,
      "channels": 0
     },
-    "thumbnail.palette_top": {
-     "videos": 0,
-     "channels": 0
+    "engagement.likes_per_1k": {
+     "videos": 5,
+     "channels": 2
     },
-    "thumbnail.reuse_inside": {
-     "videos": 0,
-     "channels": 0
+    "engagement.comments_per_1k": {
+     "videos": 5,
+     "channels": 2
     },
-    "thumbnail.reuse_cross_group": {
-     "videos": 0,
-     "channels": 0
-    },
-    "visual.cuts_per_min": {
-     "videos": 0,
-     "channels": 0
-    },
-    "visual.animated_share": {
-     "videos": 0,
-     "channels": 0
+    "engagement.premiere_share": {
+     "videos": 5,
+     "channels": 2
     }
    }
   }
