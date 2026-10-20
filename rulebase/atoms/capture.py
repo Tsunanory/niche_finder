@@ -31,7 +31,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 DATA_DIR = Path(os.environ.get("RULEBASE_DATA", "/Users/tsunanory/Library/Application Support/Claude/side-session-notes/local_45b0899d-795b-48fd-99f0-72aedb2a3956/data"))
-ROOT = Path(os.environ.get("RULEBASE_ROOT", "/Users/tsunanory/Desktop/niche_finder"))  # inputs, read-only
+ROOT = Path("/Users/tsunanory/Desktop/niche_finder")  # inputs, read-only (RULEBASE_ROOT is the skills' code root, not this)
 OWNER_CHECKOUT = Path("/Users/tsunanory/Desktop/niche_finder")  # no output may land here (hard-coded: the env cannot lift it)
 AS_OF = datetime(2026, 10, 15, 13, 30, tzinfo=timezone.utc)
 
@@ -245,10 +245,18 @@ def check_stop():
 
 def check_data_dir():
     """Exit 2 if DATA_DIR is inside the owner's checkout: all output goes outside the repo (owner rule 2026-10-20)."""
-    d = DATA_DIR.resolve()
-    if d == OWNER_CHECKOUT or OWNER_CHECKOUT in d.parents:
-        print(f"refusing to run: DATA_DIR {d} is inside {OWNER_CHECKOUT}; set RULEBASE_DATA to a folder outside it", file=sys.stderr)
+    norm = lambda p: os.path.normcase(os.path.realpath(p)).casefold()  # APFS ignores case: /users/... is the same folder
+    d, owner = norm(DATA_DIR), norm(OWNER_CHECKOUT)
+    if d == owner or d.startswith(owner + os.sep):
+        print(f"refusing to run: DATA_DIR {DATA_DIR} is inside {OWNER_CHECKOUT}; set RULEBASE_DATA to a folder outside it",
+              file=sys.stderr)
         raise SystemExit(2)
+
+
+def is_wall_error(exc):
+    """A page.goto exception that means a wall: Chromium raises ERR_HTTP_RESPONSE_CODE_FAILURE for a 403/429 with an empty body.
+    Timeouts, DNS failures and dropped connections are plain errors (they must not write the shared YT_STOP)."""
+    return "ERR_HTTP_RESPONSE_CODE_FAILURE" in str(exc)
 
 
 def trip_stop(url, status):
@@ -475,12 +483,10 @@ def process_video(page, row, analyze, url, check_signed_out=False, t_motion=None
         try:
             resp = page.goto(url, wait_until="domcontentloaded", timeout=60000)
         except Exception as e:
-            # A 403/429 with an EMPTY body makes Chromium raise (ERR_HTTP_RESPONSE_CODE_FAILURE) before we see the status:
-            # that is a wall, and so is any other goto failure on the YouTube host (Global Constraint 3: stop, ask the lead).
-            if "ERR_HTTP_RESPONSE_CODE_FAILURE" in str(e) or (urlparse(url).hostname or "").endswith("youtube.com"):
+            if is_wall_error(e):  # empty-body 403/429: Chromium raises before we can read the status
                 trip_stop(url, "goto-failed")
                 raise Wall("goto-failed")
-            raise
+            raise  # timeout / DNS / dropped connection: a plain error for this video (logged and counted by cmd_run)
         code = resp.status if resp else None
         why = wall_reason(page.url, code)
         if why:

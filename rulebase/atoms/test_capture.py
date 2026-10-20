@@ -201,7 +201,9 @@ class DataDir(unittest.TestCase):
 
     def test_refuses_data_dir_inside_the_owner_checkout(self):
         for bad in ("/Users/tsunanory/Desktop/niche_finder/analysis_inputs/rulebase", "/Users/tsunanory/Desktop/niche_finder",
-                    "/Users/tsunanory/Desktop/niche_finder/.claude/worktrees/x/data"):
+                    "/Users/tsunanory/Desktop/niche_finder/.claude/worktrees/x/data",
+                    "/users/tsunanory/desktop/niche_finder/analysis_inputs/rulebase",  # APFS is case-insensitive
+                    "/Users/Tsunanory/Desktop/NICHE_FINDER/data", "/USERS/TSUNANORY/DESKTOP/NICHE_FINDER"):
             with mock.patch.object(capture, "DATA_DIR", Path(bad)):
                 with self.assertRaises(SystemExit) as cm:
                     capture.check_data_dir()
@@ -225,6 +227,15 @@ class Guards(Tmp):
                                   ("https://www.youtube.com/watch?v=a", 403, "403"), ("https://www.youtube.com/watch?v=a", 429, "429"),
                                   ("https://www.youtube.com/watch?v=a", 200, None), ("http://127.0.0.1:1/", 200, None)]:
             self.assertEqual(capture.wall_reason(url, status), want, (url, status))
+
+    def test_which_goto_errors_are_walls(self):
+        yt = "at https://www.youtube.com/watch?v=abc"
+        for text, want in [(f"Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE {yt}", True),
+                           (f"Page.goto: Timeout 60000ms exceeded. navigating to {yt}", False),
+                           (f"Page.goto: net::ERR_NAME_NOT_RESOLVED {yt}", False),
+                           (f"Page.goto: net::ERR_INTERNET_DISCONNECTED {yt}", False),
+                           (f"Page.goto: net::ERR_CONNECTION_REFUSED {yt}", False)]:
+            self.assertEqual(capture.is_wall_error(Exception(text)), want, text)
 
     def test_stop_file(self):
         capture.check_stop()  # no file: returns
@@ -572,6 +583,20 @@ class RunEndToEnd(Tmp):
         self.assertEqual(log[0].split()[1], "vidA")
         self.assertEqual(called, [])
         return stop[0], log[0].split()[2]
+
+    def test_a_dead_connection_is_a_plain_error_not_a_wall(self):
+        import socket
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()  # nothing listens here: ERR_CONNECTION_REFUSED, like a dropped Wi-Fi or a DNS failure
+        RunLoop.sample(self, ["vidA", "vidB"])
+        code, said = self.run_cmd(RunLoop.args(self, base_url=f"http://127.0.0.1:{port}"), lambda *a, **k: None)
+        self.assertEqual(code, 0, said)
+        self.assertFalse((capture.DATA_DIR / "YT_STOP").exists())  # the shared stop file is for real walls only
+        log = [l.split() for l in (capture.DATA_DIR / "capture.log").read_text().splitlines()]
+        self.assertEqual([(l[1], l[2]) for l in log], [("vidA", "error:Error"), ("vidB", "error:Error")])  # both visited and counted
+        self.assertEqual(capture.today_count(), 2)
 
     def test_empty_body_429_is_a_wall(self):
         stop, status = self.wall_case(429, b"")
