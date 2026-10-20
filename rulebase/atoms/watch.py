@@ -12,6 +12,7 @@ import os
 import re
 import random
 import statistics
+import subprocess
 import sys
 import time
 import urllib.error
@@ -371,6 +372,20 @@ def http_get(url, timeout=30):
         return e.code, e.geturl(), ""
 
 
+def curl_get(url, timeout=30):
+    """Same contract as http_get through the system curl (the client the lead verified on 2026-10-20). `-q` = ignore
+    ~/.curlrc; no -b/-c = no cookies; no -f = a 403/429 still returns its status."""
+    cmd = ["curl", "-q", "-sS", "-L", "--max-time", str(timeout), "-w", "\n__CURL__%{http_code} %{url_effective}"]
+    for k, v in HEADERS.items():
+        cmd += ["-H", "%s: %s" % (k, v)]
+    r = subprocess.run(cmd + [url], capture_output=True, timeout=timeout + 10)
+    if r.returncode:
+        raise OSError("curl rc=%d %s" % (r.returncode, r.stderr.decode("utf-8", "replace").strip()))
+    body, _, tail = r.stdout.rpartition(b"\n__CURL__")
+    status, _, final = tail.decode().partition(" ")
+    return int(status), final.strip(), body.decode("utf-8", "replace")
+
+
 def _utc(now):
     return now().astimezone(timezone.utc)
 
@@ -515,7 +530,7 @@ def summary_lines(js, lane_of):
 
 # ---------------------------------------------------------------- CLI
 def cmd_run(a):
-    r = fetch_run(a.max, a.cap)
+    r = fetch_run(a.max, a.cap, curl_get if a.client == "curl" else http_get)
     print("fetched %(fetched)d; counted today %(used_today)d of cap %(cap)d before this run; %(left_in_sample)d pages left in "
           "watch_sample.csv; atoms rows %(atoms_rows)d" % r)
     if r["stopped"]:
@@ -543,6 +558,8 @@ def main(argv=None):
     r = sub.add_parser("run", help="fetch pages (resumes; daily cap counted from watch.log)")
     r.add_argument("--max", type=int, default=20, help="pages in this call (keep a call under 10 min: <= 60)")
     r.add_argument("--cap", type=int, default=20, help="pages per UTC day; raise only after the lead's 'S3 full: <N>/day'")
+    r.add_argument("--client", choices=("curl", "urllib"), default="curl",
+                   help="plain GET client (default curl, the one verified on 2026-10-20; urllib got a 429 sorry page on 2026-10-20)")
     r.set_defaults(fn=cmd_run)
     sub.add_parser("atoms", help="rebuild atoms_watch.csv from watch/*.json").set_defaults(fn=cmd_atoms)
     sub.add_parser("summary", help="descriptive summary of what was fetched").set_defaults(fn=cmd_summary)

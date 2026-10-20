@@ -393,12 +393,18 @@ class FetchTest(unittest.TestCase):
         self.assertEqual(json.loads((self.d / "watch" / "v1.json").read_text())["playability"], "ERROR")
 
     def test_http_get_sends_no_cookie_and_the_agreed_headers(self):
+        self.check_client(watch.http_get)
+
+    def test_curl_get_same_contract(self):
+        self.check_client(watch.curl_get)
+
+    def check_client(self, client):
         seen = {}
 
         class H(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 seen.update({k.lower(): v for k, v in self.headers.items()})
-                body = b"hello"
+                body = "h\u00e9llo".encode()
                 self.send_response(200)
                 self.send_header("Set-Cookie", "a=b")
                 self.send_header("Content-Length", str(len(body)))
@@ -411,8 +417,8 @@ class FetchTest(unittest.TestCase):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
-        status, final, body = watch.http_get("http://127.0.0.1:%d/watch" % srv.server_port)
-        self.assertEqual((status, body), (200, "hello"))
+        status, final, body = client("http://127.0.0.1:%d/watch" % srv.server_port)
+        self.assertEqual((status, body), (200, "h\u00e9llo"))
         self.assertTrue(final.endswith("/watch"))
         self.assertNotIn("cookie", seen)
         self.assertEqual(seen["accept-language"], "en-US,en;q=0.9")
