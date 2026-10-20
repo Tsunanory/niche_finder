@@ -93,5 +93,78 @@ class TestColour(unittest.TestCase):
             self.assertAlmostEqual(a[k], b[k], delta=0.01, msg=k)
 
 
+def row(vid, ch, pub, h):
+    return {"video_id": vid, "channel_id": ch, "published": pub, "phash": h}
+
+
+class TestPhashReuse(unittest.TestCase):
+    def test_darker_reencoded_copy_is_near(self):
+        im = pattern(1, 640, 360)
+        dark = Image.open(io.BytesIO(jpeg(im.point(lambda v: int(v * 0.9)), q=70)))
+        self.assertLessEqual(thumbs.hamming(thumbs.phash(im), thumbs.phash(dark)), 8)
+
+    def test_unrelated_images_are_far(self):
+        d = thumbs.hamming(thumbs.phash(pattern(1)), thumbs.phash(pattern(2)))
+        self.assertGreater(d, 20)
+
+    def test_letterboxed_copy_joins_original(self):
+        orig = pattern(3, 480, 270)
+        boxed = thumbs.crop16x9(letterbox(orig))
+        self.assertLessEqual(thumbs.hamming(thumbs.phash(orig), thumbs.phash(boxed)), 8)
+
+    def test_hash_shape(self):
+        h = thumbs.phash(pattern(4))
+        self.assertEqual(len(h), 16)
+        int(h, 16)
+
+    def test_groups_across_channels_and_singletons(self):
+        a = "0f0f0f0f0f0f0f0f"
+        a2 = "0f0f0f0f0f0f0f0e"          # distance 1
+        a3 = "0f0f0f0f0f0f0f00"          # distance 4 from a
+        b = "f0f0f0f0f0f0f0f0"           # far from a
+        out = thumbs.reuse([
+            row("v1", "c1", "2026-10-01T00:00:00Z", a),
+            row("v2", "c2", "2026-10-02T00:00:00Z", a2),
+            row("v3", "c3", "2026-10-03T00:00:00Z", b),
+            row("v4", "c2", "2026-10-04T00:00:00Z", a3),
+        ])
+        self.assertEqual(out["v1"][0], "g1")
+        self.assertEqual({out["v2"][0], out["v4"][0]}, {"g1"})
+        self.assertEqual(out["v3"][0], "")
+
+    def test_prev_dist_per_channel_by_publish_time(self):
+        a, b = "0000000000000000", "00000000000000ff"   # distance 8
+        out = thumbs.reuse([
+            row("v9", "c1", "2026-10-05T00:00:00Z", b),   # published later, smaller sort key than v1? no: time decides
+            row("v1", "c1", "2026-10-01T00:00:00Z", a),
+            row("x1", "c2", "2026-10-01T00:00:00Z", b),
+        ])
+        self.assertEqual(out["v1"][1], "")
+        self.assertEqual(out["v9"][1], 8)
+        self.assertEqual(out["x1"][1], "")          # first of its channel, whatever other channels hold
+
+    def test_rows_without_phash_are_skipped(self):
+        out = thumbs.reuse([row("v1", "c1", "2026-10-01T00:00:00Z", ""),
+                            row("v2", "c1", "2026-10-02T00:00:00Z", "0000000000000000")])
+        self.assertNotIn("v1", out)
+        self.assertEqual(out["v2"], ("", ""))
+
+    def test_single_linkage_chains_into_one_group(self):
+        a = 0
+        b = (1 << 8) - 1                 # 8 bits from a
+        c = (1 << 16) - 1                # 8 bits from b, 16 from a
+        out = thumbs.reuse([row(v, "c" + v, "2026-10-01T00:00:00Z", "%016x" % x) for v, x in (("a", a), ("b", b), ("c", c))])
+        self.assertEqual({out[v][0] for v in "abc"}, {"g1"})
+
+    def test_group_numbering_biggest_first(self):
+        rows = [row("a1", "c1", "2026-10-01T00:00:00Z", "%016x" % 0), row("a2", "c2", "2026-10-01T00:00:00Z", "%016x" % 1),
+                row("b1", "c3", "2026-10-01T00:00:00Z", "%016x" % (0xffffffff << 20)),
+                row("b2", "c4", "2026-10-01T00:00:00Z", "%016x" % ((0xffffffff << 20) | 1)),
+                row("b3", "c5", "2026-10-01T00:00:00Z", "%016x" % ((0xffffffff << 20) | 3))]
+        out = thumbs.reuse(rows)
+        self.assertEqual(out["b1"][0], "g1")   # 3 members
+        self.assertEqual(out["a1"][0], "g2")   # 2 members
+
+
 if __name__ == "__main__":
     unittest.main()

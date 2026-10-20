@@ -75,3 +75,52 @@ def colour_atoms(im):
         "val_mean": round(float(v.mean()), 4),
         "contrast": round(float(luma.std()), 4),
     }
+
+
+REUSE_DIST = 8   # Hamming <= this = "same picture" (contracts 4.2)
+_DCT = np.cos(np.pi * (np.arange(32)[None, :] * 2 + 1) * np.arange(32)[:, None] / 64)
+_POP = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
+
+
+def phash(im):
+    """64-bit DCT pHash of the (already 16:9) image: 32x32 grey, 2-D DCT, 8x8 low block vs its median -> 16 hex chars."""
+    g = np.asarray(im.convert("L").resize((32, 32), Image.LANCZOS), dtype=np.float64)
+    low = (_DCT @ g @ _DCT.T)[:8, :8]
+    bits = (low > np.median(low)).ravel()
+    return "%016x" % int("".join("1" if b else "0" for b in bits), 2)
+
+
+def hamming(a, b):
+    return (int(a, 16) ^ int(b, 16)).bit_count()
+
+
+def reuse(rows):
+    """rows: dicts with video_id, channel_id, published, phash. -> {video_id: (reuse_group, reuse_prev_dist)}.
+    Groups = single-linkage union-find at Hamming <= REUSE_DIST over ALL rows (across channels); can chain, the report checks.
+    # ponytail: O(N^2) numpy xor, fine to ~30k hashes; switch to LSH buckets beyond that."""
+    rows = [r for r in rows if r.get("phash")]
+    n = len(rows)
+    h = np.array([int(r["phash"], 16) for r in rows], dtype=np.uint64)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(n - 1):
+        d = _POP[(h[i + 1:] ^ h[i]).view(np.uint8)].reshape(-1, 8).sum(axis=1)
+        for j in np.nonzero(d <= REUSE_DIST)[0]:
+            parent[find(i)] = find(i + 1 + int(j))
+    comps = {}
+    for i in range(n):
+        comps.setdefault(find(i), []).append(rows[i]["video_id"])
+    big = sorted((c for c in comps.values() if len(c) > 1), key=lambda c: (-len(c), min(c)))
+    group = {v: "g%d" % (k + 1) for k, c in enumerate(big) for v in c}
+    out, last = {}, {}
+    for r in sorted(rows, key=lambda r: (r["published"], r["video_id"])):
+        prev = last.get(r["channel_id"])
+        out[r["video_id"]] = (group.get(r["video_id"], ""), hamming(prev, r["phash"]) if prev else "")
+        last[r["channel_id"]] = r["phash"]
+    return out
