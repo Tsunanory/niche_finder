@@ -599,8 +599,17 @@ def _fnum(x):
     return float(x) if x not in ("", None) else None
 
 
-def cmd_report(a):
+def _gate():
+    """Load the video list and print the section-3 expected values; exit 1 (no request, no report) if any differs."""
     vids, cls = load_videos()
+    print("contracts section 3 expected values:")
+    if not expected_check(vids, cls):
+        sys.exit("expected values differ - stopping before any request or report")
+    return vids, cls
+
+
+def cmd_report(a):
+    vids, cls = _gate()
     by = {v["video_id"]: v for v in vids}
     trows = {r["video_id"]: r for r in read_csv(DATA_DIR / "atoms_thumb.csv")}
     arows = {r["video_id"]: r for r in read_csv(DATA_DIR / "atoms_autoframes.csv")}
@@ -668,10 +677,7 @@ def cmd_report(a):
 
 
 def cmd_run(a):
-    vids, cls = load_videos()
-    print("contracts section 3 expected values:")
-    if not expected_check(vids, cls):
-        sys.exit("expected values differ - stopping before any request")
+    vids, cls = _gate()
     mode = "rebuild" if a.cmd == "rebuild" else "refetch" if a.refetch else "run"
     st = run_pipeline(work_list(vids), None if mode == "rebuild" else Fetcher(), a.max, mode=mode)
     print("done:", st, "| thumbnail changes seen in history:", len(thumb_changes(read_csv(DATA_DIR / "thumb_history.csv"))))

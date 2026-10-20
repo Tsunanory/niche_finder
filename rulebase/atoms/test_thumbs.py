@@ -1,6 +1,7 @@
 """Tests for thumbs.py. Synthetic images only - no real thumbnails, titles or ids.
 Run: uv run --with pillow --with numpy python -m unittest discover -s rulebase/atoms -p 'test_thumbs.py' -v
 """
+import contextlib
 import io
 import json
 import shutil
@@ -568,6 +569,31 @@ class TestWaybackAndReport(unittest.TestCase):
         self.assertEqual((r["L"]["n"], r["L"]["share"]), (3, round(2 / 3, 4)))
         self.assertEqual((r["ALL"]["n"], r["ALL"]["share"]), (4, 0.5))
         self.assertEqual(thumbs.share_by_lane([]), {})
+
+
+class TestExpectedGate(FetcherCase):
+    """report and run both stop before doing anything when the section-3 expected values do not reproduce."""
+
+    def _run(self, fn):
+        out = io.StringIO()
+        with mock.patch.object(thumbs, "load_videos", return_value=([], {})), contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as cm:
+                fn()
+        return out.getvalue(), cm.exception.code
+
+    def test_report_exits_on_mismatch_before_printing_the_report(self):
+        text, code = self._run(lambda: thumbs.cmd_report(None))
+        self.assertIn("MISMATCH", text)
+        self.assertNotIn("# S2 numbers", text)
+        self.assertIn("expected values differ", str(code))
+
+    def test_run_exits_on_mismatch_before_any_request(self):
+        cdn = FakeCdn({})
+        self.addCleanup(cdn.close)
+        a = thumbs.argparse.Namespace(cmd="run", max=1, refetch=False)
+        text, code = self._run(lambda: thumbs.cmd_run(a))
+        self.assertIn("expected values differ", str(code))
+        self.assertEqual(cdn.total(), 0)
 
 
 if __name__ == "__main__":
