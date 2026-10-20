@@ -16,7 +16,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-DATA_DIR = Path(os.environ.get("RULEBASE_DATA", "/Users/tsunanory/Desktop/niche_finder/analysis_inputs/rulebase"))
+DATA_DIR = Path(os.environ.get("RULEBASE_DATA", "/Users/tsunanory/Library/Application Support/Claude/side-session-notes/local_45b0899d-795b-48fd-99f0-72aedb2a3956/data"))
 ROOT = Path("/Users/tsunanory/Desktop/niche_finder")
 UPLOADS = ROOT / "analysis_inputs/uploads-2026-10-15.jsonl"
 CLASSIFICATION = ROOT / "docs/niche-analysis-2026-10-16/data/classification-272.csv"
