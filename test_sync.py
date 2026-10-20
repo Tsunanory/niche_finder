@@ -2160,6 +2160,10 @@ class CodeUpdateTest(unittest.TestCase):
         folder = self.folder = Path(tmp.name)
         self.moves = []
         (folder / ".env").write_text("SHEETS_WEBHOOK_URL=u\nSHEETS_WEBHOOK_TOKEN=t\n", encoding="utf-8")
+        for name in ("API_KEY", "SHEETS_URL", "SHEETS_TOKEN", "SHEET_ID"):  # sync_main sets them from the .env: put them back after
+            patcher = mock.patch.object(finder, name, getattr(finder, name))
+            patcher.start()
+            self.addCleanup(patcher.stop)
         done, ticks = [], itertools.count()
 
         def cycle(f):
