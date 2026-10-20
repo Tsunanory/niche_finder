@@ -95,7 +95,7 @@ def parse_card(text, name="card"):
     card, key = {}, None
     for n, raw in enumerate(lines[1:end], 2):
         line = _strip_comment(raw)
-        if not line.strip():
+        if not line.strip() or raw.lstrip().startswith("#"):
             continue
         if line[0] in " \t":  # evidence block: '  - source: "…"' then '    n: "…"' …
             m = re.match(r"\s*(-\s+)?(\w+):\s*(.*)$", line)
@@ -118,7 +118,7 @@ def parse_card(text, name="card"):
 
 def load_cards(rules_dir):
     cards, seen = [], {}
-    for path in sorted(Path(rules_dir).glob("*/*.md")):
+    for path in sorted(Path(rules_dir).rglob("*.md")):  # any depth, incl. directly in rules/ (same as index.py)
         if path.name == "INDEX.md":
             continue
         c = parse_card(path.read_text(encoding="utf-8"), path.name)
@@ -216,15 +216,35 @@ def portrait_block(lane, channel, lane_portraits, data_dir):
     # §8: lane -> facets_hit iff hits >= 30 and n_hit_channels >= 3; --channel -> its own hits >= 30.
     use_hit = (hits is not None and hits >= 30 and isinstance(p.get("facets_hit"), dict)
                and (bool(channel) or (isinstance(hit_channels, int) and hit_channels >= 3)))
-    src = "facets_hit" if use_hit else "facets"
     if not use_hit:
         gaps.append(f"no hit-based portrait: n_hit_videos={hits or 0}")
-    blocks = p.get(src) or {}
+    # Per leaf: the facets_hit value only with >= 10 videos (and, for a lane, >= 2 channels) behind it, else the facets value.
+    base, hit = p.get("facets") or {}, (p.get("facets_hit") or {}) if use_hit else {}
+    n_all = p.get("n") or {}
+    # a channel portrait may carry a plain int per leaf: that is {videos: n, channels: 1}
+    fix = lambda m: {k: {"videos": v, "channels": 1 if channel else None} if isinstance(v, int) else v for k, v in m.items()}
+    n_base, n_hit = fix(n_all.get("facets") or {}), fix(n_all.get("facets_hit") or {})
+    blocks, leaf_source, leaf_n, fell_back = {}, {}, {}, []
+    for f in dict.fromkeys([*base, *hit]):
+        blocks[f] = {}
+        for k in dict.fromkeys([*(base.get(f) or {}), *(hit.get(f) or {})]):
+            key, nh = f"{f}.{k}", n_hit.get(f"{f}.{k}")
+            if (use_hit and (hit.get(f) or {}).get(k) is not None and isinstance(nh, dict)
+                    and (nh.get("videos") or 0) >= 10 and (bool(channel) or (nh.get("channels") or 0) >= 2)):
+                blocks[f][k], leaf_source[key], leaf_n[key] = hit[f][k], "facets_hit", nh
+                continue
+            blocks[f][k], leaf_source[key] = (base.get(f) or {}).get(k), "facets"
+            if isinstance(n_base.get(key), dict):
+                leaf_n[key] = n_base[key]
+            if use_hit and (hit.get(f) or {}).get(k) is not None:
+                fell_back.append(key)
+    if fell_back:
+        shown = ", ".join(fell_back[:12]) + (", ..." if len(fell_back) > 12 else "")
+        gaps.append(f"portrait: {len(fell_back)} leaves use facets (hit-based n below 10 videos / 2 channels): {shown}")
     gaps += [f"portrait: facet {f} has no data" for f in PORTRAIT_FACETS
              if not any(v is not None for v in (blocks.get(f) or {}).values())]
-    return {"source": src, "n_hit_videos": hits, "n_channels": 1 if channel else hit_channels,
-            "as_of": p.get("as_of"), "coverage": p.get("coverage"), "n": (p.get("n") or {}).get(src) or {},
-            **blocks}, gaps
+    return {"source": "facets_hit" if use_hit else "facets", "n_hit_videos": hits, "n_channels": 1 if channel else hit_channels,
+            "as_of": p.get("as_of"), "coverage": p.get("coverage"), "n": leaf_n, "leaf_source": leaf_source, **blocks}, gaps
 
 
 def build_pack(lane, channel, tags, rules_dir, data_dir):
@@ -246,6 +266,10 @@ def build_pack(lane, channel, tags, rules_dir, data_dir):
     modules = {m: [] for m in FACETS + ("adsafety",)}
     for c in sel:
         modules[c["facet"]].append(c["id"])
+    for c in sel:  # an APPLIED card that raises / includes explicit or sexualised content is a limited-ads lever
+        text = f"{c['statement']} {c.get('value', '')}".lower()
+        if c.get("direction") in ("increase", "include") and any(w in text for w in ("explicit", "sexualised", "sexualized")):
+            gaps.append(f"adsafety: applied card {c['id']} pushes explicit/sexualised content ({c['direction']}): limited-ads risk")
     flagged = [c for c in in_scope if is_adsafety(c)]  # the tags filter does not apply here (§8)
     modules["adsafety"] = [c["id"] for c in flagged]
     gaps += [f"no rule cards for facet {f}" for f in FACETS if not modules[f]]
@@ -276,6 +300,11 @@ GAP = "NO RULE — gap"
 POLICY = "[policy:advertiser-friendly]"  # valid only inside the last section (the pre-publishing checklist)
 WARNING = "limited-ads risk — also test a calmer package"
 # ponytail: heuristic for "no artist names"; it catches the usual Suno phrasing, not a bare name.
+DEFAULT = "default, not a rule"
+# A number with a unit on a sheet line needs an n, a rule id or the default marker on the same line.
+# ponytail: regex on units only; a wrong number next to a right id still passes.
+NUMBER = re.compile(r"\b\d+(?:[.,]\d+)?(?:\s*-\s*\d+(?:[.,]\d+)?)?\s*(?:%|min\b|minutes?\b|BPM\b|bpm\b|s\b|sec\b|h\b|hours?\b|videos?\b|channels?\b)|\b(?:BPM|bpm)\s*\d+")
+COVERAGE = re.compile(r"coverage\s+\d+(?:\s+of\s+\d+)?\s+videos?(?:\s*\(\d+(?:[.,]\d+)?\s*%\))?")  # portrait.coverage counts are their own source
 ARTIST = re.compile(r"(in the style of|sounds? like|reminiscent of|inspired by|feat\.|featuring)\s+[A-Z]")
 
 
@@ -302,6 +331,8 @@ def _job_problems(sheet, pack_json, ids):
             bad.append(f"job {jid}: unknown job kind {j.get('job')!r}")
         if "n" in j:
             bad.append(f'job {jid}: "n" is not part of the job shape')
+        if "variant_of" in j and not isinstance(j["variant_of"], str):
+            bad.append(f"job {jid}: variant_of must be a job id")
         if not isinstance(j.get("prompt"), str) or not j["prompt"].strip():
             bad.append(f"job {jid}: empty prompt")
         elif ARTIST.search(j["prompt"]):
@@ -315,7 +346,11 @@ def _job_problems(sheet, pack_json, ids):
     bad += dangling
     kinds = {k: j.get("job") for k, j in by_id.items()}
     bad += [f"no {kind} job" for kind in REQUIRED_JOBS if kind not in kinds.values()]
-    tracks = {k for k, v in kinds.items() if v == "suno_track"}
+    for k, j in by_id.items():  # optional A/B marker: another job of the same kind
+        ref = j.get("variant_of")
+        if isinstance(ref, str) and (ref == k or kinds.get(ref) != kinds[k]):
+            bad.append(f"job {k}: variant_of {ref!r} must be another job of the same kind")
+    tracks = {k for k, v in kinds.items() if v == "suno_track" and "variant_of" not in by_id[k]}  # variants are alternatives
     for k, v in kinds.items():
         if v == "loop" and not any(kinds.get(d) == "cover" for d in deps[k]):
             bad.append(f"loop {k} must depend on a cover job")
@@ -351,6 +386,8 @@ def check_problems(md_path, pack_path):
         last_section = sections and sections[-1].startswith("ad-safety")
         if not (RULE_ID.search(s) or PORTRAIT_REF.search(s) or GAP in s or (last_section and POLICY in s)):
             bad.append(f"{md.name}:{n}: no rule id, portrait.<facet>.<key> or '{GAP}': {s[:70]}")
+        if NUMBER.search(COVERAGE.sub("", s)) and not (RULE_ID.search(s) or "n=" in s or "no n in pack" in s or DEFAULT in s or POLICY in s):
+            bad.append(f"{md.name}:{n}: number without n= / rule id / '{DEFAULT}': {s[:70]}")
         if ARTIST.search(s):
             bad.append(f"{md.name}:{n}: possible artist reference")
         for rid in RULE_ID.findall(s):
@@ -369,8 +406,9 @@ def check_problems(md_path, pack_path):
     if not sections or not sections[-1].startswith("ad-safety"):
         bad.append("last section must be 'Ad-safety check'")
     tags = pack_json["target"]
-    if (tags.get("mood") == "sensual" or any("sensual" in r.get("tags", []) for r in pack_json["rules"])) \
-            and WARNING not in text:
+    lever = (tags.get("mood") == "sensual" or any("sensual" in r.get("tags", []) for r in pack_json["rules"])
+             or any(g.startswith("adsafety: applied card") for g in pack_json["gaps"]))
+    if lever and WARNING not in text:
         bad.append(f"sensual lever in this sheet but the line '{WARNING}' is missing")
     js = md.with_suffix(".json")
     try:

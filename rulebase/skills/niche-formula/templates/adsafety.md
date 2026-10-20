@@ -16,7 +16,7 @@ Fixed items (one bullet each, adapt the object to this video):
 Card items: one bullet per id in `modules.adsafety` (statements in `adsafety_cards`; ids that the tags filter kept out of `rules` may be cited ONLY here): "<id> touches <what> - review before publishing" `[<id>]`; a sensual lever applied in
 the sheet (thumbnail, vocal texture, title) is named here as well.
 
-A sensual lever = mood sensual requested, or a selected card tagged sensual. Cards flagged only by their wording (limited ads, sexualised, explicit) are constraints: list them, no warning line. If ANY sensual lever is in this sheet add exactly (without the backticks):
+A sensual lever = mood sensual requested, a selected card tagged sensual, or a pack gap line starting `adsafety: applied card` (an applied card that raises or includes explicit / sexualised content). Cards flagged only by their wording (limited ads, sexualised, explicit) are constraints: list them, no warning line. If ANY sensual lever is in this sheet add exactly (without the backticks):
 - `limited-ads risk — also test a calmer package [policy:advertiser-friendly]`
 - the calmer package in one bullet: plain object-scene cover, the calmer title variant, same music; compare views at the same age.
 Last bullet: if the ad status looks wrong after upload, a human requests review in Studio [policy:advertiser-friendly].
