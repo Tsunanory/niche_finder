@@ -17,10 +17,12 @@ import contextlib
 import csv
 import json
 import os
+import random
 import re
 import shutil
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -39,6 +41,9 @@ EXPECTED = {"uploads": 12026, "eligible": 10924, "window": 4066, "hits": 633, "c
 SAMPLE_COLS = ["lane", "pair", "role", "video_id", "channel_id", "age_days", "views", "premiere", "duration_s", "chapter_starts_s"]
 CLIP_S = 45
 PROBE_S = 60
+DAILY_CAP = 20  # videos per UTC day (brief); counted from capture.log
+FRAMES_COLS = ["video_id", "channel_id", "fetched_at", "probes", "motion_mean", "static", "animated", "visual_kind", "loop_s",
+               "cuts_per_min", "mascot_hint"]
 
 
 # ---------------------------------------------------------------- sample (§3 rule), offline
@@ -177,16 +182,16 @@ def cmd_sample(args, expected=EXPECTED):
 
 # ---------------------------------------------------------------- planning
 
-def probe_starts(duration_s):
+def probe_starts(duration_s, probe_s=PROBE_S):
     """3 probes x 60 s at 10 %, 50 %, 85 % of the video, clamped so a probe fits."""
-    last = max(0, int(duration_s) - PROBE_S - 1)
+    last = max(0, int(duration_s) - probe_s - 1)
     return [int(min(duration_s * f, last)) for f in (0.10, 0.50, 0.85)]
 
 
-def plan_clips(duration_s, heat, chapters):
+def plan_clips(duration_s, heat, chapters, clip_s=CLIP_S):
     """-> [(clip_reason, clip_at_s)]: 60s; peak1/peak2 when the heatmap has them, else pct25/mid; then up to 5 chapter clips
     (chapter start + 5 s), dropped when within 22.5 s of an earlier clip. Starts are clamped so a 45 s clip fits."""
-    last = max(0, int(duration_s) - CLIP_S - 1)
+    last = max(0, int(duration_s) - clip_s - 1)
     clamp = lambda t: int(min(max(0, t), last))
     heat = heat or {}
     peak = lambda k: heat.get(k) if heat.get("heat_n") else None
@@ -195,7 +200,7 @@ def plan_clips(duration_s, heat, chapters):
         plan.append((reason, clamp(peak(key))) if peak(key) is not None else (fall, clamp(duration_s * frac)))
     for i, st in enumerate(chapters[:5], 1):
         t = clamp(st + 5)
-        if all(abs(t - u) >= CLIP_S / 2 for _, u in plan):
+        if all(abs(t - u) >= clip_s / 2 for _, u in plan):
             plan.append((f"chapter{i}", t))
     return plan
 
@@ -441,6 +446,107 @@ def close_consent(page):
     return True
 
 
+# ---------------------------------------------------------------- run
+
+class Wall(Exception):
+    """google.com/sorry, consent wall, 403 or 429: YT_STOP is written and everything stops."""
+
+
+def process_video(page, row, analyzer, url, check_signed_out=False, t_motion=None, probe_s=PROBE_S, clip_s=CLIP_S, watch=None):
+    """One video: frames (3 probes) + audio clips -> rows in atoms_frames.csv / atoms_audio.csv. -> status for the log.
+    Clips live in ONE temp dir removed in `finally`; frames stay in memory; no transcript leaves the analyzer."""
+    import audio_atoms
+    import frames
+    vid, started = row["video_id"], _utc()
+    tmp = tempfile.mkdtemp(prefix="s4clips-")
+    try:
+        check_stop()
+        resp = page.goto(url, wait_until="domcontentloaded", timeout=60000)
+        code = resp.status if resp else None
+        why = wall_reason(page.url, code)
+        if why:
+            trip_stop(page.url, code or why)
+            raise Wall(why)
+        if close_consent(page) and wall_reason(page.url, None):
+            trip_stop(page.url, "consent")
+            raise Wall("consent")
+        if check_signed_out:
+            assert_signed_out(page)
+        dur = video_ready(page)
+        page.add_style_tag(content=HIDE_CSS)
+        fr = frames.analyze([probe(page, s, probe_s) for s in probe_starts(dur, probe_s)], t_motion or frames.T_MOTION)
+        plan = plan_clips(dur, watch, [int(x) for x in row["chapter_starts_s"].split(";") if x], clip_s)
+        rows, failed = [], 0
+        for i, (reason, at) in enumerate(plan):
+            clip = Path(tmp) / f"c{i}.webm"
+            try:
+                for attempt in range(3):
+                    try:
+                        record_clip(page, at, clip_s, clip)
+                        break
+                    except Exception as e:
+                        if "ad during clip" not in str(e) or attempt == 2:
+                            raise
+                ac, lyr = analyzer.analyze_clip(clip, tmp, clip_s)
+                rows.append(audio_atoms.clip_row({"video_id": vid, "channel_id": row["channel_id"], "fetched_at": started,
+                                                  "clip_at_s": at, "clip_reason": reason}, ac, lyr))
+            except Exception:  # one bad clip must not lose the others; the log keeps only the count
+                failed += 1
+            finally:
+                clip.unlink(missing_ok=True)
+        merge_csv(DATA_DIR / "atoms_frames.csv", FRAMES_COLS,
+                  [{"video_id": vid, "channel_id": row["channel_id"], "fetched_at": started, **fr}], ("video_id",))
+        merge_csv(DATA_DIR / "atoms_audio.csv", audio_atoms.AUDIO_COLS, rows, ("video_id",))  # a re-run replaces the whole video
+        return "ok" if not failed else f"partial_{failed}of{len(plan)}"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def cmd_run(args, analyzer=None):
+    """The real capture. Exit codes: 0 done / nothing to do / cap reached, 2 no --go, 3 not signed out, 4 YT_STOP, 5 wall."""
+    if not args.go:
+        print("waiting for owner: `run` needs --go <machine>, given only after the lead's message 'S4 pilot: <machine>'")
+        return 2
+    check_stop()
+    with open(DATA_DIR / "capture_sample.csv", newline="", encoding="utf-8") as f:
+        todo = [r for r in csv.DictReader(f) if r["video_id"] not in done_ids()]
+    left = DAILY_CAP - today_count()
+    if left <= 0:
+        print(f"daily cap of {DAILY_CAP} videos reached for this UTC day: stopping")
+        return 0
+    todo = todo[:min(args.max, left)]
+    if not todo:
+        print("nothing to do: every sampled video is already ok in capture.log")
+        return 0
+    if analyzer is None:
+        import audio_atoms
+        analyzer = audio_atoms.Analyzer(whisper_model=args.whisper_model, tags=not args.no_tags)  # loads models BEFORE any page
+    watch = read_watch()
+    on_youtube = urlparse(args.base_url).hostname == "www.youtube.com"
+    with browser_session() as (ctx, page):
+        for i, row in enumerate(todo):
+            vid, t0 = row["video_id"], time.time()
+            try:
+                status = process_video(page, row, analyzer, f"{args.base_url}/watch?v={vid}", check_signed_out=on_youtube and i == 0,
+                                       t_motion=args.motion_t, probe_s=args.probe_s, clip_s=args.clip_s, watch=watch.get(vid))
+            except Wall as w:
+                log_line(vid, f"wall:{w}", time.time() - t0)
+                print(f"STOP: wall ({w}); YT_STOP written. Only the lead removes it.", file=sys.stderr)
+                return 5
+            except SignedInError:
+                log_line(vid, "not_signed_out", time.time() - t0)
+                print("STOP: the page is not signed out", file=sys.stderr)
+                return 3
+            except Exception as e:  # ponytail: the class name only; a message could echo page text
+                status = "error:" + type(e).__name__
+            secs = time.time() - t0
+            log_line(vid, status, secs)
+            print(f"{vid} {status} {int(secs)}s")
+            if i + 1 < len(todo):
+                time.sleep(random.uniform(args.sleep * 0.67, args.sleep * 1.33))
+    return 0
+
+
 # ---------------------------------------------------------------- CLI
 
 def main(argv=None):
@@ -450,6 +556,17 @@ def main(argv=None):
     s.add_argument("--uploads", type=Path, default=ROOT / "analysis_inputs/uploads-2026-10-15.jsonl")
     s.add_argument("--classification", type=Path, default=ROOT / "docs/niche-analysis-2026-10-16/data/classification-272.csv")
     s.set_defaults(fn=cmd_sample)
+    r = sub.add_parser("run", help="real capture of the sampled videos (only after the lead's go)")
+    r.add_argument("--go", metavar="MACHINE", help="required; the machine named in the lead's 'S4 pilot: <machine>'")
+    r.add_argument("--max", type=int, default=DAILY_CAP, help="videos in this call (the UTC-day cap still applies)")
+    r.add_argument("--base-url", default="https://www.youtube.com")
+    r.add_argument("--whisper-model", default="small")
+    r.add_argument("--no-tags", action="store_true", help="skip CLAP tags")
+    r.add_argument("--motion-t", type=float, default=None, help="motion threshold T (default frames.T_MOTION)")
+    r.add_argument("--sleep", type=float, default=15, help="mean seconds between videos")
+    r.add_argument("--probe-s", type=int, default=PROBE_S, help="test knob")
+    r.add_argument("--clip-s", type=int, default=CLIP_S, help="test knob")
+    r.set_defaults(fn=cmd_run)
     a = ap.parse_args(argv)
     return a.fn(a)
 

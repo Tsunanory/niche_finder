@@ -153,6 +153,10 @@ class Planning(unittest.TestCase):
         plan = capture.plan_clips(3600, None, [0, 66, 2000])
         self.assertEqual([r for r, _ in plan], ["60s", "pct25", "mid", "chapter1", "chapter3"])  # chapter2 (71 s) overlaps 60 s
 
+    def test_short_clip_and_probe_knobs(self):
+        self.assertEqual(capture.plan_clips(14, None, [], clip_s=3), [("60s", 10), ("pct25", 3), ("mid", 7)])
+        self.assertEqual(capture.probe_starts(14, probe_s=5), [1, 7, 8])
+
     def test_probe_starts(self):
         self.assertEqual(capture.probe_starts(1200), [120, 600, 1020])
         self.assertEqual(capture.probe_starts(70), [7, 9, 9])  # clamped to duration - 61
@@ -221,6 +225,8 @@ class _Quiet(SimpleHTTPRequestHandler):
         super().end_headers()
 
     def do_GET(self):
+        if self.path.startswith("/watch"):
+            self.path = "/index.html"
         m = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
         path = self.translate_path(self.path)
         if not m or not os.path.isfile(path):
@@ -264,6 +270,7 @@ class SmokeTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.cm.__exit__(None, None, None)
         cls.srv.shutdown()
+        cls.srv.server_close()
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def test_clip_length_within_20_percent(self):
@@ -319,6 +326,118 @@ class SessionCleanup(unittest.TestCase):
                 page.set_content("<p>x</p>")
         self.assertEqual(len(made), 1)
         self.assertFalse(Path(made[0]).exists())
+
+
+MARK = "zxqmarker"
+
+
+class FakeAnalyzer:
+    """Stands in for audio_atoms.Analyzer: a 'transcript' full of marker words goes in, only features may come out."""
+
+    def analyze_clip(self, clip, tmp, clip_s=45):
+        import audio_atoms
+        self.seen = getattr(self, "seen", 0) + 1
+        assert Path(clip).exists()
+        segs = [{"text": f"{MARK}one {MARK}two love you baby darling kiss me tonight", "no_speech_prob": 0.1}]
+        ac = {"bpm": 140.0, "key": "A minor", "key_confidence": 0.9, "genre": ["R&B"], "mood": ["sad"], "instruments": ["piano"]}
+        return ac, audio_atoms.lyric_features(segs, "en", clip_s)
+
+
+class RunLoop(Tmp):
+    """cmd_run's guards, with the browser and the analyzer mocked out."""
+
+    def args(self, **kw):
+        base = dict(go="box", max=20, base_url="http://127.0.0.1:1", whisper_model="small", no_tags=True, motion_t=0.3,
+                    sleep=0, probe_s=5, clip_s=3)
+        return argparse.Namespace(**{**base, **kw})
+
+    def sample(self, ids):
+        capture.write_csv(capture.DATA_DIR / "capture_sample.csv", capture.SAMPLE_COLS,
+                          [{"lane": "l", "pair": 1, "role": "hit", "video_id": i, "channel_id": "c", "age_days": 9, "views": 1,
+                            "premiere": 0, "duration_s": 14, "chapter_starts_s": ""} for i in ids])
+
+    def run_mocked(self, args):
+        calls = []
+        sessions = mock.MagicMock()
+        sessions.return_value.__enter__.return_value = (None, None)
+        with mock.patch.object(capture, "browser_session", sessions), \
+                mock.patch.object(capture, "process_video", side_effect=lambda page, row, *a, **k: calls.append(row["video_id"]) or "ok"):
+            code = capture.cmd_run(args, analyzer=object())
+        return code, calls, sessions.called
+
+    def test_needs_go(self):
+        self.sample(["a"])
+        code, calls, opened = self.run_mocked(self.args(go=None))
+        self.assertEqual((code, calls, opened), (2, [], False))
+
+    def test_stop_file_blocks_before_browser(self):
+        self.sample(["a"])
+        capture.trip_stop("https://www.youtube.com/watch?v=x", 429)
+        with self.assertRaises(SystemExit) as cm:
+            self.run_mocked(self.args())
+        self.assertEqual(cm.exception.code, 4)
+
+    def test_cap_and_resume(self):
+        self.sample(["a", "b", "c"])
+        capture.log_line("a", "ok", 1)
+        code, calls, _ = self.run_mocked(self.args())
+        self.assertEqual((code, calls), (0, ["b", "c"]))  # a is done
+        for i in range(capture.DAILY_CAP):
+            capture.log_line(f"x{i}", "error:Timeout", 1)
+        code, calls, opened = self.run_mocked(self.args())
+        self.assertEqual((code, calls, opened), (0, [], False))  # cap reached: no browser
+
+    def test_max_limits(self):
+        self.sample(["a", "b", "c"])
+        self.assertEqual(self.run_mocked(self.args(max=2))[1], ["a", "b"])
+
+
+@unittest.skipUnless(HAVE_BROWSER, "Playwright or the Chrome binary is not available")
+class RunEndToEnd(Tmp):
+    """cmd_run with the REAL browser against the local fixture page and a fake analyzer: files, log, leaks, temp dirs."""
+
+    def test_end_to_end(self):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        src = Path(tempfile.mkdtemp(prefix="s4e2e-"))
+        self.addCleanup(shutil.rmtree, src, ignore_errors=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10", "-f", "lavfi", "-i",
+                        "sine=frequency=440:sample_rate=48000", "-t", "14", "-c:v", "libvpx-vp9", "-b:v", "200k", "-c:a", "libopus",
+                        str(src / "clip.webm")], check=True)
+        (src / "index.html").write_text(PAGE)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(_Quiet, directory=str(src)))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        RunLoop.sample(self, ["vid123"])
+        args = RunLoop.args(self, base_url=f"http://127.0.0.1:{srv.server_address[1]}")
+        before = {d for d in os.listdir(tempfile.gettempdir()) if d.startswith(("s4clips-", "s4prof-"))}
+        out, err = io.StringIO(), io.StringIO()
+        fake = FakeAnalyzer()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = capture.cmd_run(args, analyzer=fake)
+        self.assertEqual(code, 0, err.getvalue())
+        log = (capture.DATA_DIR / "capture.log").read_text().splitlines()
+        self.assertEqual(len(log), 1)
+        utc, vid, status, secs = log[0].split()
+        self.assertEqual((vid, status), ("vid123", "ok"), log)
+        fr = list(csv.DictReader(io.StringIO((capture.DATA_DIR / "atoms_frames.csv").read_text())))
+        au = list(csv.DictReader(io.StringIO((capture.DATA_DIR / "atoms_audio.csv").read_text())))
+        self.assertEqual((len(fr), fr[0]["probes"], fr[0]["video_id"], fr[0]["channel_id"]), (1, "3", "vid123", "c"))
+        self.assertIn(fr[0]["visual_kind"], ("still", "subtle_loop", "slideshow", "full_motion"))
+        self.assertEqual([r["clip_reason"] for r in au], ["60s", "pct25", "mid"])
+        self.assertEqual((au[0]["bpm"], au[0]["bpm_octave_flag"], au[0]["lyrics_theme"], au[0]["vocals"]), ("70.0", "1", "love", "1"))
+        self.assertEqual(fake.seen, 3)
+        # no transcript word anywhere: CSVs, log, DATA_DIR files, stdout/stderr
+        blob = out.getvalue() + err.getvalue() + "".join(p.read_text() for p in capture.DATA_DIR.iterdir())
+        self.assertNotIn(MARK, blob)
+        # nothing left behind in the temp dir
+        after = {d for d in os.listdir(tempfile.gettempdir()) if d.startswith(("s4clips-", "s4prof-"))}
+        self.assertEqual(after - before, set())
+        # resume: a second run finds nothing to do
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(capture.cmd_run(args, analyzer=fake), 0)
+        self.assertEqual(len((capture.DATA_DIR / "capture.log").read_text().splitlines()), 1)
 
 
 if __name__ == "__main__":
