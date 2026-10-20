@@ -4,6 +4,7 @@ Run: uv run --with pillow --with numpy python -m unittest discover -s rulebase/a
 import contextlib
 import io
 import json
+import os
 import shutil
 import tempfile
 import threading
@@ -591,9 +592,79 @@ class TestExpectedGate(FetcherCase):
         cdn = FakeCdn({})
         self.addCleanup(cdn.close)
         a = thumbs.argparse.Namespace(cmd="run", max=1, refetch=False)
-        text, code = self._run(lambda: thumbs.cmd_run(a))
+        with mock.patch.dict(os.environ, {"RULEBASE_REMOTE_COLLECTOR": "1"}), \
+                mock.patch.object(thumbs.socket, "gethostname", return_value="collector-ams-1"):   # past the remote-collector guard
+            text, code = self._run(lambda: thumbs.cmd_run(a))
         self.assertIn("expected values differ", str(code))
         self.assertEqual(cdn.total(), 0)
+
+
+class TestRemoteCollectorGuard(unittest.TestCase):
+    """Owner rule 2026-10-21: no YouTube access from this Mac or any home-network device. Network modes (run, wayback)
+    refuse unless RULEBASE_REMOTE_COLLECTOR=1 AND the hostname is not a home-network name. Offline modes stay open."""
+    ON = {"RULEBASE_REMOTE_COLLECTOR": "1"}
+
+    def test_home_names_refused_even_with_the_flag(self):
+        for h in ("MacBookAir.lan", "macbookair.LAN", "tsunanory", "TSUNANORY", "Ivans-Mac-mini.local", "ivans-mac-mini.local",
+                  "bee", "Bee", "anything.lan", "other-box.local", "Some-Mac.LOCAL", "bee.", " bee "):
+            self.assertIsNotNone(thumbs.network_refusal(self.ON, h), h)
+
+    def test_flag_is_required_and_must_be_exactly_1(self):
+        for env in ({}, {"RULEBASE_REMOTE_COLLECTOR": ""}, {"RULEBASE_REMOTE_COLLECTOR": "0"}, {"RULEBASE_REMOTE_COLLECTOR": "true"}):
+            self.assertIsNotNone(thumbs.network_refusal(env, "collector-ams-1"), env)
+
+    def test_remote_host_with_flag_is_allowed(self):
+        for h in ("collector-ams-1", "vps123.example.com", "ubuntu-4gb-hel1-1"):
+            self.assertIsNone(thumbs.network_refusal(self.ON, h), h)
+
+    def test_refusal_message_is_clear(self):
+        self.assertIn("RULEBASE_REMOTE_COLLECTOR=1", thumbs.network_refusal({}, "collector-ams-1"))
+        self.assertIn("home-network", thumbs.network_refusal(self.ON, "bee"))
+        code, err = self._main(["wayback", "--", "abc"], {}, "MacBookAir.lan")
+        self.assertEqual(code, 3)
+        for word in ("REFUSED", "remote server", "2026-10-21", "RULEBASE_REMOTE_COLLECTOR=1"):
+            self.assertIn(word, err)
+
+    def _main(self, argv, env, host):
+        err, out = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(thumbs.socket, "gethostname", return_value=host), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as cm:
+                thumbs.main(argv)
+        return cm.exception.code, err.getvalue()
+
+    def test_run_exits_3_before_loading_anything(self):
+        with mock.patch.object(thumbs, "load_videos", side_effect=AssertionError("must not load")):
+            code, err = self._main(["run", "--max", "1"], {}, "MacBookAir.lan")
+        self.assertEqual(code, 3)
+        self.assertIn("RULEBASE_REMOTE_COLLECTOR", err)
+
+    def test_run_refetch_also_exits_3(self):
+        with mock.patch.object(thumbs, "load_videos", side_effect=AssertionError("must not load")):
+            code, _ = self._main(["run", "--max", "1", "--refetch"], self.ON, "tsunanory")
+        self.assertEqual(code, 3)
+
+    def test_wayback_exits_3_before_any_request(self):
+        with mock.patch.object(thumbs, "_cdx", side_effect=AssertionError("must not request")):
+            code, _ = self._main(["wayback", "--", "abc"], self.ON, "bee")
+        self.assertEqual(code, 3)
+
+    def test_fetcher_on_the_real_cdn_refuses_too(self):
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(thumbs.socket, "gethostname", return_value="MacBookAir.lan"):
+            with self.assertRaises(SystemExit) as cm:
+                thumbs.Fetcher()
+        self.assertEqual(cm.exception.code, 3)
+
+    def test_allowed_host_gets_past_the_guard(self):
+        with mock.patch.object(thumbs, "load_videos", return_value=([], {})):
+            code, _ = self._main(["run", "--max", "1"], self.ON, "collector-ams-1")
+        self.assertNotEqual(code, 3)                      # reached the expected-values gate instead
+
+    def test_offline_modes_are_not_guarded(self):
+        for argv in (["rebuild"], ["report"]):
+            with mock.patch.object(thumbs, "load_videos", return_value=([], {})):
+                code, _ = self._main(argv, {}, "MacBookAir.lan")
+            self.assertNotEqual(code, 3, argv)
 
 
 if __name__ == "__main__":

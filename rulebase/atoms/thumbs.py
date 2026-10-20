@@ -2,6 +2,12 @@
 """S2 thumbnail atoms (contracts 4.2, 4.5): palette/red/warm/text/layout/pHash, cover reuse, 3-auto-frame static proxy.
 
 Public CDN i.ytimg.com only, anonymous, <= 2 req/s, one connection. Stops on 403/429 (writes DATA_DIR/YT_STOP).
+
+NETWORK MODES (`run`, `wayback`) REFUSE (exit 3) unless RULEBASE_REMOTE_COLLECTOR=1 is set AND the hostname is not a home-network
+name (owner rule 2026-10-21: no YouTube access of any kind - incl. i.ytimg.com and Wayback lookups of YouTube URLs - from the Mac or
+any device on the home network; collect only from a remote server in another network). Denied hosts: MacBookAir.lan, tsunanory,
+Ivans-Mac-mini.local, bee, and any *.lan / *.local (case-insensitive). Offline modes (`rebuild`, `report`) are not guarded.
+On the remote collector point RULEBASE_ROOT at the copy of the inputs (uploads-2026-10-15.jsonl, classification-272.csv) and RULEBASE_DATA at the output dir.
   uv run --with pillow --with numpy python rulebase/atoms/thumbs.py run --max 100      # resumable
   uv run --with pillow --with numpy python rulebase/atoms/thumbs.py rebuild            # re-measure cached images, no network
   uv run --with pillow --with numpy python rulebase/atoms/thumbs.py report
@@ -14,6 +20,7 @@ import http.client
 import io
 import json
 import os
+import socket
 import statistics
 import subprocess
 import sys
@@ -28,7 +35,7 @@ import numpy as np
 from PIL import Image
 
 DATA_DIR = Path(os.environ.get("RULEBASE_DATA", "/Users/tsunanory/Library/Application Support/Claude/side-session-notes/local_45b0899d-795b-48fd-99f0-72aedb2a3956/data"))
-ROOT = Path("/Users/tsunanory/Desktop/niche_finder")
+ROOT = Path(os.environ.get("RULEBASE_ROOT", "/Users/tsunanory/Desktop/niche_finder"))  # read-only inputs: analysis_inputs/, docs/niche-analysis-2026-10-16/
 
 # Frozen measurement constants (see S2-plan.md "Measurement definitions").
 MEASURE_MAX = (320, 180)  # measurements run on the 16:9 area shrunk to at most this
@@ -229,6 +236,31 @@ def autoframe_row(frames, meta):
     return row
 
 
+# Owner rule 2026-10-21 (structural, tested): network modes only on a remote collector.
+DENY_HOSTS = {"macbookair.lan", "tsunanory", "ivans-mac-mini.local", "bee"}
+
+
+def network_refusal(env=None, hostname=None):
+    """None if network access is allowed, else the reason. Allowed = RULEBASE_REMOTE_COLLECTOR == "1" AND hostname not in DENY_HOSTS
+    and not *.lan / *.local (case-insensitive)."""
+    env = os.environ if env is None else env
+    host = (socket.gethostname() if hostname is None else hostname).strip().lower().rstrip(".")
+    if env.get("RULEBASE_REMOTE_COLLECTOR") != "1":
+        return "RULEBASE_REMOTE_COLLECTOR=1 is not set"
+    if host in DENY_HOSTS or host.endswith(".lan") or host.endswith(".local"):
+        return "host %r is a home-network name" % host
+    return None
+
+
+def require_remote_collector():
+    """Exit 3 with a clear message unless this process runs on a remote collector (see module docstring)."""
+    why = network_refusal()
+    if why:
+        print("REFUSED (%s): network modes run only on a remote server in another network - owner rule 2026-10-21, no YouTube access "
+              "from this Mac or any home-network device. On that server set RULEBASE_REMOTE_COLLECTOR=1." % why, file=sys.stderr)
+        raise SystemExit(3)
+
+
 UA = "niche-finder-rulebase/1.0 (public thumbnails, <=2 req/s)"
 
 
@@ -245,6 +277,8 @@ class Fetcher:
     403/429 (or a redirect to a sorry/consent page) writes DATA_DIR/YT_STOP and raises Stop. 404 and other 4xx -> None."""
 
     def __init__(self, host="i.ytimg.com", port=443, tls=True, gap=0.5):
+        if host == "i.ytimg.com":
+            require_remote_collector()   # structural backstop: the real CDN is never reachable from a home-network device
         self.host, self.port, self.tls, self.gap = host, port, tls, gap
         self.conn, self.last = None, 0.0
 
@@ -506,6 +540,7 @@ def _cdx(url):
     """CDX json text, or None after one retry on 5xx / timeout. 429 is re-raised (caller stops)."""
     import urllib.error
     import urllib.request
+    require_remote_collector()
     for _ in range(2):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=120) as r:
@@ -525,6 +560,7 @@ def cmd_wayback(a):
     """Two exact-URL public archive.org CDX queries per id (maxresdefault.jpg, hqdefault.jpg), 1 s apart; counts only, nothing is
     downloaded. Exact URLs because the brief's /vi/<id>/* prefix query takes ~60 s and often returns 504. Not YouTube: YT_STOP does not apply."""
     import urllib.error
+    require_remote_collector()
     n = c1 = c2 = err = 0
     for vid in a.ids:
         try:
@@ -677,8 +713,10 @@ def cmd_report(a):
 
 
 def cmd_run(a):
-    vids, cls = _gate()
     mode = "rebuild" if a.cmd == "rebuild" else "refetch" if a.refetch else "run"
+    if mode != "rebuild":
+        require_remote_collector()
+    vids, cls = _gate()
     st = run_pipeline(work_list(vids), None if mode == "rebuild" else Fetcher(), a.max, mode=mode)
     print("done:", st, "| thumbnail changes seen in history:", len(thumb_changes(read_csv(DATA_DIR / "thumb_history.csv"))))
     return 2 if st["stopped"] else 0
@@ -687,13 +725,13 @@ def cmd_run(a):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    r = sub.add_parser("run", help="fetch + measure what is missing (resumable); stops on YT_STOP / 403 / 429")
+    r = sub.add_parser("run", help="NETWORK (remote collector only, exit 3 otherwise): fetch + measure what is missing (resumable); stops on YT_STOP / 403 / 429")
     r.add_argument("--max", type=int, required=True, help="process at most N videos in this call")
     r.add_argument("--refetch", action="store_true", help="download again even if cached/measured (history shows changes)")
     b = sub.add_parser("rebuild", help="re-measure every cached image, no network")
     b.add_argument("--max", type=int, default=10**9)
     sub.add_parser("report", help="print counts, acceptance check, reuse groups, red_share hits vs non-hits, static proxy per lane")
-    w = sub.add_parser("wayback", help="Wayback CDX capture counts for video ids (public archive.org API, 1 req/s)")
+    w = sub.add_parser("wayback", help="NETWORK (remote collector only, exit 3 otherwise): Wayback CDX capture counts for video ids (public archive.org API, 1 req/s)")
     w.add_argument("ids", nargs="+")
     a = ap.parse_args(argv)
     return {"run": cmd_run, "rebuild": cmd_run, "report": cmd_report, "wayback": cmd_wayback}[a.cmd](a)
