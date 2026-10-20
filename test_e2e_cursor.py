@@ -306,7 +306,7 @@ def simulated_runs(rates, days, *, anomalies=None, budget=100, padding=False,
         planner_rng = random.Random(planner_seed)
         with (
             mock.patch.multiple(finder, api=world, PAUSE=0, SHEETS_URL=None, SHEETS_TOKEN=None,
-                                CALLS=Counter(), REFUSALS=[], LONG_PLAYLISTS=Counter()),
+                                CALLS=Counter(), REFUSALS=[], LONG_PLAYLISTS=Counter(), SHORTS_PLAYLISTS=Counter()),
             mock.patch.object(finder.random, "shuffle", planner_rng.shuffle),
             mock.patch.object(finder.urllib.request, "urlopen",
                              side_effect=AssertionError("unexpected network access")),

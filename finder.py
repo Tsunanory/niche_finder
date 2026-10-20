@@ -59,7 +59,9 @@ their long videos, in four tabs by age and by how many long videos they have, an
   more days before the run of its snapshot. "Все каналы" holds EVERY channel ever found in its latest snapshot (same
   columns, same order), minus the black list of channels, whatever its age or its number of long videos: a channel of 400
   videos, or a row of before v4, fits none of the four tabs and is only there. The four tabs are the part of it that
-  their rules take.
+  their rules take. The owner's rules of 2026-10-16 (left_out) take two kinds of channel off all five, never off the
+  run sheets: one with more Shorts than long videos (SHORTS_PER_VIDEO; the "Shorts" tab, one unit per saved channel, and
+  fill_shorts reads it once for the rows of before), and an old one with the "*" (more subscribers than top-video views).
 - Crawl: after the search, the "featured channels" graph (channelSections.list, one unit per channel, no search quota)
   is walked outward from the channels the search found, CRAWL_DEPTH steps far, until the day's units are gone. Channels
   it meets that fit as above are saved as anomalies too, with the channel
@@ -216,6 +218,7 @@ BASE = Path(os.environ.get("FINDER_HOME") or Path(__file__).resolve().parent)  #
 MIN_SUBS = 1000
 MAX_VIDEOS = 270  # long videos (those of the "Videos" tab): a channel with this many or more does not fit
 FEW_VIDEOS = 30  # the tabs 1 and 3 hold the channels with at most this many
+SHORTS_PER_VIDEO = 1  # a channel with more Shorts than this many per long video is on no channel tab: «много шортсов и мало видео» (owner, 2026-10-16)
 MAX_AGE_DAYS = 90
 MIN_DURATION = 1200  # 20 minutes; there is no upper limit
 MUSIC_CATEGORY = "10"
@@ -330,6 +333,8 @@ SYNC_READ_TRIES = 3  # reads of the Sheet through the script per check, SYNC_REA
 SYNC_READ_PAUSE = 10
 SYNC_UPDATE_EVERY = 30 * 60  # seconds between two looks of --sync at origin/SYNC_BRANCH: a fix pushed during the day reaches a running sync within this
 SYNC_BRANCH = "v2-table"  # the branch the cloud runs (its daily routine checks out the newest one descending from it)
+SYNC_CODE = ""  # the commit a --sync that follows SYNC_BRANCH runs (sync_main sets it); its state names it as "code"
+SYNC_STOP_WAIT = 60  # seconds a run waits for an old sync it stopped (stop_old_sync) to let go of its lock, before it kills it
 SYNC_READ_STRIKES = 2  # cycles in a row the Sheet cannot be read before that is an alarm: one bad minute of the network is not
 SYNC_VERIFY_TRIES = 3  # reads of the Sheet after a push, until every pushed channel is there ...
 SYNC_VERIFY_PAUSE = 15  # ... this many seconds apart
@@ -357,6 +362,8 @@ PENDING_FILE = "pending_search.json"  # the search pages of a run that has not s
 CALLS = Counter()  # API answers that came back whole, by endpoint; per process, so one scheduled run is one count
 RETRIED = Counter()  # calls made again after a failure that may pass, by endpoint; said at the end of the run
 LONG_PLAYLISTS = Counter()  # long-video playlists of this process: "read" (they exist) and "missing" (a 404)
+SHORTS_PLAYLISTS = Counter()  # the same for the Shorts playlists of shorts_count
+SHORTS_MISSING_ALARM = 50  # none read and this many missing: YouTube may have dropped them (most channels have no Shorts: 87 % of 273 on 2026-10-15)
 REFUSALS: list[str] = []  # a note for every 429 or spent quota of this process, repeated at the end of the run
 IN_CRAWL = False  # True while crawl() runs: the day's units gone is then its normal end, not a refusal to shout about
 log = logging.getLogger("finder")
@@ -393,6 +400,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
   median_views INTEGER,  -- the median views of its long music uploads (top_video reads them all anyway); NULL in older rows
   channel_views INTEGER,  -- the channel's total views (channels.list, Shorts included); NULL in older rows
   top_likes INTEGER,  -- the likes of its top video (NULL: hidden, or an older row)
+  shorts INTEGER,  -- its Shorts (the "Shorts" tab, see shorts_count); NULL until read: rows of before 2026-10-16 until fill_shorts
   PRIMARY KEY (run_at, channel_id)
 );
 CREATE TABLE IF NOT EXISTS funnel (
@@ -423,7 +431,8 @@ def prepare(con: sqlite3.Connection) -> None:
     con.executescript(SCHEMA)
     have = {r[1] for r in con.execute("PRAGMA table_info(snapshots)")}
     for column, kind in (("source", "TEXT"), ("white", "TEXT"), ("videos", "INTEGER"), ("oldest_at", "TEXT"),
-                         ("median_views", "INTEGER"), ("channel_views", "INTEGER"), ("top_likes", "INTEGER")):
+                         ("median_views", "INTEGER"), ("channel_views", "INTEGER"), ("top_likes", "INTEGER"),
+                         ("shorts", "INTEGER")):
         if column not in have:
             con.execute("ALTER TABLE snapshots ADD COLUMN %s %s" % (column, kind))
     have = {r[1] for r in con.execute("PRAGMA table_info(funnel)")}
@@ -658,7 +667,8 @@ COLUMN_HELP = {
         "*": (
             "Предупреждение: подписчиков больше, чем просмотров у лучшего видео. Подписчики, скорее всего, старые, "
             "а не от новых видео.",
-            "Звезда стоит, если просмотры топ-видео меньше числа подписчиков (то же самое, что Охват меньше 1).",
+            "Звезда стоит, если просмотры топ-видео меньше числа подписчиков (то же самое, что Охват меньше 1). "
+            "Старого канала (создан 90 и больше дней назад) со звездой в таблице нет: решение владельца 16.10.2026.",
             "Пусто, если у топ-видео просмотров не меньше, чем подписчиков. Так у большинства строк.",
         ),
         "Heat": (
@@ -735,7 +745,8 @@ COLUMN_HELP = {
         ),
         "Всего видео": (
             "Сколько видео на вкладке «Видео» канала.",
-            "Число видео из списка «Видео» на YouTube: без Shorts и без трансляций, любой длины. Канал, где их 270 и больше, "
+            "Число видео из списка «Видео» на YouTube: без Shorts и без трансляций, любой длины. Канала, где Shorts больше, "
+            "чем этих видео, в таблице нет (SHORTS_PER_VIDEO=1, решение владельца 16.10.2026). Канал, где их 270 и больше, "
             "как аномалия не подходит (MAX_VIDEOS=270). Корень из этого числа стоит в Score. Вкладки «Аномалии» 1 и 3: "
             "не больше 30 видео, вкладки 2 и 4: до 269; «Все каналы» берёт любой записанный в базе канал, с любым числом видео.",
             "Пусто только в строках запусков до версии v4 (число тогда не хранили): такая строка не стоит ни на одной "
@@ -811,8 +822,9 @@ COLUMN_HELP = {
     },
     "runs": {
         "Вкладки": (
-            "Номера вкладок «Аномалии 1–4», на которых стоит эта строка. Колонка есть только на листах запусков в файле "
-            "аномалии.xlsx (в Google-таблицу листы запусков не уходят).",
+            "Номера вкладок «Аномалии 1–4», правилам которых подходит эта строка. Колонка есть только на листах запусков в файле "
+            "аномалии.xlsx (в Google-таблицу листы запусков не уходят). Канала, которого нет в таблице по решению владельца "
+            "(Shorts больше, чем видео, или старый со «*»), нет и на этих вкладках, хотя номера здесь стоят.",
             "1: молодой канал, до 30 видео. 2: молодой, до 269 видео. 3: старый канал с первым длинным видео моложе 90 дней, "
             "до 30 видео. 4: старый, до 269 видео. Канал с 30 видео и меньше стоит на двух вкладках, например «1, 2».",
             "Пусто у строк до версии v4 (нет числа видео): они не стоят ни на одной из вкладок «Аномалии 1–4», только на «Все каналы».",
@@ -1141,7 +1153,9 @@ COLUMN_HELP = {
             "Название вкладки, у которой есть колонка из этой строки.",
             "Берётся из списка вкладок скрипта. «Все каналы» и четыре вкладки «Аномалии» устроены одинаково и описаны одной "
             "строкой на колонку. «Все каналы» это каждый найденный канал, какого бы он ни был возраста и сколько бы ни было "
-            "у него видео; вкладки «Аномалии» это те из них, что подошли их правилам.",
+            "у него видео; вкладки «Аномалии» это те из них, что подошли их правилам. На всех пяти нет каналов из чёрного "
+            "списка каналов и двух видов каналов по решению владельца (16.10.2026): у кого Shorts больше, чем видео на вкладке "
+            "«Видео» (SHORTS_PER_VIDEO=1), и старых (созданы 90 и больше дней назад) со «*». Листы запусков в файле хранят всех.",
             "Всегда заполнено.",
         ),
         "Колонка": (
@@ -1168,17 +1182,19 @@ COLUMN_HELP = {
     "sync": {
         "Что": (
             "Название строки: что именно сообщает синхронизация.",
-            "Девять строк по порядку: Состояние, Проверено, Последняя удачная выгрузка, Каналов в базе, Каналов в таблице, "
-            "Из них на вкладках «Аномалии 1–4», В чёрном списке каналов (не показаны), Прогон, Следующая отметка не позже.",
+            "Десять строк по порядку: Состояние, Проверено, Последняя удачная выгрузка, Каналов в базе, Каналов в таблице, "
+            "Из них на вкладках «Аномалии 1–4», В чёрном списке каналов (не показаны), Отсеяны правилами: шортсы, старые со «*» "
+            "(не показаны), Прогон, Следующая отметка не позже.",
             "Всегда заполнено.",
         ),
         "Значение": (
             "Ответ на вопрос из первой колонки. Вкладку пишет только программа синхронизации (finder.py --sync).",
             "Состояние: OK, если каждый найденный канал стоит в таблице, иначе «ТРЕВОГА: причина». "
             "Каналов в базе: все каналы, у которых есть замер. Каналов в таблице: сколько строк на вкладке «Все каналы» "
-            "(все каналы из базы, кроме чёрного списка). Из них на вкладках «Аномалии 1–4»: сколько каналов подошло правилам "
-            "хотя бы одной из четырёх вкладок. В чёрном списке каналов (не показаны): каналы из базы, которых в таблице нет "
-            "по решению владельца. Прогон: идёт ли сейчас поиск (finder.py или run_all.py). Следующая отметка не позже: к этому времени "
+            "(все каналы из базы, кроме чёрного списка и отсеянных правилами). Из них на вкладках «Аномалии 1–4»: сколько каналов "
+            "подошло правилам хотя бы одной из четырёх вкладок. В чёрном списке каналов (не показаны): каналы из базы, которых в "
+            "таблице нет по решению владельца. Отсеяны правилами: каналы из базы, у которых Shorts больше, чем видео, или старые "
+            "со «*» (канал из чёрного списка считается только там). Прогон: идёт ли сейчас поиск (finder.py или run_all.py). Следующая отметка не позже: к этому времени "
             "синхронизация должна обновить вкладку снова; если время прошло, она остановилась. Времена: ГГГГ-ММ-ДД чч:мм и сдвиг от "
             "UTC (+0700) по часам компьютера, где она работает.",
             "Пусто у «Последней удачной выгрузки», пока не было ни одной.",
@@ -2589,6 +2605,24 @@ def long_uploads(uploads_id: str, cutoff: datetime | None = None) -> list[tuple[
     return None  # the page cap hit with pages left: far too many videos
 
 
+def shorts_count(uploads_id: str) -> int | None:
+    """How many Shorts the channel has: the size of its "Shorts" tab, the playlist "UUSH" + the rest of the id of its
+    uploads playlist ("UU..."), read in one call (one unit); 0 when it has none (a 404), None when the answer gives no
+    total. Network errors propagate."""
+    # ponytail: undocumented like UULF; should YouTube drop it, every channel reads as having no Shorts and the rule lets
+    # all through (log_spend() shouts when none is read and SHORTS_MISSING_ALARM are missing)
+    try:
+        response = api("playlistItems", part="id", playlistId="UUSH" + uploads_id[2:], maxResults=1)
+    except urllib.error.HTTPError as err:
+        if err.code == 404:
+            SHORTS_PLAYLISTS["missing"] += 1
+            return 0
+        raise
+    SHORTS_PLAYLISTS["read"] += 1
+    total = (response.get("pageInfo") or {}).get("totalResults")
+    return total if isinstance(total, int) else None
+
+
 def top_video(video_ids: list[str], ta: dict | None = None, white: list = ()) -> dict:
     """What the uploads say about their channel. {"ta": True} when any of them, whatever its length, hits the black
     list of TA: the channel is then out. Otherwise a dict with "white", the best rank on the white list over all the
@@ -2626,7 +2660,9 @@ def check_channel(ch: dict, cutoff: datetime, ta: dict | None, white: list) -> d
     MAX_AGE_DAYS old (see long_uploads). None when it does not fit: no long videos, MAX_VIDEOS or more of them, or an
     old channel whose first video is too old or undated. {"ta": True} when any long upload hits the black list of TA.
     Otherwise {"videos": how many long videos it has, "oldest": the date of the first of them as a stamp (None if none
-    is dated), "top": top_video's answer, "white": the better white rank of the channel and its long uploads}.
+    is dated), "top": top_video's answer, "white": the better white rank of the channel and its long uploads, "shorts":
+    shorts_count's answer, read only when there is a top video (else the channel is not saved, and it stays None); a
+    failure of that one call that is no refusal leaves it None too (fill_shorts reads it later), a refusal propagates}.
 
     Network errors propagate: each caller has its own policy for them.
     """
@@ -2641,8 +2677,52 @@ def check_channel(ch: dict, cutoff: datetime, ta: dict | None, white: list) -> d
     top = top_video([video_id for video_id, _ in uploads], ta, white)
     if top.get("ta"):
         return {"ta": True}
+    shorts = None
+    if "views" in top:
+        try:
+            shorts = shorts_count(ch["uploads"])
+        except NETWORK_ERRORS as err:
+            if is_refusal(err):
+                raise
     return {"videos": len(uploads), "oldest": stamp(min(dates).astimezone(timezone.utc)) if dates else None,
-            "top": top, "white": min(ch["white"], top["white"])}
+            "top": top, "white": min(ch["white"], top["white"]), "shorts": shorts}
+
+
+LATEST = ("SELECT s.* FROM snapshots s JOIN (SELECT channel_id, MAX(run_at) AS run_at FROM snapshots GROUP BY channel_id)"
+          " USING (channel_id, run_at)")  # each channel's newest snapshot, whichever run it is from
+
+
+def newest_run(con: sqlite3.Connection) -> datetime | None:
+    """The time of the newest run of the database; None when it has none."""
+    newest = con.execute("SELECT MAX(run_at) FROM runs").fetchone()[0]
+    return datetime.fromisoformat(newest) if newest else None
+
+
+def fill_shorts(con: sqlite3.Connection) -> int:
+    """Read the Shorts count (shorts_count, one unit) of each channel whose latest snapshot has none: the rows of before
+    2026-10-16, and those of the channels no run checks again, which would never get one. Each count goes into that
+    snapshot at once, so it is read once. A refusal (the day's units gone) or CRAWL_ERRORS_IN_A_ROW failures in a row stop
+    it; one failed channel is skipped. The rest wait for the next run. Returns how many it filled."""
+    rows = con.execute("SELECT run_at, channel_id FROM (%s) WHERE shorts IS NULL" % LATEST).fetchall()
+    filled = failed_in_a_row = 0
+    for run_at, channel_id in rows:
+        try:
+            shorts = shorts_count("UU" + channel_id[2:])  # the uploads playlist of channel UC... is UU...
+        except NETWORK_ERRORS as err:
+            failed_in_a_row += 1
+            if is_refusal(err) or failed_in_a_row >= CRAWL_ERRORS_IN_A_ROW:
+                log.warning("Шортсы: чтение остановлено (%s), прочитано у %d каналов из %d, остальные в следующий раз",
+                            error_reason(err), filled, len(rows))
+                return filled
+            continue
+        failed_in_a_row = 0
+        if shorts is not None:
+            with con:
+                con.execute("UPDATE snapshots SET shorts = ? WHERE run_at = ? AND channel_id = ?", (shorts, run_at, channel_id))
+            filled += 1
+    if rows:
+        log.info("Шортсы: прочитано у %d каналов из %d, у которых их числа не было", filled, len(rows))
+    return filled
 
 
 def featured_channels(channel_id: str) -> list[str]:
@@ -2889,10 +2969,11 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
                             added = con.execute(
                                 "INSERT OR IGNORE INTO snapshots (run_at, channel_id, url, subs, first_video_at,"
                                 " top_views, top_title, top_published_at, source, white, videos, oldest_at, median_views,"
-                                " channel_views, top_likes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                " channel_views, top_likes, shorts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                                 (run_at, ch["channel_id"], ch["url"], ch["subs"], stamp(ch["created"]), top["views"],
                                  top["title"], top["published_at"], url, white_title(white, rank), result["videos"],
-                                 result["oldest"], top.get("median"), ch.get("views"), top.get("likes"))).rowcount
+                                 result["oldest"], top.get("median"), ch.get("views"), top.get("likes"),
+                                 result["shorts"])).rowcount
                         saved += added
                         found_by[heat] += added
                         hot.add(ch["channel_id"])
@@ -3030,6 +3111,19 @@ def banned_test(entries):
     return lambda channel_id, link: channel_id in keys or channel_key(link) in keys
 
 
+def left_out(s: dict, as_of: datetime | None = None) -> bool:
+    """True for a channel whose latest snapshot `s` no channel tab shows (owner, 2026-10-16): more Shorts than
+    SHORTS_PER_VIDEO per long video, or old with more subscribers than its top video has views (the "*"): its subscribers
+    came from before, not from these videos. Old: created MAX_AGE_DAYS or more before `as_of` (the newest run of the
+    database), or before the run of `s` when that is later: a channel that no run checks again any more still ages. An
+    unknown count is no reason."""
+    many_shorts = s["shorts"] is not None and s["videos"] is not None and s["shorts"] > SHORTS_PER_VIDEO * s["videos"]
+    seen = datetime.fromisoformat(s["run_at"])
+    old_subs = (is_old(datetime.fromisoformat(s["first_video_at"]), max(seen, as_of) if as_of else seen)
+                and s["top_views"] is not None and s["top_views"] < s["subs"])
+    return many_shorts or old_subs
+
+
 def build_sheets(db: Path, white_order=(), *, now: datetime | None = None, phrases=(), blocked=None, banned=()) -> list:
     """The workbook as a list of sheets (the form write_xlsx and push_sheets take), read from the database `db`; it
     writes no file, so the sync can build from a copy of the database.
@@ -3039,7 +3133,8 @@ def build_sheets(db: Path, white_order=(), *, now: datetime | None = None, phras
     v4), and last "Справка", the help of every column. «Все каналы» holds EVERY channel's latest snapshot of all runs,
     whatever its age or video count, and each ANOMALY_TAB the part of them that fits its rules (a channel that the newest
     run did not check stays, as it was last seen; MAX_RUN_SHEETS does not limit them), each worked out against its own
-    run's time, and all of them leave out the channels of the black list of channels (`banned`, its raw entries).
+    run's time, and all of them leave out the channels of the black list of channels (`banned`, its raw entries) and those
+    that left_out takes out; the run sheets keep every row.
     A sheet lists the channels of the white list first, in the order of `white_order` (the tag titles, the most
     important first; a channel whose tag is not there, or that has none, comes after them all), then by score. The age
     is the tab's: an old channel's counts from its first long video. A database with no run and no snapshot has no tabs.
@@ -3092,10 +3187,9 @@ def build_sheets(db: Path, white_order=(), *, now: datetime | None = None, phras
             runs.append((name, [*ANOMALY_WIDTHS, 10],
                          [RUN_HEAD,
                           *([*anomaly_row(s), ", ".join(str(n + 1) for n in s["tabs"])] for s in snapshots)]))
-        latest = fill([dict(r) for r in con.execute(  # each channel's newest snapshot, whichever run it is from
-            "SELECT s.* FROM snapshots s JOIN (SELECT channel_id, MAX(run_at) AS run_at FROM snapshots GROUP BY channel_id)"
-            " USING (channel_id, run_at)")])
-        kept = [s for s in latest if not is_banned(s["channel_id"], s["url"])]  # fill() has sorted them
+        latest = fill([dict(r) for r in con.execute(LATEST)])
+        as_of = newest_run(con)
+        kept = [s for s in latest if not is_banned(s["channel_id"], s["url"]) and not left_out(s, as_of)]  # fill() has sorted them
         tabs = [(ALL_TAB[1], ANOMALY_WIDTHS, [ANOMALY_HEAD, *map(anomaly_row, kept)]),
                 *((tab_name, ANOMALY_WIDTHS, [ANOMALY_HEAD, *(anomaly_row(s) for s in kept if n in s["tabs"])])
                   for n, (_, tab_name, _, _) in enumerate(ANOMALY_TABS))] if names or latest else []
@@ -3120,13 +3214,15 @@ def write_table(folder: Path, push: bool = False, white_order=(), *, now: dateti
 
 
 def tab_counts(con: sqlite3.Connection, run_at: str) -> list[int]:
-    """How many snapshots of the run each of the ANOMALY_TABS holds."""
+    """How many snapshots of the run each of the ANOMALY_TABS shows: left_out's channels are on none."""
     run_time = datetime.fromisoformat(run_at)
     counts = [0] * len(ANOMALY_TABS)
-    rows = con.execute("SELECT first_video_at, videos FROM snapshots WHERE run_at = ?", (run_at,))
-    for first_video_at, videos in rows:
-        for n in tabs_of(datetime.fromisoformat(first_video_at), videos, run_time):
-            counts[n] += 1
+    columns = ("run_at", "first_video_at", "videos", "shorts", "top_views", "subs")
+    for row in con.execute("SELECT %s FROM snapshots WHERE run_at = ?" % ", ".join(columns), (run_at,)).fetchall():
+        s = dict(zip(columns, row))
+        if not left_out(s):
+            for n in tabs_of(datetime.fromisoformat(s["first_video_at"]), s["videos"], run_time):
+                counts[n] += 1
     return counts
 
 
@@ -3373,7 +3469,8 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
                 source = FROM_SEARCH if cid in found_channels else known.get(cid, FROM_SEARCH)
                 snapshots.append((stamp(now), cid, ch["url"], ch["subs"], stamp(ch["created"]), top["views"],
                                   top["title"], top["published_at"], source, white_title(white, result["white"]),
-                                  result["videos"], result["oldest"], top.get("median"), ch.get("views"), top.get("likes")))
+                                  result["videos"], result["oldest"], top.get("median"), ch.get("views"), top.get("likes"),
+                                  result["shorts"]))
 
         for v in qualified.values():
             if v["channel_id"] in ta_channels:
@@ -3411,8 +3508,8 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
         with con:
             con.execute("INSERT INTO runs (run_at, complete) VALUES (?, ?)", (stamp(now), int(complete)))
             con.executemany("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views, top_title,"
-                            " top_published_at, source, white, videos, oldest_at, median_views, channel_views, top_likes)"
-                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", snapshots)
+                            " top_published_at, source, white, videos, oldest_at, median_views, channel_views, top_likes, shorts)"
+                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", snapshots)
             con.executemany("INSERT INTO funnel (" + ", ".join(FUNNEL_COLUMNS) + ") VALUES (" +
                             ", ".join("?" for _ in FUNNEL_COLUMNS) + ")", funnel)
             con.executemany("INSERT OR REPLACE INTO video_views (run_at, video_id, age, views, full) VALUES (?, ?, ?, ?, ?)",
@@ -3442,6 +3539,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
                  ", ".join("%s (случайно в %.0f%%)" % (k, 100 * p) for k, p in flagged.items()) or "нет")
         if video_ids or not quota_hit:
             (folder / "last_ok.txt").write_text(stamp(now), encoding="utf-8")
+        fill_shorts(con)  # before the crawl, which spends whatever units are left
         crawled, crawl_credit = 0, Counter()
         seeds = [(ch["channel_id"], ch["url"], ranks.get(ch["channel_id"], ch["white"]), ch["created"] > cutoff,
                   tuple(roots.get(ch["channel_id"], ())))
@@ -3618,16 +3716,51 @@ def run_on_new_code() -> None:
 def start_sync() -> None:
     """Start the sync (finder.py --sync, see sync_main) beside this run, on its data folder, in a session of its own: it
     outlives the run and writes every channel the run finds to the Sheet within minutes, not only at the end of the run.
-    A sync already running keeps going (the new one finds sync.lock taken and exits). No Sheet in .env, no sync; a
-    failed start is a warning, never the end of the run."""
+    A sync already running keeps going (the new one finds sync.lock taken and exits), unless stop_old_sync stops it first
+    (one that does not follow SYNC_BRANCH). No Sheet in .env, no sync; a failed start is a warning, never the end of the run."""
     if not (SHEETS_URL and SHEETS_TOKEN):
         return
+    stop_old_sync()
     try:
         env = {"TZ": SYNC_TZ, **os.environ, "FINDER_HOME": str(BASE), "FINDER_SYNC_UPDATE": "1"}  # UTC on a cloud machine: the Sheet's dates are Hanoi's; the sync follows SYNC_BRANCH
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--sync"], env=env,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as err:
         log.warning("Синхронизация с таблицей не запустилась (%s): таблица получит данные только в конце прогона", err)
+
+
+def stop_old_sync() -> None:
+    """Stop a sync of this data folder that does not follow SYNC_BRANCH (its state names no "code": started without
+    FINDER_SYNC_UPDATE, or before 2026-10-16), so that start_sync puts the current code in its place: an old sync pushes
+    its own table over this code's (it does not hide what left_out hides) and alarms about the channels it then misses.
+    SIGTERM ends it after its cycle; one that still holds the lock SYNC_STOP_WAIT seconds later is killed. A sync that
+    follows the branch moves to new code itself and is left alone. Unix only (no fcntl: nothing to do); never raises."""
+    try:
+        lock = sync_lock(BASE)
+    except (ImportError, OSError):
+        return
+    if lock is not None:  # no sync runs
+        lock.close()
+        return
+    if read_sync_state(BASE).get("code"):
+        return
+    log.info("Синхронизация идёт на коде, который сам не обновляется: останавливаю её, запущу на новом")
+    # ponytail: pkill -f takes every "finder.py --sync" of the machine, not only this folder's; one data folder per machine today
+    for how, wait in (("-TERM", SYNC_STOP_WAIT), ("-KILL", 10)):
+        try:
+            subprocess.run(["pkill", how, "-f", "finder[.]py --sync"], capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return
+        for _ in range(wait):
+            try:
+                lock = sync_lock(BASE)
+            except OSError:
+                return
+            if lock is not None:
+                lock.close()
+                return
+            time.sleep(1)
+    log.warning("Старая синхронизация не остановилась: новая не запустится, пока она держит замок %s", BASE / SYNC_LOCK)
 
 
 class SyncSkip(Exception):
@@ -3852,6 +3985,7 @@ def sync_status_sheet(state: dict) -> tuple:
             ["Каналов в таблице", number("channels_in_sheet")],
             ["Из них на вкладках «Аномалии 1–4»", number("channels_in_tabs")],
             ["В чёрном списке каналов (не показаны)", number("banned")],
+            ["Отсеяны правилами: шортсы, старые со «*» (не показаны)", number("left_out")],
             ["Прогон", "идёт" if state.get("finder_running") else "не идёт"],
             ["Следующая отметка не позже", when(state.get("next_expected_by"))]]
     return SYNC_TAB, SYNC_WIDTHS, rows
@@ -3965,6 +4099,8 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
     with closing(sqlite3.connect(copy)) as con, con:
         prepare(con)  # on the copy only: the run's database is never written
         stored = con.execute("SELECT DISTINCT channel_id, url FROM snapshots").fetchall()
+        con.row_factory = sqlite3.Row
+        latest, as_of = [dict(r) for r in con.execute(LATEST)], newest_run(con)
     channels = {channel_id for channel_id, _ in stored}
     if not channels:  # nothing to show, and the build below needs the tabs: never push an empty table over the Sheet
         raise SyncAlarm("в базе нет ни одного канала: выгружать нечего (база пуста или потеряла историю)")
@@ -3983,9 +4119,11 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
     if ALL_TAB[1] not in payload:  # the main check must not go blind because the owner's file lists no columns for the tab
         raise SyncAlarm("в выгрузке нет вкладки «%s»: в %s для неё нет одобренных колонок" % (ALL_TAB[1], SHEET_COLUMNS.name))
     banned = banned_test(lists["channels"])
+    banned_count = len({c for c, u in stored if banned(c, u)})
     new.update(channels_in_db=len(channels), channels_in_sheet=len(payload[ALL_TAB[1]]),
                channels_in_tabs=len(set().union(*(links for name, links in payload.items() if name != ALL_TAB[1]))),
-               banned=len({c for c, u in stored if banned(c, u)}))
+               banned=banned_count,  # ponytail: over every url a channel ever had, while the tabs ban by the latest one
+               left_out=sum(left_out(s, as_of) and not banned(s["channel_id"], s["url"]) for s in latest))  # a banned one counts there only
     def read():
         """read_sheet; an unreadable Sheet is a SyncSkip until SYNC_READ_STRIKES cycles in a row could not read it."""
         try:
@@ -4046,11 +4184,15 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
     gone = {body["key"]: payload[body["name"]] - sheet.get(body["name"], set()) for body in bodies
             if body["name"] in payload and body["key"] not in refused}  # the channels of a tab the Sheet lacks
     gone = {key: links for key, links in gone.items() if links}
+    # a channel tab that holds a channel the payload has not (the push of a run on older code, a black-listed channel the
+    # write did not clear) is written again, without an alarm: lost_history above has made sure the database knows it
+    extra = {body["key"] for body in bodies if body["name"] in payload and body["key"] not in refused
+             and sheet.get(body["name"], set()) - payload[body["name"]]}
     stuck = {body["key"] for body, _ in unanswered}
     for key in hashes:
         if key in refused or key in short:  # a short tab was counted above
             continue
-        if key in gone or key in stuck:
+        if key in gone or key in stuck or key in extra:
             dirty[key] = dirty.get(key, 0) + 1
         else:
             dirty.pop(key, None)
@@ -4093,6 +4235,9 @@ def sync_cycle(folder: Path, now: datetime | None = None) -> bool:
     running = finder_running()
     new = {**old, "target": target, "checked_at": now.isoformat(timespec="seconds"), "finder_running": running,
            "next_expected_by": next_expected(now, running).isoformat(timespec="seconds")}
+    new.pop("code", None)  # a sync that does not follow the branch says so by naming none (see stop_old_sync)
+    if SYNC_CODE:
+        new["code"] = SYNC_CODE
     try:
         sync_check(folder, now, old, new)
         message = ""
@@ -4133,7 +4278,7 @@ def sync_main(once: bool) -> None:
     """--sync-once (one cycle; exit 0 = OK, 2 = alarm) and --sync (a cycle every SYNC_EVERY seconds until SIGTERM).
     Needs SHEETS_WEBHOOK_URL and SHEETS_WEBHOOK_TOKEN in .env, not YT_API_KEY; logs to sync.log. One instance per data
     folder: a second one logs a line and exits 0."""
-    global SHEETS_URL, SHEETS_TOKEN, SHEET_ID
+    global SHEETS_URL, SHEETS_TOKEN, SHEET_ID, SYNC_CODE
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         handlers=[logging.FileHandler(BASE / SYNC_LOG, encoding="utf-8"), logging.StreamHandler()])
     lock = sync_lock(BASE)
@@ -4156,6 +4301,7 @@ def sync_main(once: bool) -> None:
         signal.signal(signal.SIGTERM, lambda signum, frame: stop.set())
         updating = os.environ.get("FINDER_SYNC_UPDATE") == "1"  # set by start_sync and cloud/ensure_sync.sh: follow SYNC_BRANCH
         started = code_head(CODE_DIR) if updating else ""
+        SYNC_CODE = started
         log.info("Синхронизация запущена: проверка раз в %d с, журнал %s%s", SYNC_EVERY, BASE / SYNC_LOG,
                  ", код %s" % started[:7] if started else "")
         looked = time.monotonic()
@@ -4209,6 +4355,10 @@ def log_spend() -> None:
         log.error("YouTube, похоже, убрал плейлисты длинных видео (UULF): не прочитан ни один, не найдено %d. "
                   "Все каналы теперь выглядят как «без длинных видео»: проверьте long_uploads() в finder.py",
                   LONG_PLAYLISTS["missing"])
+    if not SHORTS_PLAYLISTS["read"] and SHORTS_PLAYLISTS["missing"] >= SHORTS_MISSING_ALARM:  # the same for the Shorts tab
+        log.error("YouTube, похоже, убрал плейлисты Shorts (UUSH): не прочитан ни один, не найдено %d. Все каналы теперь "
+                  "выглядят как «без Shorts», и правило «много шортсов» никого не убирает: проверьте shorts_count() в finder.py",
+                  SHORTS_PLAYLISTS["missing"])
     if REFUSALS:  # said once when it happened; said again here, where the owner reads last
         log.error("Были отказы API за этот запуск (%d): %s", len(REFUSALS), "; ".join(REFUSALS))
 

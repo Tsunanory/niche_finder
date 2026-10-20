@@ -42,16 +42,18 @@ def url(letter):
     return "https://www.youtube.com/channel/" + cid(letter)
 
 
-def add_snapshot(con, at, letter, *, link=None, subs=2500, age=20, videos=1, old=False):
+def add_snapshot(con, at, letter, *, link=None, subs=2500, age=20, videos=1, old=False, top=90000, shorts=None, created=None):
     """One snapshot of channel `letter` in the run `at`. A young channel was created `age` days before the run; an
-    old one 200 days before it and its first long video `age` days before it."""
+    old one 200 days before it and its first long video `age` days before it; `created` (days before the run) overrides
+    both. `top`: the views of its top video (more than its subscribers: no "*"); `shorts`: its Shorts (None: unknown)."""
     run_at = finder.stamp(at)
     con.execute("INSERT OR IGNORE INTO runs (run_at, complete) VALUES (?, 1)", (run_at,))
-    created = finder.stamp(at - timedelta(days=200 if old else age))
+    created = finder.stamp(at - timedelta(days=created if created is not None else 200 if old else age))
     first_long = finder.stamp(at - timedelta(days=age))
     con.execute("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views, top_title,"
-                " top_published_at, source, white, videos, oldest_at) VALUES (?, ?, ?, ?, ?, 900, 't', ?, ?, NULL, ?, ?)",
-                (run_at, cid(letter), link or url(letter), subs, created, first_long, finder.FROM_SEARCH, videos, first_long))
+                " top_published_at, source, white, videos, oldest_at, shorts) VALUES (?, ?, ?, ?, ?, ?, 't', ?, ?, NULL, ?, ?, ?)",
+                (run_at, cid(letter), link or url(letter), subs, created, top, first_long, finder.FROM_SEARCH, videos,
+                 first_long, shorts))
 
 
 def make_db(path, *snapshots):
@@ -237,6 +239,13 @@ class AllChannelsTabTest(unittest.TestCase):
         self.assertEqual(finder.TAB_GROUPS["all"], "anomalies")
         self.assertEqual(finder.HELP_TITLES["anomalies"], "Все каналы, Аномалии 1–4")
 
+    def test_the_help_tells_the_owners_rules(self):
+        self.assertIn("SHORTS_PER_VIDEO", " ".join(finder.COLUMN_HELP["anomalies"]["Всего видео"]))
+        self.assertIn("90", finder.COLUMN_HELP["anomalies"]["*"][1])
+        self.assertIn("SHORTS_PER_VIDEO", finder.COLUMN_HELP["help"]["Вкладка"][1])
+        self.assertIn("Отсеяны правилами: шортсы, старые со «*» (не показаны)", finder.COLUMN_HELP["sync"]["Что"][1])
+        self.assertIn("left_out", finder.__doc__)
+
     def test_the_help_says_what_each_kind_of_tab_holds(self):
         everything = " ".join(finder.COLUMN_HELP["anomalies"]["Всего видео"])
         self.assertIn("«Все каналы»", everything)
@@ -251,6 +260,83 @@ class AllChannelsTabTest(unittest.TestCase):
             with mock.patch.object(finder, "write_xlsx") as write_xlsx:
                 finder.write_table(folder, now=NOW)
             self.assertEqual(write_xlsx.call_args.args[1][write_xlsx.call_args.args[2]][0], ALL)
+
+
+class LeftOutTest(unittest.TestCase):
+    """The owner's rules of 2026-10-16: a channel with more Shorts than long videos, and an old channel (created 90 or more
+    days ago) with more subscribers than its top video has views (the "*"), are on no channel tab; the run sheets keep them."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Path(self.tmp.name) / "finder.db"
+
+    def shown(self, *snapshots):
+        """The links on «Все каналы» and on the four tabs, and the links of the newest run sheet."""
+        make_db(self.db, *snapshots)
+        sheets = finder.build_sheets(self.db, now=NOW)
+        tabs = {name: set(urls_of(rows)) for name, _, rows in sheets[2:7]}
+        return tabs, set(urls_of(sheets[7][2]))
+
+    def test_an_old_channel_with_the_star_is_on_no_tab_but_stays_on_its_run_sheet(self):
+        tabs, run = self.shown((NOW, "S", {"old": True, "subs": 5000, "top": 4999}),  # more subscribers than top views
+                               (NOW, "K", {"old": True, "subs": 5000, "top": 5000}))  # as many: no star, it stays
+        self.assertEqual(tabs[ALL], {url("K")})
+        self.assertEqual(tabs["Аномалии 3"], {url("K")})
+        self.assertEqual(tabs["Аномалии 4"], {url("K")})
+        self.assertEqual(run, {url("S"), url("K")})
+
+    def test_a_young_channel_with_the_star_stays(self):
+        tabs, _ = self.shown((NOW, "Y", {"age": 89, "subs": 5000, "top": 100}))
+        self.assertEqual(tabs[ALL], {url("Y")})
+        self.assertEqual(tabs["Аномалии 1"], {url("Y")})
+
+    def test_old_is_counted_at_the_newest_run_so_a_channel_no_run_checks_again_still_ages(self):
+        """Z was 85 days old at its last check, 10 days before the newest run: 95 then, so old, and out."""
+        tabs, _ = self.shown((NOW - timedelta(days=10), "Z", {"age": 85, "subs": 5000, "top": 100}),
+                             (NOW - timedelta(days=10), "W", {"age": 79, "subs": 5000, "top": 100}),  # 89 at the newest run
+                             (NOW, "K", {}))  # the newest run
+        self.assertEqual(tabs[ALL], {url("W"), url("K")})
+
+    def test_without_a_later_run_the_age_is_the_snapshots_own(self):
+        tabs, _ = self.shown((NOW - timedelta(days=10), "Z", {"age": 85, "subs": 5000, "top": 100}),
+                             (NOW - timedelta(days=10), "Q", {"created": 90, "subs": 5000, "top": 100}))
+        self.assertEqual(tabs[ALL], {url("Z")})
+        self.assertEqual(tabs["Аномалии 1"], {url("Z")})
+
+    def test_a_channel_without_top_views_has_no_star_and_stays(self):
+        tabs, _ = self.shown((NOW, "N", {"old": True, "subs": 5000, "top": None}))
+        self.assertEqual(tabs[ALL], {url("N")})
+
+    def test_more_shorts_than_long_videos_is_on_no_tab_and_as_many_or_unknown_stays(self):
+        tabs, run = self.shown((NOW, "M", {"videos": 10, "shorts": 11}),
+                               (NOW, "E", {"videos": 10, "shorts": 10}),
+                               (NOW, "U", {"videos": 10, "shorts": None}),  # not read yet
+                               (NOW, "O", {"videos": 10, "shorts": 50, "old": True}))
+        self.assertEqual(tabs[ALL], {url("E"), url("U")})
+        self.assertEqual(tabs["Аномалии 1"], {url("E"), url("U")})
+        self.assertEqual(run, {url(letter) for letter in "MEUO"})
+
+    def test_the_shorts_rule_holds_on_every_tab(self):
+        tabs, _ = self.shown((NOW, "M", {"videos": 40, "shorts": 41}),             # young, 40 videos: tab 2
+                             (NOW, "O", {"videos": 10, "shorts": 11, "old": True}),  # old: tabs 3 and 4
+                             (NOW, "K", {"videos": 40, "shorts": 40, "old": True}))
+        self.assertEqual({name: links for name, links in tabs.items()},
+                         {ALL: {url("K")}, "Аномалии 1": set(), "Аномалии 2": set(), "Аномалии 3": set(), "Аномалии 4": {url("K")}})
+
+    def test_the_share_of_shorts_is_a_setting(self):
+        with mock.patch.object(finder, "SHORTS_PER_VIDEO", 2):
+            tabs, _ = self.shown((NOW, "M", {"videos": 10, "shorts": 21}), (NOW, "E", {"videos": 10, "shorts": 20}))
+        self.assertEqual(tabs[ALL], {url("E")})
+
+    def test_shorts_without_a_count_of_long_videos_are_no_reason(self):
+        tabs, _ = self.shown((NOW, "N", {"videos": None, "shorts": 5}))  # a row of before v4 that fill_shorts gave a count
+        self.assertEqual(tabs[ALL], {url("N")})
+
+    def test_the_rules_read_the_latest_snapshot(self):
+        tabs, _ = self.shown((NOW - timedelta(days=1), "A", {"videos": 10, "shorts": 30}),
+                             (NOW, "A", {"videos": 10, "shorts": 3}))  # it deleted its Shorts: back
+        self.assertEqual(tabs[ALL], {url("A")})
 
 
 class BuildWithoutWritingTest(unittest.TestCase):
@@ -471,6 +557,57 @@ class StartSyncTest(unittest.TestCase):
             with mock.patch.dict(os.environ, environ, clear=True), mock.patch.object(finder.subprocess, "Popen") as popen:
                 finder.start_sync()
             self.assertEqual(popen.call_args.kwargs["env"]["TZ"], zone)
+
+    def held(self, state):
+        """The sync lock held by a running sync whose state file says `state`; returns the mocks of pkill and sync_lock."""
+        (finder.BASE / "sync").mkdir()
+        (finder.BASE / "sync" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        lock = mock.Mock(side_effect=[None, None, mock.Mock()])  # held, held after the first look, free
+        for name, value in (("sync_lock", lock), ("SYNC_STOP_WAIT", 5)):
+            patcher = mock.patch.object(finder, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for target in (mock.patch.object(finder.time, "sleep"),):
+            target.start()
+            self.addCleanup(target.stop)
+        return lock
+
+    def test_a_running_sync_that_does_not_follow_the_branch_is_stopped_before_the_start(self):
+        self.held({"state": "OK"})  # no "code": started before 2026-10-16, or without FINDER_SYNC_UPDATE
+        with mock.patch.object(finder.subprocess, "run") as run, mock.patch.object(finder.subprocess, "Popen") as popen, \
+                self.assertLogs("finder", level="INFO"):
+            finder.start_sync()
+        self.assertEqual(run.call_args_list[0].args[0], ["pkill", "-TERM", "-f", "finder[.]py --sync"])
+        self.assertEqual(len(run.call_args_list), 1)  # it let go of the lock: no KILL
+        popen.assert_called_once()
+
+    def test_one_that_keeps_the_lock_is_killed(self):
+        lock = self.held({})
+        lock.side_effect = [None] + [None] * 5 + [mock.Mock()]  # held through the whole wait after TERM
+        with mock.patch.object(finder.subprocess, "run") as run, mock.patch.object(finder.subprocess, "Popen"), \
+                self.assertLogs("finder", level="INFO"):
+            finder.start_sync()
+        self.assertEqual([c.args[0][1] for c in run.call_args_list], ["-TERM", "-KILL"])
+
+    def test_a_sync_that_follows_the_branch_or_none_at_all_is_left_alone(self):
+        self.held({"state": "OK", "code": "a273582"})
+        with mock.patch.object(finder.subprocess, "run") as run, mock.patch.object(finder.subprocess, "Popen") as popen:
+            finder.start_sync()
+        run.assert_not_called()
+        popen.assert_called_once()
+        free = mock.Mock()
+        with mock.patch.object(finder, "sync_lock", return_value=free), mock.patch.object(finder.subprocess, "run") as run, \
+                mock.patch.object(finder.subprocess, "Popen"):
+            finder.start_sync()
+        run.assert_not_called()
+        free.close.assert_called_once()  # the look took the lock: it gives it back for the sync it starts
+
+    def test_where_there_is_no_fcntl_nothing_is_stopped(self):
+        with mock.patch.object(finder, "sync_lock", side_effect=ImportError("fcntl")), \
+                mock.patch.object(finder.subprocess, "run") as run, mock.patch.object(finder.subprocess, "Popen") as popen:
+            finder.start_sync()
+        run.assert_not_called()
+        popen.assert_called_once()
 
     def test_without_a_sheet_nothing_is_started(self):
         with mock.patch.object(finder, "SHEETS_URL", None), mock.patch.object(finder.subprocess, "Popen") as popen:
@@ -842,7 +979,8 @@ class SyncOkTest(SyncCase):
                          ("Синхронизация", "replace", ["Что", "Значение"], ["@", "@"], finder.SYNC_WIDTHS))
         self.assertEqual([r[0] for r in sync["rows"][1:]],
                          ["Состояние", "Проверено", "Последняя удачная выгрузка", "Каналов в базе", "Каналов в таблице",
-                          "Из них на вкладках «Аномалии 1–4»", "В чёрном списке каналов (не показаны)", "Прогон",
+                          "Из них на вкладках «Аномалии 1–4»", "В чёрном списке каналов (не показаны)",
+                          "Отсеяны правилами: шортсы, старые со «*» (не показаны)", "Прогон",
                           "Следующая отметка не позже"])
         self.assertEqual(len(sync["notes"]), 2)
         self.assertTrue(all(len(r) == 2 for r in sync["rows"]))
@@ -994,6 +1132,52 @@ class SyncOkTest(SyncCase):
                           status["В чёрном списке каналов (не показаны)"]), ("5", "4", "2", "1"))
         self.assertNotIn("Каналов на вкладках", status)
         self.assertNotIn("Не показаны правилами вкладок", status)
+
+    def test_the_status_counts_the_channels_the_owners_rules_leave_out(self):
+        self.add_channels("M", shorts=99)                            # more Shorts than long videos
+        self.add_channels("S", old=True, subs=5000, top=10)          # old with the "*"
+        self.add_channels("X", old=True, subs=5000, top=10)          # and on the black list too: counted there only
+        self.lists["channels"] = [cid("X")]
+        self.assertTrue(self.cycle())
+        state = self.state()
+        self.assertEqual((state["channels_in_db"], state["channels_in_sheet"], state["banned"], state["left_out"]),
+                         (5, 2, 1, 2))
+        status = status_of(self.sheet.calls[-1])
+        self.assertEqual(status["Отсеяны правилами: шортсы, старые со «*» (не показаны)"], "2")
+        self.assertEqual(self.sheet.tabs[ALL], {url("A").casefold(), url("B").casefold()})
+
+    def test_the_count_of_the_rules_is_taken_from_the_latest_snapshots_not_by_subtraction(self):
+        """H's black-listed handle is of an older snapshot: H is on the Sheet, the black list count still takes it."""
+        make_db(self.folder / "finder.db", (NOW - timedelta(days=5), "H", {"link": "https://www.youtube.com/@oldhandle"}))
+        self.add_channels("H", link="https://www.youtube.com/@newhandle")
+        self.add_channels("M", shorts=99)
+        self.lists["channels"] = ["@oldhandle"]
+        self.assertTrue(self.cycle())
+        state = self.state()
+        self.assertIn("https://www.youtube.com/@newhandle", self.sheet.tabs[ALL])
+        self.assertEqual((state["channels_in_db"], state["channels_in_sheet"], state["left_out"]), (4, 3, 1))
+
+    def test_a_channel_tab_that_holds_a_channel_the_table_hides_is_written_again_without_an_alarm(self):
+        """The push of a run on older code puts the hidden channels back: the next cycle takes them out again."""
+        self.add_channels("S", old=True, subs=5000, top=10)
+        self.assertTrue(self.cycle())
+        stray = url("S").casefold()
+        for name in (ALL, "Аномалии 3", "Аномалии 4"):
+            self.sheet.tabs[name].add(stray)
+        since = len(self.sheet.calls)
+        self.assertTrue(self.cycle(minutes=2))  # it sees them: OK, the tabs are marked
+        self.assertTrue(self.cycle(minutes=4))  # and written again
+        self.assertEqual(sorted(set(self.written(since))), ["all", "anomalies_3", "anomalies_4"])
+        self.assertNotIn(stray, set().union(*self.sheet.tabs.values()))
+        self.assertTrue(self.cycle(minutes=6))
+        self.assertEqual(self.state()["dirty"], {})
+
+    def test_the_state_names_the_code_of_a_sync_that_follows_the_branch_and_none_otherwise(self):
+        with mock.patch.object(finder, "SYNC_CODE", "a273582"):
+            self.cycle()
+        self.assertEqual(self.state()["code"], "a273582")
+        self.cycle(minutes=2)  # the same folder, a sync that does not follow the branch
+        self.assertNotIn("code", self.state())
 
     def test_an_old_state_file_loses_the_field_the_new_ones_replace(self):
         self.cycle()

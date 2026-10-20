@@ -43,7 +43,7 @@ class CrawlStopsTest(tf.RunCase):
                         mock.patch.object(finder.urllib.request, "urlopen", self.urlopen)):
             patcher.start()
             self.addCleanup(patcher.stop)
-        for state in (finder.CALLS, finder.REFUSALS, finder.RETRIED):  # module state: api() fills it
+        for state in (finder.CALLS, finder.REFUSALS, finder.RETRIED, finder.SHORTS_PLAYLISTS):  # module state: api() and shorts_count fill it
             state.clear()
             self.addCleanup(state.clear)
         self.fake = tf.FakeAPI(search={("t", None): tf.search_page(["u_seed"])})

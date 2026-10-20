@@ -357,7 +357,7 @@ class FakeAPI:
         self.search = search or {}        # (q, pageToken or None) -> response
         self.videos = videos or {}        # video id -> videos.list item
         self.channels = channels or {}    # channel id -> channels.list item
-        self.playlists = playlists or {}  # (long-form playlistId "UULF...", pageToken or None) -> response (see page())
+        self.playlists = playlists or {}  # (playlistId "UULF..." or "UUSH...", pageToken or None) -> response (see page()); a Shorts one not given: 404
         self.sections = sections or {}    # channel id -> the ids it features, or ("error", code, reason); none: no sections
         self.handles = handles or {}      # casefolded "@handle" -> the channel id, or ("error", code, reason); none: not found
         self.owned = owned or {}          # channel id -> {its playlist id: the channel ids owning its videos}; none: no playlists
@@ -393,6 +393,9 @@ class FakeAPI:
         elif endpoint == "playlistItems" and params.get("part") == "snippet":  # a playlist's videos and their owners
             owners = next(o for lists in self.owned.values() for pid, o in lists.items() if pid == params["playlistId"])
             resp = {"items": [{"snippet": {"videoOwnerChannelId": c}} for c in owners]}
+        elif endpoint == "playlistItems" and params["playlistId"].startswith("UUSH") \
+                and (params["playlistId"], params.get("pageToken")) not in self.playlists:
+            resp = ("error", 404, "playlistNotFound")  # the Shorts tab of a channel without Shorts, as YouTube answers
         elif endpoint == "playlistItems":
             resp = self.playlists[(params["playlistId"], params.get("pageToken"))]
         elif endpoint == "channelSections":
@@ -413,7 +416,10 @@ class FakeAPI:
         return ids
 
     def playlists_requested(self):
-        return [p["playlistId"] for ep, p in self.calls if ep == "playlistItems"]
+        return [p["playlistId"] for ep, p in self.calls if ep == "playlistItems" and not p["playlistId"].startswith("UUSH")]
+
+    def shorts_requested(self):
+        return [p["playlistId"] for ep, p in self.calls if ep == "playlistItems" and p["playlistId"].startswith("UUSH")]
 
     def sections_requested(self):
         return [p["channelId"] for ep, p in self.calls if ep == "channelSections"]
@@ -1230,13 +1236,66 @@ def candidate(name, age, white=3):
             "uploads": "UU_" + name, "url": url("C_" + name), "white": white, "music": True}
 
 
+def shorts_page(total):
+    """A Shorts playlist's first page (maxResults=1) of a channel with `total` Shorts."""
+    return {"items": [{"id": "s"}], "pageInfo": {"totalResults": total, "resultsPerPage": 1}}
+
+
+class ShortsCountTest(unittest.TestCase):
+    """shorts_count: the size of the channel's "Shorts" tab, the playlist "UUSH" + the rest of its uploads id."""
+
+    def setUp(self):
+        finder.SHORTS_PLAYLISTS.clear()  # module state: it must not leak into or out of a test
+        self.addCleanup(finder.SHORTS_PLAYLISTS.clear)
+
+    def count(self, fake, uploads="UU_x"):
+        with mock.patch.object(finder, "api", fake):
+            return finder.shorts_count(uploads)
+
+    def test_it_is_the_total_of_the_shorts_playlist_read_in_one_call(self):
+        fake = FakeAPI(playlists={("UUSH_x", None): shorts_page(216)})
+        self.assertEqual(self.count(fake), 216)
+        self.assertEqual(fake.calls, [("playlistItems", {"part": "id", "playlistId": "UUSH_x", "maxResults": 1})])
+
+    def test_no_shorts_tab_is_zero(self):
+        self.assertEqual(self.count(FakeAPI()), 0)  # a 404
+
+    def test_it_counts_the_playlists_it_read_and_those_it_did_not_find(self):
+        self.count(FakeAPI(playlists={("UUSH_x", None): shorts_page(3)}))
+        self.count(FakeAPI())
+        self.count(FakeAPI())
+        self.assertEqual(finder.SHORTS_PLAYLISTS, {"read": 1, "missing": 2})
+
+    def test_the_end_of_the_run_shouts_when_no_shorts_playlist_was_found_at_all(self):
+        for counts, shouts in (({"missing": finder.SHORTS_MISSING_ALARM}, True),
+                               ({"missing": finder.SHORTS_MISSING_ALARM - 1}, False),  # a run of few channels, most without Shorts
+                               ({"missing": 500, "read": 1}, False)):
+            with self.subTest(counts=counts):
+                finder.SHORTS_PLAYLISTS.clear()
+                finder.SHORTS_PLAYLISTS.update(counts)
+                with Records() as logs:
+                    finder.log_spend()
+                errors = [text for level, text in logs.lines if level == logging.ERROR and "UUSH" in text]
+                self.assertEqual(bool(errors), shouts)
+
+    def test_an_answer_without_a_total_is_unknown(self):
+        for answer in ({"items": []}, {"items": [], "pageInfo": {}}, {"pageInfo": {"totalResults": "7"}}):
+            with self.subTest(answer=answer):
+                self.assertIsNone(self.count(FakeAPI(playlists={("UUSH_x", None): answer})))
+
+    def test_other_errors_propagate(self):
+        with self.assertRaises(urllib.error.HTTPError):
+            self.count(FakeAPI(playlists={("UUSH_x", None): ("error", 503, "backendError")}))
+
+
 class CheckChannelTest(unittest.TestCase):
     """check_channel: the one check of a candidate that the search stage and the crawl share."""
     CUTOFF = NOW - timedelta(days=90)
 
     def setUp(self):
-        finder.LONG_PLAYLISTS.clear()
-        self.addCleanup(finder.LONG_PLAYLISTS.clear)
+        for counter in (finder.LONG_PLAYLISTS, finder.SHORTS_PLAYLISTS):
+            counter.clear()
+            self.addCleanup(counter.clear)
 
     @staticmethod
     def world(name, playlist, **videos):
@@ -1253,9 +1312,10 @@ class CheckChannelTest(unittest.TestCase):
     def test_a_young_channel_is_read_without_a_cutoff_and_gives_count_oldest_top_and_rank(self):
         fake = self.world("x", page([ago(5), ago(200)], ids=["u1", "u2"]))  # a young channel may show old re-uploads
         result = self.check(fake, candidate("x", 10))
-        self.assertEqual(result, {"videos": 2, "oldest": finder.stamp(datetime.fromisoformat(ago(200))), "white": 3,
+        self.assertEqual(result, {"videos": 2, "oldest": finder.stamp(datetime.fromisoformat(ago(200))), "white": 3, "shorts": 0,
                                   "top": {"title": "Top", "views": 50, "published_at": "2026-10-06T12:00:00Z", "median": 10, "likes": None, "white": 3}})
         self.assertEqual(fake.playlists_requested(), ["UULF_x"])
+        self.assertEqual(fake.shorts_requested(), ["UUSH_x"])
         self.assertEqual(fake.ids_requested("videos"), ["u1", "u2"])
 
     def test_the_boundary_between_young_and_old_is_exactly_90_days_after_creation(self):
@@ -1305,6 +1365,24 @@ class CheckChannelTest(unittest.TestCase):
         fake = self.world("x", page([ago(5)], ids=["u2"]), u2=video("u2", "C_x", "PT10M", views=99))
         result = self.check(fake, candidate("x", 10))
         self.assertEqual((result["videos"], result["top"]), (1, {"white": 3}))
+        self.assertEqual((result["shorts"], fake.shorts_requested()), (None, []))  # not saved anyway: no unit spent on it
+
+    def test_the_shorts_are_counted_for_a_channel_with_a_top_video(self):
+        fake = self.world("x", page([ago(5)], ids=["u1"]))
+        fake.playlists[("UUSH_x", None)] = shorts_page(31)
+        self.assertEqual(self.check(fake, candidate("x", 10))["shorts"], 31)
+        self.assertEqual(self.check(fake, candidate("x", 400))["shorts"], 31)  # an old one too
+
+    def test_a_failed_shorts_call_leaves_the_count_unknown_and_a_refusal_propagates(self):
+        fake = self.world("x", page([ago(5)], ids=["u1"]))
+        for answer in (("error", 503, "backendError"), ("error", 403, "forbidden")):
+            with self.subTest(answer=answer):
+                fake.playlists[("UUSH_x", None)] = answer
+                result = self.check(fake, candidate("x", 10))
+                self.assertEqual((result["videos"], result["top"]["views"], result["shorts"]), (1, 50, None))  # still saved
+        fake.playlists[("UUSH_x", None)] = ("error", 403, "quotaExceeded")
+        with self.assertRaises(urllib.error.HTTPError):  # the day's units gone: the caller stops, as for any other call
+            self.check(fake, candidate("x", 10))
 
     def test_network_errors_propagate_and_the_caller_decides(self):
         with self.assertRaises(urllib.error.HTTPError):
@@ -1535,8 +1613,9 @@ class RunCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
         self.db = self.folder / "finder.db"
-        finder.LONG_PLAYLISTS.clear()  # module state, like CALLS: a run counts the playlists it reads
-        self.addCleanup(finder.LONG_PLAYLISTS.clear)
+        for counter in (finder.LONG_PLAYLISTS, finder.SHORTS_PLAYLISTS):  # module state, like CALLS: a run counts the playlists it reads
+            counter.clear()
+            self.addCleanup(counter.clear)
         for patcher in (mock.patch.object(finder.random, "shuffle", lambda seq: None),  # fixed tie order
                         mock.patch.object(finder, "CRAWL_DEPTH", 0)):  # no crawl, unless a test says so
             patcher.start()
@@ -1599,10 +1678,11 @@ class RunCase(unittest.TestCase):
     def sheet(self, now):
         return [core(padded(r, 17 + len(HEAT_HEADER))) for r in dict(self.book())[finder.label(finder.stamp(now))]]
 
-    def store(self, *rows):
+    def store(self, *rows, top=1):
         """Snapshots of the run NOW written straight to the database. A row is (channel id, subscribers, age in days,
         white tag, source) and optionally the long videos and the age in days of the first of them (NULL when left out,
-        as in rows of before v4)."""
+        as in rows of before v4). `top`: the views of every top video (1: each row has the "*", and an old one is on no
+        channel tab)."""
         with closing(sqlite3.connect(self.db)) as con, con:
             finder.prepare(con)
             con.execute("INSERT OR IGNORE INTO runs (run_at, complete) VALUES (?, 1)", (finder.stamp(NOW),))
@@ -1610,9 +1690,9 @@ class RunCase(unittest.TestCase):
                 videos, oldest = (more + [None, None])[:2]
                 con.execute("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views, top_title,"
                             " top_published_at, source, white, videos, oldest_at)"
-                            " VALUES (?, ?, ?, ?, ?, 1, 't', '2026-09-01T00:00:00Z', ?, ?, ?, ?)",
-                            (finder.stamp(NOW), cid, url(cid), subs, finder.stamp(NOW - timedelta(days=age)), source, white,
-                             videos, oldest and finder.stamp(NOW - timedelta(days=oldest))))
+                            " VALUES (?, ?, ?, ?, ?, ?, 't', '2026-09-01T00:00:00Z', ?, ?, ?, ?)",
+                            (finder.stamp(NOW), cid, url(cid), subs, finder.stamp(NOW - timedelta(days=age)), top, source,
+                             white, videos, oldest and finder.stamp(NOW - timedelta(days=oldest))))
 
     def everything(self):
         """«Все каналы» of the workbook, without the columns of Heat (as tab() does)."""
@@ -2085,6 +2165,13 @@ class RunTest(RunCase):
         self.assertEqual((stats["keywords"], stats["videos"], stats["quota_hit"]), (2, 0, True))
         self.assertFalse((self.folder / "last_ok.txt").exists())
 
+    def test_each_saved_channel_has_its_shorts_counted(self):
+        self.fake.playlists[("UUSH_new", None)] = shorts_page(7)
+        self.run_finder(["a"], NOW)
+        snaps = self.snapshots()
+        self.assertEqual((snaps["C_new"]["shorts"], snaps["C_young"]["shorts"]), (7, 0))  # C_young has no Shorts tab
+        self.assertEqual(sorted(self.fake.shorts_requested()), ["UUSH_new", "UUSH_young"])  # none for the rejected ones
+
     def test_previously_stored_historical_channel_is_not_fresh_when_search_finds_it_again(self):
         previous = NOW - timedelta(days=100)
         with closing(sqlite3.connect(self.db)) as con, con:
@@ -2123,13 +2210,13 @@ class RunTest(RunCase):
             "first_video_at": "2026-08-20T10:00:00+00:00", "top_views": 900, "top_title": 'Rain, "Lofi" & Chill',
             "top_published_at": "2026-09-30T00:00:00Z", "source": "поиск", "white": None,  # the 3-minute upload never
             "videos": 2, "oldest_at": "2026-08-20T10:00:00+00:00", "median_views": 900,  # becomes the top, but is counted
-            "channel_views": 123456, "top_likes": 45})
+            "channel_views": 123456, "top_likes": 45, "shorts": 0})
         self.assertEqual(snaps["C_young"], {
             "run_at": run_at, "channel_id": "C_young", "url": url("C_young"), "subs": 1800,
             "first_video_at": "2026-09-01T00:00:00+00:00", "top_views": 77, "top_title": "v_young",
             "top_published_at": "2026-09-25T00:00:00Z", "source": "поиск", "white": None,
             "videos": 1, "oldest_at": "2026-09-25T00:00:00+00:00", "median_views": 77,
-            "channel_views": None, "top_likes": None})
+            "channel_views": None, "top_likes": None, "shorts": 0})
         # "b" failed before it found anything, so only "a" has a funnel row
         self.assertEqual(self.query("SELECT run_at, keyword, found, blacklisted, ta, live_or_bad, too_short, qualified, channels, anomalies, cut FROM funnel"), [{
             "run_at": run_at, "keyword": "a", "found": 8, "blacklisted": 0, "ta": 0, "live_or_bad": 1,
@@ -2385,6 +2472,106 @@ class RunTest(RunCase):
         row = self.funnel()["a"]
         self.assertEqual([row[k] for k in ("found", "blacklisted", "live_or_bad", "too_short", "qualified", "channels",
                                            "anomalies", "cut")], [5, 0, 1, 0, 4, 3, 2, 0])
+
+
+class FillShortsTest(RunCase):
+    """fill_shorts: the Shorts count of each channel whose latest snapshot lacks it (rows of before 2026-10-16, and of the
+    channels no run checks again), one unit each, read once; run() does it before the crawl."""
+    OLD, NEW = NOW - timedelta(days=30), NOW - timedelta(days=2)
+
+    @staticmethod
+    def ucid(letter):
+        return "UC" + letter * 22
+
+    def store(self, at, letter, shorts=None):
+        with closing(sqlite3.connect(self.db)) as con, con:
+            finder.prepare(con)
+            con.execute("INSERT OR IGNORE INTO runs VALUES (?, 1)", (finder.stamp(at),))
+            con.execute("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views, top_title, "
+                        "top_published_at, source, white, videos, oldest_at, shorts) VALUES (?, ?, ?, 3000, ?, 500, 'song', ?, "
+                        "'поиск', NULL, 5, ?, ?)",
+                        (finder.stamp(at), self.ucid(letter), url(self.ucid(letter)), finder.stamp(NOW - timedelta(days=1000)),
+                         finder.stamp(NOW - timedelta(days=300)), finder.stamp(NOW - timedelta(days=300)), shorts))
+
+    def shorts(self):
+        return {(r["run_at"], r["channel_id"][2]): r["shorts"] for r in self.query("SELECT run_at, channel_id, shorts FROM snapshots")}
+
+    def fill(self):
+        with mock.patch.object(finder, "api", self.fake), Records() as logs, closing(sqlite3.connect(self.db)) as con:
+            filled = finder.fill_shorts(con)
+        return filled, logs.lines
+
+    def test_the_latest_snapshot_without_a_count_is_filled_and_the_others_are_left_alone(self):
+        self.store(self.OLD, "a")
+        self.store(self.NEW, "a")             # a's latest: filled
+        self.store(self.NEW, "b", shorts=3)   # has its count: no call
+        self.store(self.OLD, "c")             # c's only one: filled with 0 (no Shorts tab)
+        self.fake.playlists[("UUSH" + "a" * 22, None)] = shorts_page(40)
+        filled, logs = self.fill()
+        old, new = finder.stamp(self.OLD), finder.stamp(self.NEW)
+        self.assertEqual(self.shorts(), {(old, "a"): None, (new, "a"): 40, (new, "b"): 3, (old, "c"): 0})
+        self.assertEqual(sorted(self.fake.shorts_requested()), ["UUSH" + "a" * 22, "UUSH" + "c" * 22])
+        self.assertEqual(filled, 2)
+        self.assertIn((logging.INFO, "Шортсы: прочитано у 2 каналов из 2, у которых их числа не было"), logs)
+        self.assertEqual(self.fill()[0], 0)  # read once
+        self.assertEqual(len(self.fake.shorts_requested()), 2)
+
+    def test_a_refusal_stops_it_and_the_rest_waits_for_the_next_run(self):
+        for letter in "abc":
+            self.store(self.NEW, letter)
+        for letter in "abc":
+            self.fake.playlists[("UUSH" + letter * 22, None)] = ("error", 403, "quotaExceeded")
+        filled, logs = self.fill()
+        self.assertEqual((filled, len(self.fake.shorts_requested())), (0, 1))
+        self.assertEqual(set(self.shorts().values()), {None})
+        self.assertTrue(any(level == logging.WARNING and text.startswith("Шортсы: чтение остановлено") for level, text in logs))
+
+    def test_one_failed_channel_is_skipped_and_the_others_are_read(self):
+        for letter in "abc":
+            self.store(self.NEW, letter)
+        self.fake.playlists[("UUSH" + "a" * 22, None)] = ("error", 503, "backendError")
+        filled, _ = self.fill()
+        new = finder.stamp(self.NEW)
+        self.assertEqual(filled, 2)
+        self.assertEqual(self.shorts(), {(new, "a"): None, (new, "b"): 0, (new, "c"): 0})
+
+    def test_it_stops_after_so_many_failures_in_a_row_and_a_success_starts_the_count_again(self):
+        for letter in "abcdefgh":
+            self.store(self.NEW, letter)
+        for letter in "ab" + "defgh":  # c succeeds between: the streak is d..h
+            self.fake.playlists[("UUSH" + letter * 22, None)] = ("error", 503, "backendError")
+        with mock.patch.object(finder, "CRAWL_ERRORS_IN_A_ROW", 4):
+            filled, logs = self.fill()
+        self.assertEqual(filled, 1)
+        self.assertEqual(len(self.fake.shorts_requested()), 7)  # a, b, c, then d, e, f, g: the 4th in a row stops it; h waits
+        self.assertTrue(any(text.startswith("Шортсы: чтение остановлено") for _, text in logs))
+
+    def test_an_answer_without_a_total_is_not_written_and_is_asked_again_next_time(self):
+        self.store(self.NEW, "a")
+        self.fake.playlists[("UUSH" + "a" * 22, None)] = {"items": []}
+        self.assertEqual(self.fill()[0], 0)
+        self.assertEqual(set(self.shorts().values()), {None})
+        self.fill()
+        self.assertEqual(len(self.fake.shorts_requested()), 2)
+
+    def test_the_run_fills_before_the_crawl_spends_the_units(self):
+        self.store(self.OLD, "h")
+        self.fake.playlists[("UUSH" + "h" * 22, None)] = shorts_page(12)
+        seen = []
+
+        def crawl(con, *args, **kwargs):
+            seen.append(con.execute("SELECT shorts FROM snapshots WHERE channel_id = ?", (self.ucid("h"),)).fetchone()[0])
+            return 0
+
+        with mock.patch.object(finder, "CRAWL_DEPTH", 4), mock.patch.object(finder, "crawl", crawl):
+            self.run_finder(["a"], NOW)
+        self.assertEqual(seen, [12])
+
+    def test_the_run_fills_a_channel_it_does_not_check_again(self):
+        self.store(self.OLD, "h")  # old, its first long video 300 days ago: no recheck takes it
+        self.fake.playlists[("UUSH" + "h" * 22, None)] = shorts_page(12)
+        self.run_finder(["a"], NOW)
+        self.assertEqual(self.shorts()[(finder.stamp(self.OLD), "h")], 12)
 
 
 class TaRunTest(RunCase):
@@ -2798,10 +2985,11 @@ class WorkbookTest(RunCase):
         self.fake = young_channels(("Fresh", 3000, 2, 30), ("Bought", 9000, 2, 30))  # one upload each, 30 days old
         self.fake.channels["C_Bought"]["snippet"]["publishedAt"] = ago(400)  # an old channel with new uploads only
         self.fake.channels["C_Fresh"]["snippet"]["publishedAt"] = ago(60)  # its upload is 30 days old: not its age
+        self.fake.videos["v_Bought"]["statistics"]["viewCount"] = "9000"  # no "*": the old one stays on its tabs
         stats = self.run_finder(["t"], NOW)
         self.assertEqual((stats["channels"], stats["anomalies"], stats["tabs"]), (2, 2, [1, 1, 1, 1]))
         fresh = [50, "*", url("C_Fresh"), 3000, 60, 1]  # 3000 subscribers / 60 days since it was created
-        bought = [300, "*", url("C_Bought"), 9000, 30, 1]  # 9000 / 30 days since its first long video
+        bought = [300, None, url("C_Bought"), 9000, 30, 1]  # 9000 / 30 days since its first long video
         self.assertEqual([r[:6] for r in self.sheet(NOW)[1:]], [bought, fresh])
         self.assertEqual([r[16] for r in self.sheet(NOW)[1:]], ["3, 4", "1, 2"])  # young and old never mix
         self.assertEqual([[r[:6] for r in self.tab(n)[1:]] for n in (1, 2, 3, 4)], [[fresh], [fresh], [bought], [bought]])
@@ -3191,6 +3379,7 @@ class CrawlTest(RunCase):
         self.add("kid", subs=3000, age=30, views=800)
         self.fake.channels["C_kid"]["statistics"]["viewCount"] = "9000"
         self.fake.videos["u_kid"]["statistics"]["likeCount"] = "12"
+        self.fake.playlists[("UUSH_kid", None)] = shorts_page(4)
         self.feature("seed", "kid")
         stats = self.run_finder()
         self.assertEqual((stats["anomalies"], stats["crawled"], stats["table"]), (1, 1, True))
@@ -3201,7 +3390,7 @@ class CrawlTest(RunCase):
             "first_video_at": finder.stamp(datetime.fromisoformat(ago(30))), "top_views": 800, "top_title": "song kid",
             "top_published_at": "2026-10-06T12:00:00Z", "source": url("C_seed"), "white": None, "videos": 1,
             "oldest_at": finder.stamp(datetime.fromisoformat(ago(30))), "median_views": 800,
-            "channel_views": 9000, "top_likes": 12})
+            "channel_views": 9000, "top_likes": 12, "shorts": 4})
         self.assertEqual(snaps["C_seed"]["source"], "поиск")
         self.assertEqual(self.crawl_logs(), [CRAWL_DONE % (2, 1, 0, QUEUE_EMPTY)])  # the seed and the kid were opened
         self.assertEqual(self.query("SELECT complete FROM runs"), [{"complete": 1}])
@@ -3265,7 +3454,7 @@ class CrawlTest(RunCase):
         self.fake.videos["w_" + name] = video("w_" + name, "C_" + name, "PT30M", views=1)
 
     def test_an_old_kid_with_a_recent_first_long_video_is_saved_for_the_old_tabs_and_walked_on(self):
-        self.add_old("oldkid", subs=3000)
+        self.add_old("oldkid", subs=3000, views=3000)  # no "*": an old channel stays on its tabs
         self.add("grandkid")
         self.feature("seed", "oldkid")
         self.feature("oldkid", "grandkid")
@@ -3277,7 +3466,7 @@ class CrawlTest(RunCase):
                           finder.stamp(datetime.fromisoformat(ago(40)))))
         self.assertEqual((stats["crawled"], stats["tabs"]), (2, [2, 2, 1, 1]))  # the seed and the grandkid are young
         self.assertEqual([r[:6] for r in self.tab(3)[1:]],
-                         [[round(3000 / 40 / 2 ** 0.5, 1), "*", url("C_oldkid"), 3000, 40, 2]])
+                         [[round(3000 / 40 / 2 ** 0.5, 1), None, url("C_oldkid"), 3000, 40, 2]])
         self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_oldkid", "C_grandkid"])
 
     def test_an_old_kid_that_does_not_fit_or_whose_check_fails_is_not_saved_but_still_walked_on(self):
@@ -4115,7 +4304,7 @@ class TabSheetTest(RunCase):
         self.store(*[(name, 1000, *when[:1], None, None, videos, when[1])
                      for name, videos, when in (("y30", 30, young), ("y31", 31, young), ("y269", 269, young),
                                                 ("y270", 270, young), ("o30", 30, old), ("o31", 31, old),
-                                                ("o269", 269, old), ("o270", 270, old))])
+                                                ("o269", 269, old), ("o270", 270, old))], top=10 ** 6)  # no "*": the old ones stay
         finder.write_table(self.folder)
         self.assertEqual([self.urls(n) for n in (1, 2, 3, 4)], [
             [url("y30")], [url(c) for c in ("y30", "y31", "y269")], [url("o30")], [url(c) for c in ("o30", "o31", "o269")]])
@@ -4124,15 +4313,15 @@ class TabSheetTest(RunCase):
                           url("o30"): "3, 4", url("o31"): "4", url("o269"): "4", url("o270"): None})
 
     def test_90_days_after_creation_is_old_and_a_second_less_is_young(self):
-        self.store(("C_90", 1000, 90, None, None, 5, 10), ("C_89", 1000, 90 - 1 / 86400, None, None, 5, 10))
+        self.store(("C_90", 1000, 90, None, None, 5, 10), ("C_89", 1000, 90 - 1 / 86400, None, None, 5, 10), top=10 ** 6)
         finder.write_table(self.folder)
         self.assertEqual([self.urls(n) for n in (1, 2, 3, 4)],
                          [[url("C_89")], [url("C_89")], [url("C_90")], [url("C_90")]])
 
     def test_the_age_is_the_creation_of_a_young_channel_and_the_first_long_video_of_an_old_one(self):
-        self.store(("C_young", 2000, 20, None, None, 4, 5), ("C_old", 2000, 400, None, None, 4, 20))  # first video 5 / 20 days ago
+        self.store(("C_young", 2000, 20, None, None, 4, 5), ("C_old", 2000, 400, None, None, 4, 20), top=10 ** 6)  # first video 5 / 20 days ago
         finder.write_table(self.folder)
-        young, old = [50, "*", url("C_young"), 2000, 20, 4], [50, "*", url("C_old"), 2000, 20, 4]  # 2000 / 20 / sqrt(4)
+        young, old = [50, None, url("C_young"), 2000, 20, 4], [50, None, url("C_old"), 2000, 20, 4]  # 2000 / 20 / sqrt(4)
         self.assertEqual([[r[:6] for r in self.tab(n)[1:]] for n in (1, 2, 3, 4)], [[young], [young], [old], [old]])
 
     def test_the_score_is_subscribers_per_day_per_root_of_the_long_videos(self):
@@ -4180,7 +4369,7 @@ class OldChannelTest(RunCase):
         self.fake = young_channels(("Y", 2000, 10, 20), ("O", 4000, 10, 400))
         # O was created 400 days ago and has two long videos, 5 and 60 days old; the search finds the newer one
         self.fake.playlists[("UULF_O", None)] = page([ago(5), ago(60)], ids=["v_O", "w_O"])
-        self.fake.videos["w_O"] = video("w_O", "C_O", "PT30M", views=10)
+        self.fake.videos["w_O"] = video("w_O", "C_O", "PT30M", views=4000)  # as many views as subscribers: no "*", it stays
 
     def test_an_old_channel_with_a_recent_first_long_video_is_saved_for_the_old_tabs(self):
         stats = self.run_finder(["t"], NOW)
@@ -4188,11 +4377,18 @@ class OldChannelTest(RunCase):
         row = self.snapshots()["C_O"]
         self.assertEqual((row["first_video_at"], row["videos"], row["oldest_at"], row["source"]),
                          (finder.stamp(datetime.fromisoformat(ago(400))), 2, finder.stamp(datetime.fromisoformat(ago(60))), "поиск"))
-        old = [47.1, "*", url("C_O"), 4000, 60, 2, 10, "w_O", "2026-10-06", None, "поиск", finder.label(finder.stamp(NOW))[:10],
-               "t (0.067 видео в сутки, архианомалия)", None, None, 0.7]  # 4000 / 60 days / sqrt(2); w_O leads; 10 views / 15 hours
+        old = [47.1, None, url("C_O"), 4000, 60, 2, 4000, "w_O", "2026-10-06", None, "поиск", finder.label(finder.stamp(NOW))[:10],
+               "t (0.067 видео в сутки, архианомалия)", None, None, 266.7]  # 4000 / 60 days / sqrt(2); w_O leads; 4000 views / 15 hours
         self.assertEqual([self.tab(n)[1:] for n in (3, 4)], [[old], [old]])
         self.assertEqual([r[2] for r in self.tab(1)[1:]], [url("C_Y")])  # young and old never mix
         self.assertEqual(self.funnel()["t"]["anomalies"], 2)
+
+    def test_an_old_channel_with_the_star_is_saved_but_counted_on_no_tab(self):
+        self.fake.videos["w_O"] = video("w_O", "C_O", "PT30M", views=10)  # 10 views, 4000 subscribers: the "*"
+        stats = self.run_finder(["t"], NOW)
+        self.assertEqual((stats["anomalies"], stats["tabs"]), (2, [1, 1, 0, 0]))
+        self.assertIn("C_O", self.snapshots())
+        self.assertEqual([self.tab(n)[1:] for n in (3, 4)], [[], []])
 
     def test_an_old_channel_whose_first_long_video_is_older_than_90_days_costs_one_playlist_call(self):
         self.fake.playlists[("UULF_O", None)] = page([ago(5), ago(120)], "more", ids=["v_O", "w_O"])
@@ -4252,7 +4448,7 @@ class PrepareTest(unittest.TestCase):
   first_video_at TEXT NOT NULL, top_views INTEGER, top_title TEXT, top_published_at TEXT,
   PRIMARY KEY (run_at, channel_id))"""
     ROW = "INSERT INTO snapshots VALUES ('2026-10-06T03:00:00+00:00', 'C_old', 'https://x', 5000, '2026-09-01T00:00:00+00:00', 7, 't', 'p')"
-    LATE = ["source", "white", "videos", "oldest_at", "median_views", "channel_views", "top_likes"]  # the columns that came after the first layout, in this order
+    LATE = ["source", "white", "videos", "oldest_at", "median_views", "channel_views", "top_likes", "shorts"]  # the columns that came after the first layout, in this order
 
     def columns(self, con):
         return [r[1] for r in con.execute("PRAGMA table_info(snapshots)")]
@@ -4644,7 +4840,7 @@ class MainTest(unittest.TestCase):
         self.tmp = Path(tmp.name)
         (self.tmp / ".env").write_text("YT_API_KEY=k\n", encoding="utf-8")
         (self.tmp / "keywords.txt").write_text("lofi\n", encoding="utf-8")
-        for state in (finder.CALLS, finder.REFUSALS, finder.LONG_PLAYLISTS):  # module state: main() reads it
+        for state in (finder.CALLS, finder.REFUSALS, finder.LONG_PLAYLISTS, finder.SHORTS_PLAYLISTS):  # module state: main() reads it
             state.clear()
             self.addCleanup(state.clear)
         for patcher in (mock.patch.object(finder, "BASE", self.tmp),
@@ -4990,7 +5186,7 @@ class ScorecardLogContractTest(unittest.TestCase):
         self.folder = Path(tmp.name)
         (self.folder / ".env").write_text("YT_API_KEY=k\n", encoding="utf-8")
         (self.folder / "keywords.txt").write_text("lofi\n", encoding="utf-8")
-        for state in (finder.CALLS, finder.REFUSALS, finder.LONG_PLAYLISTS):
+        for state in (finder.CALLS, finder.REFUSALS, finder.LONG_PLAYLISTS, finder.SHORTS_PLAYLISTS):
             state.clear()
             self.addCleanup(state.clear)
         for patcher in (mock.patch.object(finder, "BASE", self.folder),
