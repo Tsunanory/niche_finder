@@ -1,7 +1,5 @@
-syn-qir-01
-syn-qir-02
-syn-qir-04
-syn-qir-05
-syn-qir-07
-syn-qir-08
-syn-qir-10
+syn-qir-h1
+syn-qir-h2
+syn-qir-h3
+syn-qir-h4
+syn-qir-h5
