@@ -22,7 +22,7 @@ audio file (vocal label / share and tracks per video come from titles and descri
    text lives only in the JSON job prompt (`jobs.md`).
 5b. **Working titles and length.** Each track gets a short invented working title (a label, not a claim; Gaps lists "track titles
    are working labels" once). Planned track length = the duration target of spec.md / track count, inside any per-track range a card gives (say if none does);
-   `default, not a rule`.
+   `default, not a rule`. Whole seconds: round down; the total may fall a few seconds short of the target - say so, no more.
 6. **Lyric theme and rhyme** (vocal tracks only): `portrait.sound.lyric_themes` top entry, `rhyme_top`; else gap. Instrumental: skip.
 7. **Variety between tracks:** change instrument focus and tempo inside steps 3-5, not the genre.
 
