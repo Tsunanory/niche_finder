@@ -69,14 +69,18 @@ their long videos, in four tabs by age and by how many long videos they have, an
   kept in its own tables (`small`, `small_videos`, `small_finds`, `small_out`), never in `snapshots`: a snapshot makes
   an anomaly of it everywhere (funnel, re-check, crawl, «Все каналы», the sync's lost-history guard). Every run measures
   it again with the channels.list call it makes anyway (no search quota) until it is put out (an old first long video,
-  no long videos, 270 or more, TA, a black-listed top title) or passes MIN_SUBS, when it goes the way of the anomalies.
-  A run also reads the long videos of up to SMALL_DEEP_MAX (500) of them, about 3 units each, those that rise first,
-  and keeps each video's views (`small_videos`) for later analysis. A channel rises when, over its last 1 to 7 days
-  (the oldest measure that is 20 hours to 7 days old), it gains subscribers at 2 times its own pace (subscribers / age)
-  and at least 5 a day, or its total views at 2 times their own pace and at least 250 a day (small_rising). The tab
-  «До монеты» (SMALL_TAB, the first of the Sheet) lists those, best Score first; the owner's rules (left_out) apply
-  to it; it is built from the tables by build_sheets, so the sync rebuilds it at any time, and it is still pushed with
-  its header only while none rises. The sync checks it by its row count, never by its links.
+  no long videos, 270 or more, TA, a black-listed top title) or passes MIN_SUBS, when it goes the way of the anomalies
+  (and, if no snapshot comes of it, leaves the list as "больше 1000"). An old channel (90 days or more) that no run has
+  read stays on the list for SMALL_UNREAD_DAYS (7) days only. A run also reads the long videos of up to SMALL_DEEP_MAX
+  (500) of them, about 3 units each: those that rise first, then the old ones never read; never a channel read less than
+  20 hours ago. Each video's views are kept (`small_videos`) for later analysis. A failure in this part is logged and
+  never stops the run. A channel rises when, over its last 1 to 7 days (the oldest measure that is 20 hours to 7 days
+  old), it gains subscribers at 2 times its own pace (subscribers / age) and at least 5 a day, or its total views at
+  2 times their own pace and at least 250 a day (small_rising). The tab «До монеты» (SMALL_TAB, the first of the Sheet)
+  lists those whose videos a run has read (that read is the check of TA, titles and a first video), best Score first;
+  the owner's rules (left_out) apply to it; it is built from the tables by build_sheets, so the sync rebuilds it at any
+  time, and it is still pushed with its header only while none rises. The sync checks it by its row count, never by
+  its links.
 - Crawl: after the search, the "featured channels" graph (channelSections.list, one unit per channel, no search quota)
   is walked outward from the channels the search found, CRAWL_DEPTH steps far, until the day's units are gone. Channels
   it meets that fit as above are saved as anomalies too, with the channel
@@ -238,6 +242,7 @@ SMALL_RISE = 2.0              # «резкий рост»: subscribers (or the c
 SMALL_MIN_SUBS_A_DAY = 5      # ... and at least this many subscribers a day ...
 SMALL_MIN_VIEWS_A_DAY = 250   # ... or, for the views, at least this many a day (MIN_VIEWS_PER_SUB x SMALL_MIN_SUBS_A_DAY)
 SMALL_DEEP_MAX = 500          # small channels whose long videos (and their views) a run reads: about 3 units each, taken from what the crawl would spend
+SMALL_UNREAD_DAYS = 7         # an old channel (created MAX_AGE_DAYS or more ago) must show a recent first long video to stay on the watch list; one read puts it out or keeps it, so a channel nobody read is dropped after this many days
 MAX_VIDEOS = 270  # long videos (those of the "Videos" tab): a channel with this many or more does not fit
 FEW_VIDEOS = 30  # the tabs 1 and 3 hold the channels with at most this many
 SHORTS_PER_VIDEO = 1  # a channel with more Shorts than this many per long video is on no channel tab: «много шортсов и мало видео» (owner, 2026-10-16)
@@ -467,6 +472,8 @@ CREATE TABLE IF NOT EXISTS small_videos (run_at TEXT NOT NULL, channel_id TEXT N
   published_at TEXT, views INTEGER NOT NULL, PRIMARY KEY (run_at, video_id));  -- the views of each upload when a run read the channel
 CREATE TABLE IF NOT EXISTS small_finds (run_at TEXT NOT NULL, channel_id TEXT NOT NULL, keyword TEXT NOT NULL,
   PRIMARY KEY (run_at, channel_id, keyword));  -- the phrases whose results held a small channel, per run
+CREATE INDEX IF NOT EXISTS small_videos_channel ON small_videos (channel_id, run_at);  -- small_sheet looks them up per channel; both tables grow every run
+CREATE INDEX IF NOT EXISTS small_finds_channel ON small_finds (channel_id, run_at);
 CREATE TABLE IF NOT EXISTS small_out (channel_id TEXT PRIMARY KEY, run_at TEXT NOT NULL, why TEXT NOT NULL);  -- no longer watched
 """
 
@@ -929,16 +936,16 @@ COLUMN_HELP = {
         ),
         "Всего видео": (
             "Сколько видео на вкладке «Видео» канала (без Shorts и трансляций).",
-            "Читается вместе с просмотрами каждого видео: в прогон так читается до 500 каналов (SMALL_DEEP_MAX), "
-            "растущие первыми.",
-            "Пусто, если видео канала ещё не читались; в Score тогда считается как 1 видео.",
+            "Читается вместе с просмотрами каждого видео (до 500 каналов за прогон, SMALL_DEEP_MAX, растущие первыми). "
+            "Канал, чьи видео ещё ни разу не читались, на вкладку не попадает.",
+            "Всегда заполнено.",
         ),
         "Видео-лидер прироста": (
             "Видео, которое набрало больше всех просмотров в сутки с прошлого чтения видео канала: скорее всего, "
             "от него канал и растёт. Нажмите, чтобы открыть.",
             "Для каждого видео: прибавка его просмотров с прошлого чтения (20 часов – 7 дней назад) ÷ дни. Видео без "
             "прошлого чтения: все его просмотры ÷ дни с выхода. Берётся видео с самым большим числом.",
-            "Пусто, если видео канала ещё не читались.",
+            "Пусто, если ни одно длинное видео канала не набрало просмотров с прошлого чтения.",
         ),
         "Дата видео-лидера": (
             "Когда вышло видео-лидер.",
@@ -954,7 +961,8 @@ COLUMN_HELP = {
             "Все просмотры канала на одного подписчика: проверка на накрутку.",
             "Все просмотры канала ÷ подписчики, округлено до целого. Канала, где меньше 50, в таблице нет "
             "(MIN_VIEWS_PER_SUB=50, правило владельца 20.10.2026): похоже на купленных подписчиков. Каналов, где Shorts "
-            "больше, чем видео, тоже нет.",
+            "больше, чем видео, и старых каналов (созданы 90 и больше дней назад), у которых подписчиков больше, чем "
+            "просмотров у лучшего видео, тоже нет.",
             "Пусто, если YouTube не дал число просмотров канала.",
         ),
         "Найден фразами": (
@@ -1515,9 +1523,10 @@ def push_sheets(sheets: list[tuple[str, list[float], list[list]]]) -> None:
     """Mirror the workbook into the shared Google Sheet through its Apps Script web app; never fatal.
 
     `sheets` is the workbook's: "Фразы", "Подсказки", then «Все каналы» (every channel's latest snapshot) and the four anomaly
-    tabs (the part of it that fits their rules), then the runs, which stay in the workbook only (and «Справка» at the
-    end). The tabs go: «Все каналы» (a visitor opens the first and wants the channels), the four anomaly tabs, "Списки"
-    (people edit it, so the script only sets its place), "Фразы", "Подсказки", "Справка". Every tab carries a stable key besides its name, and the script finds a tab by it, so people may rename a
+    tabs (the part of it that fits their rules), then «До монеты», then the runs, which stay in the workbook only (and «Справка»
+    at the end). The tabs go: «До монеты» (the channels under 1000 subscribers that start growing: the first thing a visitor
+    opens), «Все каналы», the four anomaly tabs, "Списки" (people edit it, so the script only sets its place), "Фразы",
+    "Подсказки", "Справка". Every tab carries a stable key besides its name, and the script finds a tab by it, so people may rename a
     tab. Each tab but "Списки" is written in a call of its own (lone_call), all of them, every time, so a push that failed,
     or that ran twice, is repaired by the next one. The first call that does not get "ok" ends the push: a dead network
     would otherwise cost one SHEETS_TIMEOUT per tab at the end of the run. What each tab holds is sheet_bodies': only the
@@ -3259,7 +3268,7 @@ def small_leader(rows: list) -> tuple | None:
     that gained the most. `rows`: the channel's small_videos as (read time, id, title, published_at, views), oldest first.
     A video gains (its views - those of its oldest read that is HEAT_MIN_HOURS to HEAT_DAYS days old, not below 0) over
     the days between; one without such a read has all its views over the days since it came out (at least an hour;
-    an unreadable date skips it). The first of a tie wins."""
+    an unreadable date skips it). The first of a tie wins; a best of 0 views a day is no leader (None)."""
     if not rows:
         return None
     last = max(r[0] for r in rows)
@@ -3278,7 +3287,7 @@ def small_leader(rows: list) -> tuple | None:
             rate = views / max(1 / 24, (last - when).total_seconds() / 86400)
         if best is None or rate > best[0]:
             best = (rate, video, title, published[:10])
-    return None if best is None else (best[1], best[2], best[3], round(best[0]))
+    return None if best is None or round(best[0]) == 0 else (best[1], best[2], best[3], round(best[0]))
 
 
 def vph(views: int | None, published: str | None, run_time: datetime) -> float | None:
@@ -3361,8 +3370,10 @@ def left_out(s: dict, as_of: datetime | None = None) -> bool:
 def small_sheet(con: sqlite3.Connection, is_banned) -> tuple:
     """The tab «До монеты» as (name, widths, rows): the small channels measured in the newest run that grow sharply
     (small_rising, against their own earlier measures) and that no rule puts out: not in small_out or snapshots, not banned,
-    not left_out. Subscribers and channel views are the newest row's; the videos, the age and the leader video come from the
-    newest row that read the channel's long videos. Best Score first, then most subscribers. No such channel: the header only."""
+    not left_out, and with a read of their long videos behind them (the only check of TA in the uploads, of a black-listed top
+    title, of 270+ videos and of an old first video). Subscribers and channel views are the newest row's; the videos, the age
+    and the leader video come from the newest row that read the channel's long videos. Best Score first, then most
+    subscribers. No such channel: the header only."""
     newest = con.execute("SELECT MAX(run_at) FROM small").fetchone()[0]
     rows = []
     if newest:
@@ -3377,9 +3388,9 @@ def small_sheet(con: sqlite3.Connection, is_banned) -> tuple:
             if r["videos"] is not None:
                 deep[cid] = r
         for cid, r in latest.items():
-            if r["run_at"] != newest or cid in gone or is_banned(cid, r["url"]):
+            if r["run_at"] != newest or cid in gone or cid not in deep or is_banned(cid, r["url"]):
                 continue
-            d = deep.get(cid) or dict.fromkeys(("videos", "oldest_at", "shorts", "top_views"))
+            d = deep[cid]
             subs, views, videos = r["subs"], r["channel_views"], d["videos"]
             age = small_age(r["created"], d["oldest_at"], run_time)
             growth = small_growth(trail[cid], run_time, subs, views, age)
@@ -3517,11 +3528,11 @@ def known_channel_stored(folder: Path, cutoff: datetime) -> bool:
         return row is not None
 
 
-def small_watch(con: sqlite3.Connection, cutoff: datetime) -> list[str]:
+def small_watch(con: sqlite3.Connection, cutoff: datetime, now: datetime) -> list[str]:
     """The ids of the small channels a run measures again, in the order they were first seen: not put out (small_out),
     never snapshotted (a channel that passed MIN_SUBS goes the way of the anomalies), and still young: created after
     `cutoff`, or its first long video (the newest `oldest_at` known) is, or, while no run read its videos, it was first
-    seen after `cutoff`."""
+    seen less than SMALL_UNREAD_DAYS before `now` (an old channel nobody read in that time is dropped)."""
     first, born, oldest = {}, {}, {}
     for cid, run_at, created, oldest_at in con.execute(
             "SELECT channel_id, run_at, created, oldest_at FROM small WHERE channel_id NOT IN (SELECT channel_id FROM small_out)"
@@ -3530,20 +3541,22 @@ def small_watch(con: sqlite3.Connection, cutoff: datetime) -> list[str]:
         born[cid] = created
         if oldest_at:
             oldest[cid] = oldest_at
-    since = stamp(cutoff)
+    since, unread = stamp(cutoff), stamp(now - timedelta(days=SMALL_UNREAD_DAYS))
     return [cid for cid, seen in first.items()
-            if born[cid] > since or oldest.get(cid, "") > since or (cid not in oldest and seen > since)]
+            if born[cid] > since or oldest.get(cid, "") > since or (cid not in oldest and seen > unread)]
 
 
 def measure_small(con: sqlite3.Connection, small: list[dict], found: set[str], roots: dict, now: datetime,
                   cutoff: datetime, ta: dict | None, white: list, terms: list[str]) -> dict:
     """Store this run's measure of each small channel (`small`: big_channels' dicts of the ones to keep; `found`: those
     the search phrases found, with `roots` naming the phrases), then read the long videos (check_channel) of up to
-    SMALL_DEEP_MAX of them: first the ones that rise now (the larger rise first), then those never read (the newest
-    found first), then the rest (the longest unread first). A channel that does not fit, hits the black list of TA or
-    has a black-listed top title is put out (small_out) for good; the others get their video fields and the views of
-    every upload (small_videos), one commit each. A refusal, or CRAWL_ERRORS_IN_A_ROW errors in a row, stop the reads
-    (the rows stay); one other error skips the channel. Returns {"watched": measured, "rising": rising now, "deep": read}."""
+    SMALL_DEEP_MAX of them: first the ones that rise now (the larger rise first), then those never read, the old ones
+    (one playlist call usually puts them out) before the young ones, the newest found first, then the rest (the longest
+    unread first). A channel read less than HEAT_MIN_HOURS ago is left alone: a run that the cloud restarts would pay
+    about 3 units again for nothing. A channel that does not fit, hits the black list of TA or has a black-listed top
+    title is put out (small_out) for good; the others get their video fields and the views of every upload
+    (small_videos), one commit each. A refusal, or CRAWL_ERRORS_IN_A_ROW errors in a row, stop the reads (the rows
+    stay); any other error skips the channel. Returns {"watched": measured, "rising": rising now, "deep": read}."""
     run_at = stamp(now)
     out = {cid for (cid,) in con.execute("SELECT channel_id FROM small_out")}
     small = [ch for ch in small if ch["channel_id"] not in out]
@@ -3569,13 +3582,34 @@ def measure_small(con: sqlite3.Connection, small: list[dict], found: set[str], r
         growth = small_growth(trail[cid], now, ch["subs"], ch["views"], small_age(stamp(ch["created"]), oldest[cid], now))
         if small_rising(growth):
             rise[cid] = max(r for r in (growth[1], growth[3]) if r is not None)
-    rank = lambda cid: ((0, -rise[cid]) if cid in rise else (1, -trail[cid][0][0].timestamp()) if cid not in read
-                        else (2, read[cid].timestamp()))
+    def rank(ch):
+        cid = ch["channel_id"]
+        if cid in rise:
+            return 0, -rise[cid]
+        if cid not in read:  # never read: an old one first, one call usually sends it out; then the newest found
+            return 1 + (ch["created"] > cutoff), -trail[cid][0][0].timestamp()
+        return 3, read[cid].timestamp()
+    due = [ch for ch in small if ch["channel_id"] not in read or now - read[ch["channel_id"]] >= timedelta(hours=HEAT_MIN_HOURS)]
     deep = failed = 0
-    for ch in sorted(small, key=lambda ch: rank(ch["channel_id"]))[:SMALL_DEEP_MAX]:
+    for ch in sorted(due, key=rank)[:SMALL_DEEP_MAX]:
         cid = ch["channel_id"]
         try:
             result = check_channel(ch, cutoff, ta, white)
+            failed = 0
+            top = (result or {}).get("top", {})
+            why = ("не подходит" if result is None else "ЦА" if result.get("ta")
+                   else "чёрный список" if "views" in top and any(term in top["title"].casefold() for term in terms) else None)
+            with con:
+                if why:
+                    con.execute("INSERT OR REPLACE INTO small_out (channel_id, run_at, why) VALUES (?, ?, ?)", (cid, run_at, why))
+                else:
+                    con.execute("UPDATE small SET videos = ?, oldest_at = ?, shorts = ?, top_views = ?, top_published_at = ?"
+                                " WHERE run_at = ? AND channel_id = ?",
+                                (result["videos"], result["oldest"], result["shorts"], top.get("views"), top.get("published_at"),
+                                 run_at, cid))
+                    con.executemany("INSERT OR REPLACE INTO small_videos (run_at, channel_id, video_id, title, published_at, views)"
+                                    " VALUES (?, ?, ?, ?, ?, ?)", [(run_at, cid, *video) for video in top["seen"]])
+            deep += not why
         except NETWORK_ERRORS as err:
             failed += 1
             if is_refusal(err) or failed >= CRAWL_ERRORS_IN_A_ROW:
@@ -3583,22 +3617,8 @@ def measure_small(con: sqlite3.Connection, small: list[dict], found: set[str], r
                             error_reason(err), deep)
                 break
             log.warning("До монеты: видео канала не прочитаны: %s (%s); иду дальше", ch["url"], error_reason(err))
-            continue
-        failed = 0
-        top = (result or {}).get("top", {})
-        why = ("не подходит" if result is None else "ЦА" if result.get("ta")
-               else "чёрный список" if "views" in top and any(term in top["title"].casefold() for term in terms) else None)
-        with con:
-            if why:
-                con.execute("INSERT OR REPLACE INTO small_out (channel_id, run_at, why) VALUES (?, ?, ?)", (cid, run_at, why))
-            else:
-                con.execute("UPDATE small SET videos = ?, oldest_at = ?, shorts = ?, top_views = ?, top_published_at = ?"
-                            " WHERE run_at = ? AND channel_id = ?",
-                            (result["videos"], result["oldest"], result["shorts"], top.get("views"), top.get("published_at"),
-                             run_at, cid))
-                con.executemany("INSERT OR REPLACE INTO small_videos (run_at, channel_id, video_id, title, published_at, views)"
-                                " VALUES (?, ?, ?, ?, ?, ?)", [(run_at, cid, *video) for video in top["seen"]])
-        deep += not why
+        except Exception:  # a bad answer or a value that cannot be stored costs this channel only
+            log.exception("До монеты: сбой на канале %s, иду дальше", ch["url"])
     log.info("До монеты: под наблюдением %d, растут %d, видео прочитаны у %d", len(small), len(rise), deep)
     return {"watched": len(small), "rising": len(rise), "deep": deep}
 
@@ -3795,7 +3815,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
         known = {cid: source or FROM_SEARCH for cid, source in con.execute(
             "SELECT channel_id, source FROM snapshots WHERE %s ORDER BY run_at" % RECHECK,
             {"cutoff": stamp(cutoff)})}
-        watched = small_watch(con, cutoff)
+        watched = small_watch(con, cutoff, now)
         log.info("Известных каналов на перепроверку: %d, это около %d единиц; малых каналов на перемер: %d",
                  len(known), 3 * len(known), len(watched))
         small_found = []
@@ -3844,6 +3864,8 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
         qualified = {vid: v for vid, v in videos.items() if v["bucket"] == "qualified"}
         big_ids = {c["channel_id"] for c in big} - ta_channels
         anomaly_ids = {s[1] for s in snapshots}
+        # a watched channel that passed MIN_SUBS and is no anomaly (a black-listed title, 270 videos) would be asked about for ever
+        passed = set(watched) & {c["channel_id"] for c in big} - anomaly_ids - stopped
 
         roots = defaultdict(dict)
         for keyword, ids in found_by.items():
@@ -3883,6 +3905,8 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
             con.executemany("INSERT INTO suggest_hits (run_at, term, channel_id, anomaly) VALUES (?, ?, ?, ?)",
                             suggest_hits)
             con.executemany("INSERT INTO finds (run_at, channel_id, keyword) VALUES (?, ?, ?)", finds)
+            con.executemany("INSERT OR IGNORE INTO small_out (channel_id, run_at, why) VALUES (?, ?, 'больше 1000')",
+                            [(cid, stamp(now)) for cid in passed])
             con.execute("DELETE FROM suggest_hits WHERE run_at < ?",
                         (stamp(now - timedelta(days=SUGGEST_KEEP_DAYS)),))
         if PENDING_FILE:
@@ -3906,8 +3930,12 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
         if video_ids or not quota_hit:
             (folder / "last_ok.txt").write_text(stamp(now), encoding="utf-8")
         # a stored anomaly that fell under MIN_SUBS stays an anomaly; the other small channels are found now or watched
-        small = measure_small(con, [c for c in small_found if c["channel_id"] not in prior_ids],
-                              set(found_channels), roots, now, cutoff, ta, white, terms)
+        try:
+            small = measure_small(con, [c for c in small_found if c["channel_id"] not in prior_ids],
+                                  set(found_channels), roots, now, cutoff, ta, white, terms)
+        except Exception:  # the small channels are a side job: whatever breaks there, the anomalies and the push still happen
+            log.exception("До монеты: сбой, прогон идёт дальше")
+            small = {}
         fill_shorts(con)  # before the crawl, which spends whatever units are left
         crawled, crawl_credit = 0, Counter()
         seeds = [(ch["channel_id"], ch["url"], ranks.get(ch["channel_id"], ch["white"]), ch["created"] > cutoff,
