@@ -418,6 +418,21 @@ class MergeDbTest(unittest.TestCase):
         self.assertIn("snapshots 2", said)
         self.assertIn("было 1, стало 2", said)  # the distinct channels before and after
 
+    def test_merge_tables_include_small(self):  # the watch list of the small channels comes along with the rest
+        make_db(self.target, (self.t1, "A", {}))
+        make_db(self.other, (self.t1, "B", {}))
+        t1 = finder.stamp(self.t1)
+        with closing(sqlite3.connect(self.other)) as con, con:
+            con.execute("INSERT INTO small (run_at, channel_id, url, subs, created) VALUES (?, 'C_s', 'https://x', 500, ?)", (t1, t1))
+            con.execute("INSERT INTO small_videos VALUES (?, 'C_s', 'v1', 't', ?, 70)", (t1, t1))
+            con.execute("INSERT INTO small_finds VALUES (?, 'C_s', 'lofi')", (t1,))
+            con.execute("INSERT INTO small_out VALUES ('C_o', ?, 'ЦА')", (t1,))
+        with self.assertLogs("finder", level="INFO"):
+            counts = finder.merge_db(self.other)
+        self.assertEqual((counts["small"], counts["small_videos"], counts["small_finds"], counts["small_out"]), (1, 1, 1, 1))
+        self.assertEqual(self.rows(self.target, "SELECT channel_id, subs FROM small"), [("C_s", 500)])
+        self.assertEqual(self.rows(self.target, "SELECT channel_id, why FROM small_out"), [("C_o", "ЦА")])
+
     def test_the_other_database_and_the_temp_copy_are_left_alone(self):
         make_db(self.target, (self.t1, "A", {}))
         make_db(self.other, (self.t1, "B", {}))

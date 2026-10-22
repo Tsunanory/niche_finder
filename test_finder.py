@@ -330,8 +330,9 @@ def classify(items, blacklist=(), ta=None):
 
 
 def top(items, ta=None, white=()):
+    """top_video's answer without "seen" (its own test is test_top_video_lists_seen)."""
     with mock.patch.object(finder, "api", FakeAPI(videos={i["id"]: i for i in items})):
-        return finder.top_video([i["id"] for i in items], ta, white)
+        return {k: v for k, v in finder.top_video([i["id"] for i in items], ta, white).items() if k != "seen"}
 
 
 def young_channels(*specs):
@@ -865,6 +866,30 @@ class BigChannelsTest(unittest.TestCase):
                                   "created": datetime.fromisoformat(ago(10)), "uploads": "UU2",
                                   "url": "https://www.youtube.com/channel/C_1000", "white": 0, "music": True, "views": None})
 
+    def test_big_channels_small_out_param(self):  # the channels under MIN_SUBS go to the list `small` gives, never to the big ones
+        fake = FakeAPI(channels={c["id"]: c for c in [
+            channel("C_999", 999, "UU1", views=30000), channel("C_1000", 1000, "UU2"),
+            channel("C_hidden", None, "UU3", hidden=True), channel("C_0", 0, "UU4")]})
+        small: list = []
+        with mock.patch.object(finder, "api", fake):
+            big, flagged = finder.big_channels(list(fake.channels), small=small)
+            plain, _ = finder.big_channels(list(fake.channels))
+        self.assertEqual([c["channel_id"] for c in big], ["C_1000"])
+        self.assertEqual([c["channel_id"] for c in small], ["C_999", "C_0"])  # a hidden count is in neither list
+        self.assertEqual(small[0], {"channel_id": "C_999", "title": "C_999", "subs": 999, "video_count": 10,
+                                    "created": datetime.fromisoformat(ago(10)), "uploads": "UU1",
+                                    "url": "https://www.youtube.com/channel/C_999", "white": 0, "music": True,
+                                    "views": 30000})
+        self.assertEqual(plain, big)  # without the param nothing changes
+        self.assertEqual(flagged, set())
+
+    def test_a_flagged_small_channel_is_in_the_flagged_set_only(self):
+        fake = FakeAPI(channels={"C_hi": channel("C_hi", 50, "UU1", language="hi")})
+        small: list = []
+        with mock.patch.object(finder, "api", fake):
+            big, flagged = finder.big_channels(["C_hi"], ta_list("язык: hi"), small=small)
+        self.assertEqual((big, small, flagged), ([], [], {"C_hi"}))
+
     def test_the_link_is_the_handle_page_for_an_at_handle_else_the_channel_page(self):
         null_url = channel("C_null", 5000, "UU5")
         null_url["snippet"]["customUrl"] = None  # a JSON null, not an absent key
@@ -1313,7 +1338,8 @@ class CheckChannelTest(unittest.TestCase):
         fake = self.world("x", page([ago(5), ago(200)], ids=["u1", "u2"]))  # a young channel may show old re-uploads
         result = self.check(fake, candidate("x", 10))
         self.assertEqual(result, {"videos": 2, "oldest": finder.stamp(datetime.fromisoformat(ago(200))), "white": 3, "shorts": 0,
-                                  "top": {"title": "Top", "views": 50, "published_at": "2026-10-06T12:00:00Z", "median": 10, "likes": None, "white": 3}})
+                                  "top": {"title": "Top", "views": 50, "published_at": "2026-10-06T12:00:00Z", "median": 10, "likes": None, "white": 3,
+                                          "seen": [("u1", "Top", "2026-10-06T12:00:00Z", 50), ("u2", "u2", "2026-10-06T12:00:00Z", 10)]}})
         self.assertEqual(fake.playlists_requested(), ["UULF_x"])
         self.assertEqual(fake.shorts_requested(), ["UUSH_x"])
         self.assertEqual(fake.ids_requested("videos"), ["u1", "u2"])
@@ -1364,7 +1390,7 @@ class CheckChannelTest(unittest.TestCase):
     def test_a_long_upload_that_is_not_a_20_minute_music_video_gives_a_top_without_views(self):
         fake = self.world("x", page([ago(5)], ids=["u2"]), u2=video("u2", "C_x", "PT10M", views=99))
         result = self.check(fake, candidate("x", 10))
-        self.assertEqual((result["videos"], result["top"]), (1, {"white": 3}))
+        self.assertEqual((result["videos"], result["top"]), (1, {"white": 3, "seen": [("u2", "u2", "2026-10-06T12:00:00Z", 99)]}))
         self.assertEqual((result["shorts"], fake.shorts_requested()), (None, []))  # not saved anyway: no unit spent on it
 
     def test_the_shorts_are_counted_for_a_channel_with_a_top_video(self):
@@ -1491,9 +1517,26 @@ class TopVideoTest(unittest.TestCase):
 
     def test_an_empty_list_makes_no_api_call(self):
         with mock.patch.object(finder, "api") as fake:
-            self.assertEqual(finder.top_video([]), {"white": 0})
-            self.assertEqual(finder.top_video([], None, WHITE), {"white": 3})
+            self.assertEqual(finder.top_video([]), {"white": 0, "seen": []})
+            self.assertEqual(finder.top_video([], None, WHITE), {"white": 3, "seen": []})
         fake.assert_not_called()
+
+    def test_top_video_lists_seen(self):  # every upload with a view count, any length or category, in the API's order
+        no_stats = video("v_nostats", "C", "PT2H", views=5)
+        del no_stats["statistics"]
+        items = [video("v_short", "C", "PT3M", views=70, title="Short", published="2026-10-05T01:00:00Z"),
+                 video("v_long", "C", "PT30M", views=500, title="Long", published="2026-10-04T02:00:00Z"),
+                 video("v_talk", "C", "PT3H", views=9, title="Talk", category="22", published="2026-10-03T03:00:00Z"),
+                 no_stats]
+        fake = FakeAPI(videos={i["id"]: i for i in items})
+        with mock.patch.object(finder, "api", fake):
+            best = finder.top_video([i["id"] for i in items])
+        self.assertEqual(best["seen"], [("v_short", "Short", "2026-10-05T01:00:00Z", 70),
+                                        ("v_long", "Long", "2026-10-04T02:00:00Z", 500),
+                                        ("v_talk", "Talk", "2026-10-03T03:00:00Z", 9)])
+        self.assertEqual(best["title"], "Long")  # the rest of the answer is as before
+        with mock.patch.object(finder, "api", FakeAPI(videos={"v_hi": video("v_hi", "C", "PT3M", title="Hindi")})):
+            self.assertEqual(finder.top_video(["v_hi"], ta_list("hindi")), {"ta": True})  # no "seen" for a TA hit
 
     def test_ids_go_out_in_chunks_of_50_and_the_best_of_all_chunks_wins(self):
         items = [video("v%03d" % n, "C", "PT2H", views=n) for n in range(120)]
@@ -2281,7 +2324,8 @@ class RunTest(RunCase):
                     con.execute(row)
                 self.run_finder(["a"], NOW)
                 tables = {r["name"] for r in self.query("SELECT name FROM sqlite_master WHERE type = 'table'")}
-                self.assertEqual(tables, {"runs", "snapshots", "funnel", "video_views", "suggest_hits", "crawled", "finds", "auto_keys"})
+                self.assertEqual(tables, {"runs", "snapshots", "funnel", "video_views", "suggest_hits", "crawled", "finds", "auto_keys",
+                                  "small", "small_videos", "small_finds", "small_out"})
                 self.assertEqual(set(self.snapshots()), {"C_new", "C_young"})  # the old row is gone, not migrated
 
     def test_a_blacklisted_keyword_is_never_searched(self):
@@ -4458,8 +4502,33 @@ class PrepareTest(unittest.TestCase):
             finder.prepare(con)
             self.assertEqual(self.columns(con)[-len(self.LATE):], self.LATE)
             self.assertEqual({r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")},
-                             {"runs", "snapshots", "funnel", "video_views", "suggest_hits", "crawled", "finds", "auto_keys"})
+                             {"runs", "snapshots", "funnel", "video_views", "suggest_hits", "crawled", "finds", "auto_keys",
+                              "small", "small_videos", "small_finds", "small_out"})
             self.assertEqual({r[1]: r[2] for r in con.execute("PRAGMA table_info(snapshots)")}["videos"], "INTEGER")
+
+    def test_prepare_creates_small_tables(self):
+        columns = {"small": ["run_at", "channel_id", "url", "title", "subs", "channel_views", "created", "videos", "oldest_at",
+                             "shorts", "top_views", "top_published_at"],
+                   "small_videos": ["run_at", "channel_id", "video_id", "title", "published_at", "views"],
+                   "small_finds": ["run_at", "channel_id", "keyword"],
+                   "small_out": ["channel_id", "run_at", "why"]}
+        keys = {"small": ["run_at", "channel_id"], "small_videos": ["run_at", "video_id"],
+                "small_finds": ["run_at", "channel_id", "keyword"], "small_out": ["channel_id"]}
+        with closing(sqlite3.connect(":memory:")) as con:
+            finder.prepare(con)
+            finder.prepare(con)  # a second time changes nothing
+            for table, names in columns.items():
+                info = list(con.execute("PRAGMA table_info(%s)" % table))
+                self.assertEqual([r[1] for r in info], names, table)
+                self.assertEqual([r[1] for r in sorted((r for r in info if r[5]), key=lambda r: r[5])], keys[table], table)
+            notnull = {t: {r[1] for r in con.execute("PRAGMA table_info(%s)" % t) if r[3]} for t in columns}
+            self.assertEqual(notnull["small"], {"run_at", "channel_id", "url", "subs", "created"})
+            self.assertEqual(notnull["small_videos"], {"run_at", "channel_id", "video_id", "views"})
+            self.assertEqual(notnull["small_out"], {"run_at", "why"})  # a TEXT primary key allows NULL in SQLite; as written in the plan
+
+    def test_merge_tables_include_small(self):
+        for table in ("small", "small_videos", "small_finds", "small_out"):
+            self.assertIn(table, finder.MERGE_TABLES)
 
     def test_base_funnel_migrates_once_and_keeps_old_rows(self):
         with closing(sqlite3.connect(":memory:")) as con:

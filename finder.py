@@ -218,6 +218,11 @@ from xml.sax.saxutils import escape
 
 BASE = Path(os.environ.get("FINDER_HOME") or Path(__file__).resolve().parent)  # the data folder: .env, finder.db, the lists cache; FINDER_HOME lets another checkout of the code work on the run folder's data
 MIN_SUBS = 1000
+SMALL_TAB = ("small", "До монеты")  # (key, name) of the Sheet's first tab: channels under MIN_SUBS that start growing sharply (owner, 2026-10-22)
+SMALL_RISE = 2.0              # «резкий рост»: subscribers (or the channel's views) gained a day at least this many times its own pace (subs / age) ...
+SMALL_MIN_SUBS_A_DAY = 5      # ... and at least this many subscribers a day ...
+SMALL_MIN_VIEWS_A_DAY = 250   # ... or, for the views, at least this many a day (MIN_VIEWS_PER_SUB x SMALL_MIN_SUBS_A_DAY)
+SMALL_DEEP_MAX = 500          # small channels whose long videos (and their views) a run reads: about 3 units each, taken from what the crawl would spend
 MAX_VIDEOS = 270  # long videos (those of the "Videos" tab): a channel with this many or more does not fit
 FEW_VIDEOS = 30  # the tabs 1 and 3 hold the channels with at most this many
 SHORTS_PER_VIDEO = 1  # a channel with more Shorts than this many per long video is on no channel tab: «много шортсов и мало видео» (owner, 2026-10-16)
@@ -320,7 +325,8 @@ FINDS_SHOWN = 3  # phrases named in the column "Найден фразами" of 
 STALE_HOURS = 30  # no successful run for longer than this is an error
 RUN_EVERY_HOURS = 20  # at most one complete run per this many hours: the daily scheduler retries must not all search
 TABLE = "аномалии.xlsx"
-MERGE_TABLES = ("runs", "snapshots", "funnel", "video_views", "finds", "suggest_hits", "crawled", "auto_keys")  # what --merge-db copies
+MERGE_TABLES = ("runs", "snapshots", "funnel", "video_views", "finds", "suggest_hits", "crawled", "auto_keys",
+                "small", "small_videos", "small_finds", "small_out")  # what --merge-db copies
 MERGE_BUSY_SECONDS = 120  # --merge-db waits this long for the lock of a live finder that is writing
 HISTORY_DIR = Path(__file__).resolve().with_name("history")  # finder databases of machines that are gone; every sync start merges them (merge_history)
 # Sheet v2, shared "anyone with the link: viewer", so --sync reads it without a login; a line SHEETS_ID= in .env overrides it
@@ -426,6 +432,27 @@ CREATE TABLE IF NOT EXISTS video_views (run_at TEXT NOT NULL, video_id TEXT NOT 
   full INTEGER NOT NULL, PRIMARY KEY (run_at, video_id));
 CREATE TABLE IF NOT EXISTS finds (run_at TEXT NOT NULL, channel_id TEXT NOT NULL, keyword TEXT NOT NULL,
   PRIMARY KEY (run_at, channel_id, keyword));  -- the phrases whose results held an anomaly channel, per run
+-- the channels under MIN_SUBS are kept apart from snapshots: a snapshots row counts as an anomaly everywhere
+CREATE TABLE IF NOT EXISTS small (
+  run_at TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  url TEXT NOT NULL,
+  title TEXT,
+  subs INTEGER NOT NULL,
+  channel_views INTEGER,  -- the channel's total views (Shorts included); NULL when YouTube gave none
+  created TEXT NOT NULL,
+  videos INTEGER,  -- from here: NULL unless this run read the channel's long videos
+  oldest_at TEXT,
+  shorts INTEGER,
+  top_views INTEGER,
+  top_published_at TEXT,
+  PRIMARY KEY (run_at, channel_id)
+);
+CREATE TABLE IF NOT EXISTS small_videos (run_at TEXT NOT NULL, channel_id TEXT NOT NULL, video_id TEXT NOT NULL, title TEXT,
+  published_at TEXT, views INTEGER NOT NULL, PRIMARY KEY (run_at, video_id));  -- the views of each upload when a run read the channel
+CREATE TABLE IF NOT EXISTS small_finds (run_at TEXT NOT NULL, channel_id TEXT NOT NULL, keyword TEXT NOT NULL,
+  PRIMARY KEY (run_at, channel_id, keyword));  -- the phrases whose results held a small channel, per run
+CREATE TABLE IF NOT EXISTS small_out (channel_id TEXT PRIMARY KEY, run_at TEXT NOT NULL, why TEXT NOT NULL);  -- no longer watched
 """
 
 
@@ -2516,11 +2543,13 @@ def classify_videos(video_ids: list[str], blacklist: list[str], ta: dict | None 
     return found
 
 
-def big_channels(channel_ids: list[str], ta: dict | None = None, white: list = ()) -> tuple[list[dict], set[str]]:
+def big_channels(channel_ids: list[str], ta: dict | None = None, white: list = (),
+                 small: list | None = None) -> tuple[list[dict], set[str]]:
     """The channels that can be anomalies, and the ids of those the black list of TA flagged, whatever their size.
 
     Each candidate also has "white", its rank on the white list (len(white) = none), and "music", False only when
-    YouTube lists topics for the channel and none of them is music.
+    YouTube lists topics for the channel and none of them is music. A `small` list takes, as the same dicts, the
+    channels with a visible count under MIN_SUBS (the same call answers for them); a hidden count is in neither.
     """
     ta = NO_TA if ta is None else ta
     big, flagged, skipped = [], set(), []
@@ -2539,18 +2568,18 @@ def big_channels(channel_ids: list[str], ta: dict | None = None, white: list = (
                 subs = int(stats.get("subscriberCount", 0))  # absent when the count is hidden
                 video_count = int(stats.get("videoCount", 0))
                 created = datetime.fromisoformat(snippet["publishedAt"])  # the channel's creation
-                if not stats.get("hiddenSubscriberCount", False) and subs >= MIN_SUBS:
+                if not stats.get("hiddenSubscriberCount", False) and (subs >= MIN_SUBS or small is not None):
                     custom = snippet.get("customUrl", "")
                     path = custom if isinstance(custom, str) and custom.startswith("@") else "channel/" + cid
                     topics = (ch.get("topicDetails") or {}).get("topicCategories")
                     about = snippet["title"] + " " + str(snippet.get("description") or "")
-                    big.append({"channel_id": cid, "title": snippet["title"], "subs": subs,
-                                "video_count": video_count, "created": created, "views": count(stats.get("viewCount")),
-                                "uploads": ch["contentDetails"]["relatedPlaylists"]["uploads"],
-                                "url": "https://www.youtube.com/" + path,
-                                "white": white_rank(white, about, [snippet.get("defaultLanguage")],
-                                                    snippet.get("country")),
-                                "music": not topics or any("music" in str(t).casefold() for t in topics)})
+                    (big if subs >= MIN_SUBS else small).append({
+                        "channel_id": cid, "title": snippet["title"], "subs": subs,
+                        "video_count": video_count, "created": created, "views": count(stats.get("viewCount")),
+                        "uploads": ch["contentDetails"]["relatedPlaylists"]["uploads"],
+                        "url": "https://www.youtube.com/" + path,
+                        "white": white_rank(white, about, [snippet.get("defaultLanguage")], snippet.get("country")),
+                        "music": not topics or any("music" in str(t).casefold() for t in topics)})
             except BAD_ITEM:
                 skipped.append(cid)
     if skipped:
@@ -2633,9 +2662,10 @@ def top_video(video_ids: list[str], ta: dict | None = None, white: list = ()) ->
     list of TA: the channel is then out. Otherwise a dict with "white", the best rank on the white list over all the
     uploads (title and tags, whatever their length or category), and, when there is one, the most viewed upload of
     20 minutes or longer in the music category (the first wins a tie) as "title", "views" and "published_at", as of
-    now, and the "median" views of all such uploads."""
+    now, and the "median" views of all such uploads. Also "seen", every upload with a view count (any length or
+    category) as (video id, title, published_at, views) in the API's order."""
     ta = NO_TA if ta is None else ta
-    best, rank, views_all = {}, len(white), []
+    best, rank, views_all, seen = {}, len(white), [], []
     for i in range(0, len(video_ids), 50):
         response = api("videos", part="contentDetails,statistics,snippet", id=",".join(video_ids[i:i + 50]))
         for v in response.get("items", []):
@@ -2643,7 +2673,7 @@ def top_video(video_ids: list[str], ta: dict | None = None, white: list = ()) ->
                 duration = parse_duration(v["contentDetails"]["duration"])
                 views = int(v["statistics"]["viewCount"])
                 snippet = v["snippet"]
-                title, published_at = snippet["title"], snippet["publishedAt"]
+                title, published_at, video_id = snippet["title"], snippet["publishedAt"], str(v["id"])
                 langs = [snippet.get("defaultLanguage"), snippet.get("defaultAudioLanguage")]
                 text = " ".join([title, *map(str, snippet.get("tags") or [])])
                 if ta_hit(ta, text, langs):
@@ -2651,12 +2681,13 @@ def top_video(video_ids: list[str], ta: dict | None = None, white: list = ()) ->
                 rank = min(rank, white_rank(white, text, langs))
             except BAD_ITEM:
                 continue  # a malformed item is skipped, never fatal
+            seen.append((video_id, title, published_at, views))
             if duration >= MIN_DURATION and snippet.get("categoryId") == MUSIC_CATEGORY:
                 views_all.append(views)
                 if not best or views > best["views"]:
                     best = {"title": title, "views": views, "published_at": published_at,
                             "likes": count(v["statistics"].get("likeCount"))}
-    return {**best, **({"median": statistics.median_low(views_all)} if views_all else {}), "white": rank}
+    return {**best, **({"median": statistics.median_low(views_all)} if views_all else {}), "white": rank, "seen": seen}
 
 
 def check_channel(ch: dict, cutoff: datetime, ta: dict | None, white: list) -> dict | None:
