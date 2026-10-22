@@ -3346,6 +3346,92 @@ def known_channel_stored(folder: Path, cutoff: datetime) -> bool:
         return row is not None
 
 
+def small_watch(con: sqlite3.Connection, cutoff: datetime) -> list[str]:
+    """The ids of the small channels a run measures again, in the order they were first seen: not put out (small_out),
+    never snapshotted (a channel that passed MIN_SUBS goes the way of the anomalies), and still young: created after
+    `cutoff`, or its first long video (the newest `oldest_at` known) is, or, while no run read its videos, it was first
+    seen after `cutoff`."""
+    first, born, oldest = {}, {}, {}
+    for cid, run_at, created, oldest_at in con.execute(
+            "SELECT channel_id, run_at, created, oldest_at FROM small WHERE channel_id NOT IN (SELECT channel_id FROM small_out)"
+            " AND channel_id NOT IN (SELECT channel_id FROM snapshots) ORDER BY run_at"):
+        first.setdefault(cid, run_at)
+        born[cid] = created
+        if oldest_at:
+            oldest[cid] = oldest_at
+    since = stamp(cutoff)
+    return [cid for cid, seen in first.items()
+            if born[cid] > since or oldest.get(cid, "") > since or (cid not in oldest and seen > since)]
+
+
+def measure_small(con: sqlite3.Connection, small: list[dict], found: set[str], roots: dict, now: datetime,
+                  cutoff: datetime, ta: dict | None, white: list, terms: list[str]) -> dict:
+    """Store this run's measure of each small channel (`small`: big_channels' dicts of the ones to keep; `found`: those
+    the search phrases found, with `roots` naming the phrases), then read the long videos (check_channel) of up to
+    SMALL_DEEP_MAX of them: first the ones that rise now (the larger rise first), then those never read (the newest
+    found first), then the rest (the longest unread first). A channel that does not fit, hits the black list of TA or
+    has a black-listed top title is put out (small_out) for good; the others get their video fields and the views of
+    every upload (small_videos), one commit each. A refusal, or CRAWL_ERRORS_IN_A_ROW errors in a row, stop the reads
+    (the rows stay); one other error skips the channel. Returns {"watched": measured, "rising": rising now, "deep": read}."""
+    run_at = stamp(now)
+    out = {cid for (cid,) in con.execute("SELECT channel_id FROM small_out")}
+    small = [ch for ch in small if ch["channel_id"] not in out]
+    with con:
+        con.executemany("INSERT OR REPLACE INTO small (run_at, channel_id, url, title, subs, channel_views, created)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        [(run_at, ch["channel_id"], ch["url"], ch["title"], ch["subs"], ch["views"], stamp(ch["created"]))
+                         for ch in small])
+        con.executemany("INSERT OR IGNORE INTO small_finds (run_at, channel_id, keyword) VALUES (?, ?, ?)",
+                        [(run_at, ch["channel_id"], keyword) for ch in small if ch["channel_id"] in found
+                         for keyword in roots.get(ch["channel_id"], ())])
+    trail, read, oldest = defaultdict(list), {}, {}  # the measures of each channel, when its videos were last read, its first video
+    for cid, at, subs, views, oldest_at, videos in con.execute(
+            "SELECT channel_id, run_at, subs, channel_views, oldest_at, videos FROM small WHERE channel_id IN"
+            " (SELECT channel_id FROM small WHERE run_at = ?) ORDER BY run_at", (run_at,)):
+        trail[cid].append((datetime.fromisoformat(at), subs, views))
+        if videos is not None:
+            read[cid] = trail[cid][-1][0]
+        oldest[cid] = oldest_at or oldest.get(cid)
+    rise = {}
+    for ch in small:
+        cid = ch["channel_id"]
+        growth = small_growth(trail[cid], now, ch["subs"], ch["views"], small_age(stamp(ch["created"]), oldest[cid], now))
+        if small_rising(growth):
+            rise[cid] = max(r for r in (growth[1], growth[3]) if r is not None)
+    rank = lambda cid: ((0, -rise[cid]) if cid in rise else (1, -trail[cid][0][0].timestamp()) if cid not in read
+                        else (2, read[cid].timestamp()))
+    deep = failed = 0
+    for ch in sorted(small, key=lambda ch: rank(ch["channel_id"]))[:SMALL_DEEP_MAX]:
+        cid = ch["channel_id"]
+        try:
+            result = check_channel(ch, cutoff, ta, white)
+        except NETWORK_ERRORS as err:
+            failed += 1
+            if is_refusal(err) or failed >= CRAWL_ERRORS_IN_A_ROW:
+                log.warning("До монеты: чтение видео остановлено (%s), прочитано у %d каналов, остальные в следующий раз",
+                            error_reason(err), deep)
+                break
+            log.warning("До монеты: видео канала не прочитаны: %s (%s); иду дальше", ch["url"], error_reason(err))
+            continue
+        failed = 0
+        top = (result or {}).get("top", {})
+        why = ("не подходит" if result is None else "ЦА" if result.get("ta")
+               else "чёрный список" if "views" in top and any(term in top["title"].casefold() for term in terms) else None)
+        with con:
+            if why:
+                con.execute("INSERT OR REPLACE INTO small_out (channel_id, run_at, why) VALUES (?, ?, ?)", (cid, run_at, why))
+            else:
+                con.execute("UPDATE small SET videos = ?, oldest_at = ?, shorts = ?, top_views = ?, top_published_at = ?"
+                            " WHERE run_at = ? AND channel_id = ?",
+                            (result["videos"], result["oldest"], result["shorts"], top.get("views"), top.get("published_at"),
+                             run_at, cid))
+                con.executemany("INSERT OR REPLACE INTO small_videos (run_at, channel_id, video_id, title, published_at, views)"
+                                " VALUES (?, ?, ?, ?, ?, ?)", [(run_at, cid, *video) for video in top["seen"]])
+        deep += not why
+    log.info("До монеты: под наблюдением %d, растут %d, видео прочитаны у %d", len(small), len(rise), deep)
+    return {"watched": len(small), "rising": len(rise), "deep": deep}
+
+
 def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, ta: dict | None = None,
         white: list = (), banned: list[str] = ()) -> dict:
     """Search due phrase windows, recheck stored candidates, then crawl their featured channels."""
@@ -3360,7 +3446,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
     skipped_keywords = len(keywords) - len(searched)
     empty = {"keywords": 0, "skipped_keywords": skipped_keywords, "videos": 0, "qualified": 0, "channels": 0,
              "anomalies": 0, "new": 0, "crawled": 0, "quota_hit": False, "stale": False, "table": False,
-             "recent": False, "idle": False, "tabs": [0] * len(ANOMALY_TABS), "banned": 0}
+             "recent": False, "idle": False, "tabs": [0] * len(ANOMALY_TABS), "banned": 0, "small": {}}
     if not searched:
         log.error("Исправьте keywords.txt, blacklist.txt или tags_ta.txt: все фразы (%d) попали в чёрные списки",
                   skipped_keywords)
@@ -3538,9 +3624,12 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
         known = {cid: source or FROM_SEARCH for cid, source in con.execute(
             "SELECT channel_id, source FROM snapshots WHERE %s ORDER BY run_at" % RECHECK,
             {"cutoff": stamp(cutoff)})}
-        log.info("Известных каналов на перепроверку: %d, это около %d единиц", len(known), 3 * len(known))
-        big, ta_channels = big_channels([cid for cid in dict.fromkeys([*found_channels, *known])
-                                         if cid not in ta_seen and cid not in banned_ids], ta, white)
+        watched = small_watch(con, cutoff)
+        log.info("Известных каналов на перепроверку: %d, это около %d единиц; малых каналов на перемер: %d",
+                 len(known), 3 * len(known), len(watched))
+        small_found = []
+        big, ta_channels = big_channels([cid for cid in dict.fromkeys([*found_channels, *known, *watched])
+                                         if cid not in ta_seen and cid not in banned_ids], ta, white, small_found)
         ta_channels |= ta_seen
         snapshots, stopped = [], set()
         ranks = {}
@@ -3645,6 +3734,9 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
                  ", ".join("%s (случайно в %.0f%%)" % (k, 100 * p) for k, p in flagged.items()) or "нет")
         if video_ids or not quota_hit:
             (folder / "last_ok.txt").write_text(stamp(now), encoding="utf-8")
+        # a stored anomaly that fell under MIN_SUBS stays an anomaly; the other small channels are found now or watched
+        small = measure_small(con, [c for c in small_found if c["channel_id"] not in prior_ids],
+                              set(found_channels), roots, now, cutoff, ta, white, terms)
         fill_shorts(con)  # before the crawl, which spends whatever units are left
         crawled, crawl_credit = 0, Counter()
         seeds = [(ch["channel_id"], ch["url"], ranks.get(ch["channel_id"], ch["white"]), ch["created"] > cutoff,
@@ -3664,7 +3756,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
             "qualified": len(qualified), "channels": len(big_ids), "anomalies": len(snapshots),
             "new": sum(s[1] not in prior_ids for s in snapshots), "crawled": crawled, "quota_hit": quota_hit,
             "stale": stale, "table": write_table(folder, push=True, white_order=white_order, now=now, phrases=keywords, blocked=suggestion_blocked, banned=banned), "recent": False,
-            "idle": idle, "tabs": tabs, "banned": len(banned_ids)}
+            "idle": idle, "tabs": tabs, "banned": len(banned_ids), "small": small}
 
 def copy_db(source: Path, copy: Path) -> None:
     """Copy the database `source` to the new file `copy` with the sqlite3 backup API, from a read-only connection: a

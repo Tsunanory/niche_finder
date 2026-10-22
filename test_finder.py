@@ -62,7 +62,7 @@ TAB_KEYS = ["anomalies_1", "anomalies_2", "anomalies_3", "anomalies_4"]
 ALL_NAME, ALL_KEY = "Все каналы", "all"  # the tab of every channel found, before the four
 NO_OP_STATS = {"keywords": 0, "skipped_keywords": 0, "videos": 0, "qualified": 0, "channels": 0, "anomalies": 0,
                "new": 0, "crawled": 0, "quota_hit": True, "stale": False, "table": False, "recent": False,
-               "idle": False, "tabs": [0, 0, 0, 0], "banned": 0}
+               "idle": False, "tabs": [0, 0, 0, 0], "banned": 0, "small": {}}
 QUOTA_INFO = "Ничего делать не нужно: квота поиска на сегодня уже израсходована (%s), новых данных нет"
 RECENT_INFO = "Ничего делать не нужно: полный поиск уже был %.1f ч назад, следующий не раньше чем через %d ч после него"
 SEARCH_STOPPED = "Ничего делать не нужно: поиск остановлен на фразе %d из %d (%s), продолжаю с найденным: видео %d"
@@ -1660,7 +1660,8 @@ class RunCase(unittest.TestCase):
             counter.clear()
             self.addCleanup(counter.clear)
         for patcher in (mock.patch.object(finder.random, "shuffle", lambda seq: None),  # fixed tie order
-                        mock.patch.object(finder, "CRAWL_DEPTH", 0)):  # no crawl, unless a test says so
+                        mock.patch.object(finder, "CRAWL_DEPTH", 0),  # no crawl, unless a test says so
+                        mock.patch.object(finder, "SMALL_DEEP_MAX", 0)):  # no deep reads of small channels, unless a test says so
             patcher.start()
             self.addCleanup(patcher.stop)
         self.fake = FakeAPI(
@@ -2243,7 +2244,8 @@ class RunTest(RunCase):
                          [(logging.WARNING, SEARCH_STOPPED % (2, 2, "quotaExceeded", 8))])
         self.assertEqual(stats, {"keywords": 1, "skipped_keywords": 0, "videos": 8, "qualified": 6, "channels": 4,
                                  "anomalies": 2, "new": 2, "crawled": 0, "quota_hit": True, "stale": False,
-                                 "table": True, "recent": False, "idle": False, "tabs": [2, 2, 0, 0], "banned": 0})
+                                 "table": True, "recent": False, "idle": False, "tabs": [2, 2, 0, 0], "banned": 0,
+                                 "small": {"watched": 1, "rising": 0, "deep": 0}})  # C_small is under MIN_SUBS: kept apart
         run_at = finder.stamp(NOW)
         self.assertEqual(self.query("SELECT * FROM runs"), [{"run_at": run_at, "complete": 0}])  # "b" failed
         snaps = self.snapshots()
@@ -2633,7 +2635,8 @@ class TaRunTest(RunCase):
         self.assertEqual(row["found"], sum(row[k] for k in buckets))  # the funnel adds up
         self.assertEqual(stats, {"keywords": 1, "skipped_keywords": 0, "videos": 8, "qualified": 5, "channels": 3,
                                  "anomalies": 1, "new": 1, "crawled": 0, "quota_hit": False, "stale": False,
-                                 "table": True, "recent": False, "idle": False, "tabs": [1, 1, 0, 0], "banned": 0})
+                                 "table": True, "recent": False, "idle": False, "tabs": [1, 1, 0, 0], "banned": 0,
+                                 "small": {"watched": 1, "rising": 0, "deep": 0}})
         self.assertEqual(set(self.snapshots()), {"C_young"})  # C_new is flagged: no snapshot
         self.assertEqual(set(self.fake.playlists_requested()), {"UULF_young", "UULF_old", "UULF_many"})  # not C_new's
 
@@ -2802,7 +2805,8 @@ class RefreshTest(RunCase):
                         " oldest_at = '2026-07-02T00:00:00+00:00' WHERE channel_id = 'C_new'")
         self.fake.calls.clear()
         stats = self.run_finder(["nothing"], NOW + timedelta(hours=21))  # 98 days after its creation
-        self.assertEqual(self.fake.ids_requested("channels"), ["C_young"])  # not C_new: too old to look at
+        # not C_new: too old to look at; C_small, kept by the first run as a small channel, is measured again
+        self.assertEqual(self.fake.ids_requested("channels"), ["C_young", "C_small"])
         self.assertEqual((stats["channels"], stats["anomalies"]), (1, 1))
         self.assertEqual(set(self.snapshots(NOW + timedelta(hours=21))), {"C_young"})
 
@@ -3891,7 +3895,8 @@ class CrawlTest(RunCase):
         self.assertEqual([m for lvl, m in self.logs if lvl == logging.WARNING], [self.SPENT])
         self.assertEqual(stats, {"keywords": 0, "skipped_keywords": 0, "videos": 0, "qualified": 0, "channels": 1,
                                  "anomalies": 1, "new": 0, "crawled": 1, "quota_hit": True, "stale": True,
-                                 "table": True, "recent": False, "idle": False, "tabs": [2, 2, 0, 0], "banned": 0})
+                                 "table": True, "recent": False, "idle": False, "tabs": [2, 2, 0, 0], "banned": 0,
+                                 "small": {"watched": 0, "rising": 0, "deep": 0}})
         self.assertEqual(self.searches(), ["t"])  # the one search that was refused
         self.assertEqual(self.sources(later), {"C_seed": "поиск", "C_kid": url("C_seed")})
         self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_kid"])  # the crawl starts from the known channel
@@ -4088,7 +4093,7 @@ class BannedRunTest(RunCase):
         self.fake.search[("e", None)] = search_page([])
         self.fake.calls.clear()
         stats = self.run_finder(["e"], LATER, banned=self.BAN_NEW)
-        self.assertEqual(self.fake.ids_requested("channels"), ["C_young"])
+        self.assertEqual(self.fake.ids_requested("channels"), ["C_young", "C_small"])  # C_small, kept by the first run, is measured again
         self.assertNotIn("UULF_new", self.fake.playlists_requested())
         self.assertEqual((stats["banned"], stats["anomalies"], set(self.snapshots(LATER))), (1, 1, {"C_young"}))
         self.assertEqual(set(self.snapshots(NOW)), {"C_new", "C_young"})  # the earlier run's snapshot is not touched
@@ -4286,6 +4291,195 @@ class SmallMathTest(unittest.TestCase):
         self.assertEqual(finder.small_leader(tie)[0], "A")  # the first of a tie
         down = [(NOW - timedelta(days=1), "A", "t", new(60 * 48), 500), (NOW, "A", "t", new(60 * 48), 300)]
         self.assertEqual(finder.small_leader(down)[3], 0)   # views taken away: no negative rate
+
+
+class SmallRunTest(RunCase):
+    """run() keeps the channels under MIN_SUBS (found by the phrase, then watched) in `small`, never in `snapshots`,
+    measures them again every run, and reads the long videos of up to SMALL_DEEP_MAX of them."""
+
+    def setUp(self):
+        super().setUp()
+        self.fake = FakeAPI(search={("t", None): search_page([])})
+
+    def add(self, name, subs=500, views=30000, created=None, dates=(5, 2)):
+        """A channel with two long videos: v_<name> (the one the phrase finds, 700 views) and w_<name> (300 views)."""
+        cid = "C_" + name
+        self.fake.channels[cid] = channel(cid, subs, "UU_" + name, title=name, views=views, created=created)
+        self.fake.videos["v_" + name] = video("v_" + name, cid, "PT1H30M", views=700, published=ago(dates[0]))
+        self.fake.videos["w_" + name] = video("w_" + name, cid, "PT1H", views=300, title="second " + name, published=ago(dates[1]))
+        self.fake.playlists[("UULF_" + name, None)] = page([ago(d) for d in dates], ids=["v_" + name, "w_" + name])
+
+    def find(self, *names, phrase="t"):
+        """What the phrase finds from now on (a phrase that was searched is searched again only days later)."""
+        self.fake.search[(phrase, None)] = search_page(["v_" + name for name in names])
+
+    def grow(self, name, subs, views):
+        self.fake.channels["C_" + name]["statistics"].update(subscriberCount=str(subs), viewCount=str(views))
+
+    def small(self, where="1"):
+        return self.query("SELECT * FROM small WHERE %s ORDER BY run_at, channel_id" % where)
+
+    def read(self, now, deep=1, phrases=("t",), **kwargs):
+        """One run at `now` that may read the long videos of `deep` small channels; returns the playlists it asked for."""
+        self.fake.calls.clear()
+        with mock.patch.object(finder, "SMALL_DEEP_MAX", deep):
+            self.run_finder(phrases, now, **kwargs)
+        return self.fake.playlists_requested()
+
+    def test_small_channel_stored_not_snapshotted(self):
+        self.add("small")
+        self.find("small")
+        stats = self.run_finder(["t"], NOW)
+        self.assertEqual(self.small(), [{
+            "run_at": finder.stamp(NOW), "channel_id": "C_small", "url": url("C_small"), "title": "small", "subs": 500,
+            "channel_views": 30000, "created": finder.stamp(datetime.fromisoformat(ago(10))), "videos": None,
+            "oldest_at": None, "shorts": None, "top_views": None, "top_published_at": None}])
+        self.assertEqual(self.query("SELECT * FROM snapshots"), [])  # a snapshot would count as an anomaly everywhere
+        self.assertEqual(self.query("SELECT run_at, channel_id, keyword FROM small_finds"),
+                         [{"run_at": finder.stamp(NOW), "channel_id": "C_small", "keyword": "t"}])
+        self.assertEqual(stats["small"], {"watched": 1, "rising": 0, "deep": 0})
+        self.assertEqual(self.fake.playlists_requested(), [])  # SMALL_DEEP_MAX is 0 here
+
+    def test_small_channel_remeasured_next_run(self):
+        self.add("small")
+        self.find("small")
+        self.run_finder(["t"], NOW)
+        self.find()  # the phrase finds nothing any more
+        self.grow("small", 560, 60000)
+        self.fake.calls.clear()
+        stats = self.run_finder(["t"], LATER)
+        self.assertEqual(self.fake.ids_requested("channels"), ["C_small"])
+        self.assertEqual([(r["run_at"], r["subs"], r["channel_views"]) for r in self.small()],
+                         [(finder.stamp(NOW), 500, 30000), (finder.stamp(LATER), 560, 60000)])
+        self.assertEqual(self.query("SELECT run_at FROM small_finds"), [{"run_at": finder.stamp(NOW)}])  # run 2: no phrase found it
+        self.assertEqual(stats["small"], {"watched": 1, "rising": 1, "deep": 0})  # 30000 views a day against its pace of 5454
+
+    def test_a_channel_with_a_snapshot_never_goes_to_small(self):
+        self.add("x", subs=1200)
+        self.find("x")
+        self.run_finder(["t"], NOW)
+        self.assertEqual((set(self.snapshots()), self.small()), ({"C_x"}, []))
+        self.grow("x", 900, 40000)  # fewer than 1000 now, and it is checked again as a stored channel
+        stats = self.run_finder(["t"], LATER)
+        self.assertEqual((self.small(), stats["small"]), ([], {"watched": 0, "rising": 0, "deep": 0}))
+
+    def test_deep_read_rising_first_and_capped(self):
+        self.add("rise")
+        self.add("flat")
+        self.find("flat", "rise")  # the flat one comes first in the answer of channels.list
+        self.run_finder(["t"], NOW)
+        self.find()
+        self.grow("rise", 560, 60000)  # 30000 views a day over a pace of 5454: rising
+        self.grow("flat", 505, 30100)  # 100 views and 5 subscribers a day: not
+        with self.assertLogs("finder", level="INFO") as logs:
+            asked = self.read(LATER, deep=1)
+        self.assertEqual(asked, ["UULF_rise"])
+        self.assertIn("До монеты: под наблюдением 2, растут 1, видео прочитаны у 1", [r.getMessage() for r in logs.records])
+        row = self.small("run_at = '%s' AND channel_id = 'C_rise'" % finder.stamp(LATER))[0]
+        self.assertEqual((row["videos"], row["oldest_at"], row["shorts"], row["top_views"], row["top_published_at"]),
+                         (2, finder.stamp(datetime.fromisoformat(ago(5))), 0, 700, ago(5)))
+        self.assertEqual(self.query("SELECT run_at, channel_id, video_id, title, published_at, views FROM small_videos ORDER BY video_id"),
+                         [{"run_at": finder.stamp(LATER), "channel_id": "C_rise", "video_id": "v_rise", "title": "v_rise",
+                           "published_at": ago(5), "views": 700},
+                          {"run_at": finder.stamp(LATER), "channel_id": "C_rise", "video_id": "w_rise", "title": "second rise",
+                           "published_at": ago(2), "views": 300}])
+        self.assertIsNone(self.small("channel_id = 'C_flat' AND run_at = '%s'" % finder.stamp(LATER))[0]["videos"])
+
+    def test_deep_read_goes_to_the_newest_found_unread_channel_then_to_the_longest_unread_one(self):
+        self.add("a")
+        self.add("b")
+        self.find("a")
+        self.read(NOW, deep=0)
+        self.find("b", phrase="u")  # a new phrase, so that the second run searches
+        self.read(LATER, deep=0, phrases=("t", "u"))
+        self.find(phrase="u")
+        day = lambda n: NOW + timedelta(days=n)
+        # neither was read: b was found later, so b; then a is the only unread one; then b (read a day ago) before a (read just now)
+        self.assertEqual([self.read(day(n)) for n in (2, 3, 4)], [["UULF_b"], ["UULF_a"], ["UULF_b"]])
+
+    def test_deep_read_old_channel_goes_out(self):
+        self.add("old", created=ago(300), dates=(5, 250))  # created 300 days ago, its first long video is 250 days old
+        self.find("old")
+        self.assertEqual(self.read(NOW), ["UULF_old"])
+        self.assertEqual(self.query("SELECT * FROM small_out"),
+                         [{"channel_id": "C_old", "run_at": finder.stamp(NOW), "why": "не подходит"}])
+        self.assertEqual(self.query("SELECT COUNT(*) AS n FROM small_videos"), [{"n": 0}])
+        with closing(sqlite3.connect(self.db)) as con:
+            self.assertEqual(finder.small_watch(con, NOW - timedelta(days=finder.MAX_AGE_DAYS)), [])
+        self.find()
+        self.fake.calls.clear()
+        stats = self.run_finder(["t"], LATER)
+        self.assertEqual((self.fake.ids_requested("channels"), stats["small"]["watched"]), ([], 0))  # not asked about any more
+
+    def test_deep_read_sends_ta_and_black_listed_channels_out(self):
+        self.add("ta")
+        self.add("bl")
+        self.fake.videos["w_ta"] = video("w_ta", "C_ta", "PT1H", views=300, language="hi", published=ago(2))
+        self.fake.videos["w_bl"] = video("w_bl", "C_bl", "PT1H", views=900, title="XMAS mix", published=ago(2))  # the top video
+        self.find("ta", "bl")
+        self.read(NOW, deep=5, ta=ta_list("язык: hi"), blacklist=["xmas"])
+        self.assertEqual(self.query("SELECT channel_id, why FROM small_out ORDER BY channel_id"),
+                         [{"channel_id": "C_bl", "why": "чёрный список"}, {"channel_id": "C_ta", "why": "ЦА"}])
+        self.assertEqual(len(self.small()), 2)  # both were measured; no video of either is kept
+        self.assertEqual(self.query("SELECT COUNT(*) AS n FROM small_videos"), [{"n": 0}])
+
+    def test_deep_read_refusal_keeps_rows(self):
+        self.add("a")
+        self.add("b")
+        self.find("a", "b")
+        self.fake.playlists[("UULF_a", None)] = ("error", 403, "quotaExceeded")
+        with self.assertLogs("finder", level="WARNING") as logs:
+            asked = self.read(NOW, deep=5)
+        self.assertEqual(asked, ["UULF_a"])  # the refusal stops the reads: b is not asked about
+        self.assertEqual([r["channel_id"] for r in self.small()], ["C_a", "C_b"])  # the run's rows stay
+        self.assertEqual(self.query("SELECT complete FROM runs"), [{"complete": 1}])  # and the run goes on to the end
+        self.assertTrue((self.folder / "last_ok.txt").exists())
+        self.assertTrue(any(r.levelno == logging.WARNING and "До монеты" in r.getMessage() for r in logs.records))
+
+    def test_one_failed_read_skips_the_channel_and_errors_in_a_row_stop_the_reads(self):
+        for name in "abc":
+            self.add(name)
+        self.find("a", "b", "c")
+        self.fake.playlists[("UULF_a", None)] = ("error", 500, "backendError")
+        self.fake.playlists[("UULF_b", None)] = ("error", 500, "backendError")
+        with mock.patch.object(finder, "CRAWL_ERRORS_IN_A_ROW", 3), self.assertLogs("finder", level="WARNING") as logs:
+            self.assertEqual(self.read(NOW, deep=5), ["UULF_a", "UULF_b", "UULF_c"])  # two failures: skipped, c is read
+        self.assertEqual([r.getMessage() for r in logs.records],
+                         ["До монеты: видео канала не прочитаны: %s (backendError); иду дальше" % url(c) for c in ("C_a", "C_b")])
+        self.assertEqual({r["video_id"] for r in self.query("SELECT video_id FROM small_videos")}, {"v_c", "w_c"})
+        self.assertEqual(self.query("SELECT * FROM small_out"), [])  # a failed read puts nothing out
+        with mock.patch.object(finder, "CRAWL_ERRORS_IN_A_ROW", 2), self.assertLogs("finder", level="WARNING") as logs:
+            self.assertEqual(self.read(LATER, deep=5), ["UULF_a", "UULF_b"])  # still unread, before c; two errors stop it
+        self.assertIn("До монеты: чтение видео остановлено (backendError), прочитано у 0 каналов", logs.records[-1].getMessage())
+
+    def test_small_turns_big(self):
+        self.add("kid")
+        self.find("kid")
+        self.run_finder(["t"], NOW)
+        self.find()
+        self.grow("kid", 1200, 90000)
+        stats = self.run_finder(["t"], LATER)
+        self.assertEqual([r["run_at"] for r in self.small()], [finder.stamp(NOW)])  # no new row of `small`
+        self.assertEqual(set(self.snapshots(LATER)), {"C_kid"})  # it went the way of the anomalies
+        self.assertEqual(stats["small"], {"watched": 0, "rising": 0, "deep": 0})
+        with closing(sqlite3.connect(self.db)) as con:
+            self.assertEqual(finder.small_watch(con, NOW - timedelta(days=finder.MAX_AGE_DAYS)), [])
+
+    def test_small_watch_lists_young_unlisted_small_channels_by_first_seen(self):
+        self.store(("C_big", 3000, 10, None, "поиск"))
+        at = lambda days: finder.stamp(NOW - timedelta(days=days))
+        # (first seen, channel, created, oldest_at of its later row)
+        channels = [(20, "C_young", 20, None), (15, "C_old_first_video_long_ago", 200, at(120)),
+                    (10, "C_old_unread", 200, None), (8, "C_old_recent_video", 200, at(30)),
+                    (100, "C_old_unread_for_100_days", 200, None), (5, "C_out", 20, None), (5, "C_big", 20, None)]
+        with closing(sqlite3.connect(self.db)) as con, con:
+            for seen, cid, created, oldest in channels:
+                for days, oldest_at in ((seen, None), (1, oldest)):
+                    con.execute("INSERT INTO small (run_at, channel_id, url, subs, created, oldest_at) VALUES (?, ?, ?, 5, ?, ?)",
+                                (at(days), cid, url(cid), at(created), oldest_at))
+            con.execute("INSERT INTO small_out VALUES ('C_out', ?, 'ЦА')", (at(1),))
+            self.assertEqual(finder.small_watch(con, NOW - timedelta(days=90)),
+                             ["C_young", "C_old_unread", "C_old_recent_video"])
 
 
 class StarTest(RunCase):
@@ -4738,7 +4932,8 @@ class FunnelTest(RunCase):
             self.assertEqual(row[9], sum(row[10:15]))
         self.assertEqual(stats, {"keywords": 2, "skipped_keywords": 0, "videos": 11, "qualified": 6, "channels": 3,
                                  "anomalies": 1, "new": 1, "crawled": 0, "quota_hit": False, "stale": False,
-                                 "table": True, "recent": False, "idle": False, "tabs": [1, 1, 0, 0], "banned": 0})
+                                 "table": True, "recent": False, "idle": False, "tabs": [1, 1, 0, 0], "banned": 0,
+                                 "small": {"watched": 1, "rising": 0, "deep": 0}})  # C_small
         self.assertEqual(set(self.snapshots()), {"C_ok"})
 
     def test_blacklisted_videos_take_no_further_part(self):
@@ -4807,7 +5002,7 @@ class NoOpTest(RunCase):
     def test_quota_after_a_successful_empty_phrase_saves_its_progress(self):
         with self.assertLogs("finder", level="INFO"):
             stats = self.run_finder(["nothing", "b"], NOW)
-        self.assertEqual(stats, dict(NO_OP_STATS, keywords=1, table=True))
+        self.assertEqual(stats, dict(NO_OP_STATS, keywords=1, table=True, small={"watched": 0, "rising": 0, "deep": 0}))
         self.assertEqual(self.query("SELECT keyword, searches FROM funnel"), [{"keyword": "nothing", "searches": 1}])
         self.assertEqual(self.query("SELECT complete FROM runs"), [{"complete": 0}])
         self.assertEqual(self.snapshots(), {})
