@@ -58,6 +58,7 @@ def core(row):
 
 
 TAB_NAMES = ["Аномалии 1", "Аномалии 2", "Аномалии 3", "Аномалии 4"]
+SMALL_NAME = "До монеты"  # the tab after them in the workbook
 TAB_KEYS = ["anomalies_1", "anomalies_2", "anomalies_3", "anomalies_4"]
 ALL_NAME, ALL_KEY = "Все каналы", "all"  # the tab of every channel found, before the four
 NO_OP_STATS = {"keywords": 0, "skipped_keywords": 0, "videos": 0, "qualified": 0, "channels": 0, "anomalies": 0,
@@ -2974,13 +2975,13 @@ class WorkbookTest(RunCase):
         self.run_finder(["a"], LATER)
         book = self.book()
         self.assertEqual([name for name, _ in book],
-                         ["Фразы", "Подсказки", ALL_NAME, *TAB_NAMES, finder.label(finder.stamp(LATER)), finder.label(finder.stamp(NOW)), "Справка"])
+                         ["Фразы", "Подсказки", ALL_NAME, *TAB_NAMES, SMALL_NAME, finder.label(finder.stamp(LATER)), finder.label(finder.stamp(NOW)), "Справка"])
         self.assertEqual([rows[0] for _, rows in book],
-                         [PHRASE_HEADER, SUGGEST_HEADER, *[with_heat(ANOMALY_HEADER)] * 5, with_heat(RUN_HEADER), with_heat(RUN_HEADER), finder.HELP_HEAD])
+                         [PHRASE_HEADER, SUGGEST_HEADER, *[with_heat(ANOMALY_HEADER)] * 5, finder.SMALL_HEAD, with_heat(RUN_HEADER), with_heat(RUN_HEADER), finder.HELP_HEAD])
         active, widths = layout(self.folder / finder.TABLE)
         self.assertEqual(active, "2")  # «Все каналы»
         heat_widths = lambda widths: with_heat(widths, HEAT_WIDTHS)
-        self.assertEqual(widths, [PHRASE_WIDTHS, SUGGEST_WIDTHS, *[heat_widths(ANOMALY_WIDTHS)] * 5, heat_widths(RUN_WIDTHS), heat_widths(RUN_WIDTHS), finder.HELP_WIDTHS])
+        self.assertEqual(widths, [PHRASE_WIDTHS, SUGGEST_WIDTHS, *[heat_widths(ANOMALY_WIDTHS)] * 5, finder.SMALL_WIDTHS, heat_widths(RUN_WIDTHS), heat_widths(RUN_WIDTHS), finder.HELP_WIDTHS])
 
     def test_a_workbook_without_any_run_opens_on_the_phrases(self):
         with closing(sqlite3.connect(self.db)) as con:
@@ -3003,7 +3004,7 @@ class WorkbookTest(RunCase):
             self.assertEqual([padded(r, 16) for r in self.tab(number)], [ANOMALY_HEADER, *rows], number)
         self.assertEqual([padded(r, 16) for r in self.everything()], [ANOMALY_HEADER, young, new])  # every channel found
         with zipfile.ZipFile(self.folder / finder.TABLE) as z:
-            sheet = ET.fromstring(z.read("xl/worksheets/sheet8.xml"))  # the phrases, suggestions, «Все каналы», four tabs, then the run
+            sheet = ET.fromstring(z.read("xl/worksheets/sheet9.xml"))  # the phrases, suggestions, «Все каналы», four tabs, «До монеты», then the run
         link = sheet.find(".//m:c[@r='%s3']" % chr(65 + URL), NS)  # the url comes after the columns of Heat
         self.assertEqual(link.find("m:f", NS).text, 'HYPERLINK("https://www.youtube.com/@newlofi")')
 
@@ -3060,7 +3061,7 @@ class WorkbookTest(RunCase):
         self.assertEqual([r[7] for r in self.sheet(NOW)[1:]], ["@evil", '=HYPERLINK("x")'])  # C_young scores higher
         self.assertEqual(self.phrases()[1][1], "-lofi")
         with zipfile.ZipFile(self.folder / finder.TABLE) as z:
-            for number in range(3, 9):  # «Все каналы», the four tabs and the run
+            for number in range(3, 10):  # «Все каналы», the four tabs, «До монеты» and the run
                 self.assertNotIn(b"<f>=", z.read("xl/worksheets/sheet%d.xml" % number))
 
     def test_only_the_newest_runs_get_a_sheet_but_the_phrases_keep_every_run(self):
@@ -3070,7 +3071,7 @@ class WorkbookTest(RunCase):
                 self.run_finder(["a"], now)
         book = self.book()
         self.assertEqual([name for name, _ in book],
-                         ["Фразы", "Подсказки", ALL_NAME, *TAB_NAMES, finder.label(finder.stamp(later2)), finder.label(finder.stamp((NOW + timedelta(days=7)))), "Справка"])
+                         ["Фразы", "Подсказки", ALL_NAME, *TAB_NAMES, SMALL_NAME, finder.label(finder.stamp(later2)), finder.label(finder.stamp((NOW + timedelta(days=7)))), "Справка"])
         self.assertEqual(len(book[0][1]), 1 + 3)  # the header and one phrase row per run
         self.assertEqual(len(self.query("SELECT * FROM runs")), 3)  # the database keeps all of them
 
@@ -3082,8 +3083,8 @@ class WorkbookTest(RunCase):
         half_a_minute = NOW + timedelta(seconds=30)
         self.run_finder(["a"], half_a_minute)
         book = self.book()
-        self.assertEqual([name for name, _ in book], ["Фразы", "Подсказки", ALL_NAME, *TAB_NAMES, finder.label(finder.stamp(NOW)), "Справка"])
-        self.assertEqual({r[URL]: r[URL + 1] for r in book[7][1][1:]}["https://www.youtube.com/@newlofi"], 2600)  # the newer run's
+        self.assertEqual([name for name, _ in book], ["Фразы", "Подсказки", ALL_NAME, *TAB_NAMES, SMALL_NAME, finder.label(finder.stamp(NOW)), "Справка"])
+        self.assertEqual({r[URL]: r[URL + 1] for r in book[8][1][1:]}["https://www.youtube.com/@newlofi"], 2600)  # the newer run's
         self.assertEqual({r[URL]: r[URL + 1] for r in book[2][1][1:]}["https://www.youtube.com/@newlofi"], 2600)  # and that of «Все каналы»
         self.assertEqual({r[URL]: r[URL + 1] for r in book[3][1][1:]}["https://www.youtube.com/@newlofi"], 2600)  # and its tab's
         self.assertEqual(len(book[0][1]), 1 + 1)  # both runs are in the phrases
@@ -4286,6 +4287,9 @@ class SmallMathTest(unittest.TestCase):
         new = lambda minutes: finder.stamp(NOW - timedelta(minutes=minutes))
         self.assertIsNone(finder.small_leader([]))
         self.assertIsNone(finder.small_leader([(NOW, "A", "t", "not a date", 100), (NOW, "B", "t", None, 100)]))  # unreadable dates are skipped
+        bad = [(NOW - timedelta(days=1), "A", "t", None, 100), (NOW, "A", "t", None, 700)]  # a base read does not save an unreadable date
+        self.assertIsNone(finder.small_leader(bad))
+        self.assertEqual(finder.small_leader([*bad, (NOW, "B", "t", new(60 * 24), 50)])[0], "B")
         self.assertEqual(finder.small_leader([(NOW, "A", "t", new(1), 10)])[3], 240)  # a video under an hour old counts as an hour old: 10 / (1/24)
         tie = [(NOW, "A", "first", new(60 * 24), 100), (NOW, "B", "second", new(60 * 24), 100)]
         self.assertEqual(finder.small_leader(tie)[0], "A")  # the first of a tie
@@ -4465,6 +4469,23 @@ class SmallRunTest(RunCase):
         with closing(sqlite3.connect(self.db)) as con:
             self.assertEqual(finder.small_watch(con, NOW - timedelta(days=finder.MAX_AGE_DAYS)), [])
 
+    def test_the_workbook_tab_shows_a_rising_channel_with_its_leader_video_as_a_link(self):
+        self.add("rise")
+        self.find("rise")
+        self.read(NOW)  # run 1 reads its videos: v_rise has 700 views
+        self.find()
+        self.grow("rise", 560, 60000)  # 30000 views a day over a pace of 60000 / 11 = 5454: rising
+        self.fake.videos["v_rise"]["statistics"]["viewCount"] = "2700"  # +2000 a day since the first read
+        self.read(LATER)
+        rows = dict(self.book())[SMALL_NAME]
+        # score 560 / 11 days / sqrt(2 videos) = 36.0; 60 subscribers a day over a pace of 560 / 11 = 50.9
+        self.assertEqual(rows, [finder.SMALL_HEAD,
+                                [36.0, url("C_rise"), 560, 60.0, 1.18, 30000, 5.5, 11, 2, "v_rise", ago(5)[:10], 2000, 107, "t",
+                                 finder.label(finder.stamp(NOW))[:10]]])
+        with zipfile.ZipFile(self.folder / finder.TABLE) as z:
+            sheet = ET.fromstring(z.read("xl/worksheets/sheet8.xml"))  # the phrases, suggestions, «Все каналы», four tabs, then this one
+        self.assertEqual(sheet.find(".//m:c[@r='J2']/m:f", NS).text, 'HYPERLINK("https://www.youtube.com/watch?v=v_rise","v_rise")')
+
     def test_small_watch_lists_young_unlisted_small_channels_by_first_seen(self):
         self.store(("C_big", 3000, 10, None, "поиск"))
         at = lambda days: finder.stamp(NOW - timedelta(days=days))
@@ -4480,6 +4501,142 @@ class SmallRunTest(RunCase):
             con.execute("INSERT INTO small_out VALUES ('C_out', ?, 'ЦА')", (at(1),))
             self.assertEqual(finder.small_watch(con, NOW - timedelta(days=90)),
                              ["C_young", "C_old_unread", "C_old_recent_video"])
+
+
+class LinkCellTest(unittest.TestCase):
+    """A cell that shows a text and opens an address: a HYPERLINK formula in the Google Sheet and in the workbook."""
+
+    def setUp(self):
+        self.LINK = finder.Link("https://www.youtube.com/watch?v=V1", 'He said "hi" & <left>')
+
+    def test_the_google_sheet_gets_a_formula_with_the_quotes_doubled_in_the_address_and_in_the_text(self):
+        self.assertEqual(finder.sheets_cell(self.LINK),
+                         '=HYPERLINK("https://www.youtube.com/watch?v=V1","He said ""hi"" & <left>")')
+        self.assertEqual(finder.sheets_cell(self.LINK, "General"), finder.sheets_cell(self.LINK, "0.0"))
+        self.assertEqual(finder.sheets_cell(finder.Link('https://x.y/"q', "t")), '=HYPERLINK("https://x.y/""q","t")')
+        self.assertEqual(finder.sheets_cell(self.LINK, "@"), 'He said "hi" & <left>')  # a text column keeps what it is given, as ever
+
+    def test_the_workbook_gets_the_formula_and_the_text_as_its_value(self):
+        cell = ET.fromstring(finder.xlsx_cell("B2", self.LINK))
+        self.assertEqual((cell.get("r"), cell.get("t")), ("B2", "str"))
+        self.assertEqual(cell.find("f").text, 'HYPERLINK("https://www.youtube.com/watch?v=V1","He said ""hi"" & <left>")')
+        self.assertEqual(cell.find("v").text, 'He said "hi" & <left>')
+
+    def test_a_link_survives_write_xlsx(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "t.xlsx"
+            finder.write_xlsx(path, [("S", [10], [["h"], [self.LINK]])])
+            self.assertEqual(read_xlsx(path), [("S", [["h"], ['He said "hi" & <left>']])])
+
+
+class SmallSheetTest(unittest.TestCase):
+    """small_sheet: the tab «До монеты», worked out from the tables `small`, `small_videos`, `small_finds` and `small_out`."""
+
+    def setUp(self):
+        self.con = sqlite3.connect(":memory:")
+        self.con.row_factory = sqlite3.Row
+        self.addCleanup(self.con.close)
+        finder.prepare(self.con)
+
+    @staticmethod
+    def cid(name):
+        return "UC" + name * 22
+
+    @staticmethod
+    def at(days):
+        return finder.stamp(NOW - timedelta(days=days))
+
+    def measure(self, name, days, subs, views, created=10, deep=None):
+        """A row of `small`: channel `name` seen `days` days before NOW, created `created` days before NOW; `deep`: its long
+        videos, when the run read them."""
+        self.con.execute("INSERT INTO small (run_at, channel_id, url, title, subs, channel_views, created, videos, oldest_at, shorts,"
+                         " top_views, top_published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         (self.at(days), self.cid(name), url(self.cid(name)), name, subs, views, self.at(created), deep,
+                          deep and self.at(created - 1), deep and 0, deep and 700, deep and self.at(5)))
+
+    def video(self, name, days, vid, views, published):
+        self.con.execute("INSERT INTO small_videos VALUES (?, ?, ?, ?, ?, ?)",
+                         (self.at(days), self.cid(name), vid, "Tit " + vid, self.at(published), views))
+
+    def sheet(self, banned=()):
+        return finder.small_sheet(self.con, finder.banned_test(banned))
+
+    def links(self, banned=()):
+        return [row[1] for row in self.sheet(banned)[2][1:]]
+
+    def fill(self):
+        """A: rises and has its videos read today; J: rises, its videos were read yesterday; B: flat; C: a bot (20 views per
+        subscriber); D: now a snapshot; E: put out; F: banned; G: measured once; H: not measured in the newest run."""
+        self.measure("A", 1, 100, 5000)
+        self.measure("A", 0, 140, 9000, deep=3)
+        self.video("A", 1, "V1", 100, 5)
+        self.video("A", 0, "V1", 700, 5)
+        self.video("A", 0, "V2", 200, 0.5)  # new: 200 views in half a day = 400 a day
+        self.con.executemany("INSERT INTO small_finds VALUES (?, ?, ?)", [(self.at(1), self.cid("A"), "lofi"),
+                                                                           (self.at(1), self.cid("A"), "chill"),
+                                                                           (self.at(0), self.cid("A"), "lofi")])
+        self.measure("J", 1, 100, 5000, deep=4)
+        self.measure("J", 0, 140, 9000)  # a run that did not read its videos: the read of the day before still tells
+        self.video("J", 1, "V3", 300, 3)
+        self.measure("B", 1, 100, 5000)
+        self.measure("B", 0, 101, 5100)
+        self.measure("C", 1, 60, 1000)
+        self.measure("C", 0, 100, 2000)
+        for name in "DEF":
+            self.measure(name, 1, 100, 5000)
+            self.measure(name, 0, 140, 9000)
+        self.con.execute("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at) VALUES (?, ?, ?, 1200, ?)",
+                         (self.at(0), self.cid("D"), url(self.cid("D")), self.at(10)))
+        self.con.execute("INSERT INTO small_out VALUES (?, ?, 'ЦА')", (self.cid("E"), self.at(0)))
+        self.measure("G", 0, 140, 9000)
+        self.measure("H", 2, 100, 5000)
+        self.measure("H", 1, 140, 9000)
+
+    def test_only_the_channels_that_rise_stand_on_it_with_every_cell_worked_out(self):
+        self.fill()
+        name, widths, rows = self.sheet(banned=[self.cid("F")])
+        self.assertEqual((name, widths, rows[0]), ("До монеты", finder.SMALL_WIDTHS, finder.SMALL_HEAD))
+        # A: age 10, score 140 / 10 / sqrt(3) = 8.1; +40 subscribers over a pace of 14 a day, +4000 views over 900; V1 gains 600 a day
+        # J: score 140 / 10 / sqrt(4) = 7.0; its videos are those of yesterday's read: V3 had 300 views in the 2 days since it came out
+        self.assertEqual(rows[1:], [
+            [8.1, url(self.cid("A")), 140, 40.0, 2.86, 4000, 4.44, 10, 3,
+             finder.Link("https://www.youtube.com/watch?v=V1", "Tit V1"), self.at(5)[:10], 600, 64, "chill, lofi",
+             finder.label(self.at(1))[:10]],
+            [7.0, url(self.cid("J")), 140, 40.0, 2.86, 4000, 4.44, 10, 4,
+             finder.Link("https://www.youtube.com/watch?v=V3", "Tit V3"), self.at(3)[:10], 150, 64, "",
+             finder.label(self.at(1))[:10]]])
+        self.assertEqual(len(finder.SMALL_HEAD), 15)
+
+    def test_a_flat_channel_a_bot_a_snapshotted_one_a_put_out_one_a_banned_one_and_one_measure_are_not_on_it(self):
+        self.fill()
+        self.assertEqual(self.links(), [url(self.cid(n)) for n in "FAJ"])  # F is on it unless banned (and, with no videos read, first); H was not measured today
+        self.assertEqual(self.links(banned=[self.cid("F")]), [url(self.cid(n)) for n in "AJ"])
+
+    def test_no_channel_rises_the_tab_is_its_header_only_even_without_any_small_row(self):
+        self.assertEqual(self.sheet(), ("До монеты", finder.SMALL_WIDTHS, [finder.SMALL_HEAD]))
+        self.measure("B", 1, 100, 5000)
+        self.measure("B", 0, 101, 5100)
+        self.measure("G", 0, 140, 9000)
+        self.assertEqual(self.sheet()[2], [finder.SMALL_HEAD])
+
+    def test_a_channel_without_views_is_ranked_by_subscribers_and_has_empty_views_cells(self):
+        self.measure("N", 1, 100, None)
+        self.measure("N", 0, 140, None)
+        row = self.sheet()[2][1]
+        self.assertEqual(row[2:9], [140, 40.0, 2.86, None, None, 10, None])
+        self.assertEqual((row[9:12], row[12]), ([None, None, None], None))  # no leader video, no views per subscriber
+
+    def test_a_channel_with_no_subscribers_does_not_divide_by_zero(self):
+        self.measure("Z", 1, 0, 1000)
+        self.measure("Z", 0, 0, 3000)  # 2000 views a day over a pace of 300: the views rule alone
+        row = self.sheet()[2][1]
+        self.assertEqual((row[0], row[2], row[5], row[12]), (0.0, 0, 2000, None))
+
+    def test_the_rows_are_sorted_by_score_then_by_subscribers(self):
+        for name, subs, created in (("R", 300, 20), ("Q", 100, 5), ("P", 200, 10)):  # scores 15, 20, 20
+            self.measure(name, 1, subs - 40, 5000, created=created)
+            self.measure(name, 0, subs, 20000, created=created)
+        self.assertEqual(self.links(), [url(self.cid(n)) for n in "PQR"])
 
 
 class StarTest(RunCase):
@@ -4514,7 +4671,7 @@ class StarTest(RunCase):
         self.assertEqual(older[0][:3], ["Score", "*", "Ссылка на канал"])
         self.assertEqual({r[2]: r[1] for r in older[1:]}, stars)
         widths = layout(self.folder / finder.TABLE)[1]
-        self.assertEqual([w[:2] + w[URL:URL + 1] for w in widths[2:-1]], [[9, 3, 45]] * 7)  # «Все каналы», four tabs and two run sheets
+        self.assertEqual([w[:2] + w[URL:URL + 1] for w in widths[2:7] + widths[8:-1]], [[9, 3, 45]] * 7)  # «Все каналы», four tabs and two run sheets (no «До монеты»)
 
     def test_the_google_sheet_gets_the_star_in_the_same_column(self):
         self.stored()
@@ -4593,12 +4750,12 @@ class WhiteSheetTest(RunCase):
         self.assertEqual([(r[2], r[9], r[10]) for r in rows[1:]],
                          [(url("C_crawl"), "США", parent), (url("C_old_row"), None, "поиск"), (url("C_search"), None, "поиск")])
         with zipfile.ZipFile(self.folder / finder.TABLE) as z:
-            sheet = ET.fromstring(z.read("xl/worksheets/sheet8.xml"))  # the phrases, suggestions, «Все каналы», four tabs, then the run
+            sheet = ET.fromstring(z.read("xl/worksheets/sheet9.xml"))  # the phrases, suggestions, «Все каналы», four tabs, «До монеты», then the run
         source = chr(65 + 10 + len(HEAT_HEADER))  # the column "Найден через"
         link = sheet.find(".//m:c[@r='%s2']" % source, NS)  # the crawled channel comes first
         self.assertEqual((link.get("t"), link.find("m:f", NS).text), ("str", 'HYPERLINK("%s")' % parent))
         self.assertEqual(sheet.find(".//m:c[@r='%s3']/m:is/m:t" % source, NS).text, "поиск")  # plain text, not a link
-        self.assertEqual(layout(self.folder / finder.TABLE)[1][7], with_heat(RUN_WIDTHS, HEAT_WIDTHS))
+        self.assertEqual(layout(self.folder / finder.TABLE)[1][8], with_heat(RUN_WIDTHS, HEAT_WIDTHS))
 
     def test_the_google_sheet_gets_the_same_columns_and_order(self):
         parent = "https://www.youtube.com/@parent"
@@ -5180,7 +5337,7 @@ class ExcelLockTest(RunCase):
         with self.assertLogs("finder", level="INFO"):
             stats = self.run_finder(["a"], LATER)
         self.assertEqual((stats["table"], stats["idle"], stats["anomalies"], stats["quota_hit"]), (True, True, 2, False))
-        self.assertEqual([name for name, _ in self.book()], ["Фразы", "Подсказки", ALL_NAME, *TAB_NAMES, finder.label(finder.stamp(LATER)), finder.label(finder.stamp(NOW)), "Справка"])
+        self.assertEqual([name for name, _ in self.book()], ["Фразы", "Подсказки", ALL_NAME, *TAB_NAMES, SMALL_NAME, finder.label(finder.stamp(LATER)), finder.label(finder.stamp(NOW)), "Справка"])
 
 
 class MainTest(unittest.TestCase):

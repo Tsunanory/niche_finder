@@ -22,7 +22,7 @@ SAMPLE = {"Score": 47.0, "*": "", "Heat": 0.763, "Разгон": None, "Охва
           "Всего видео": 6, "Просмотры топ-видео": 90071, "Название топ-видео": "Rain", "Дата топ-видео": "2026-09-24",
           "Белый список ЦА": "США", "Найден через": "поиск", "Дата добавления": "2026-10-10",
           "Найден фразами": "a (1 видео в сутки)", "Score по просмотрам": 1046.6, "Лайков на 1000 просмотров": 0.5, "VPH": 5.3}
-CODE_HEADS = {**{key: finder.ANOMALY_HEAD for key, _ in finder.CHANNEL_TABS}, "phrases": finder.PHRASE_HEAD,
+CODE_HEADS = {**{key: finder.ANOMALY_HEAD for key, _ in finder.CHANNEL_TABS}, "small": finder.SMALL_HEAD, "phrases": finder.PHRASE_HEAD,
               "suggest": finder.SUGGEST_HEAD, "help": finder.HELP_HEAD}
 WAITING = "В поиске с"  # the auto-keys column: in the code, listed as pending, not yet approved by the owner
 WAITING_SAID = "Новая колонка «%s» (вкладка «Подсказки») ждёт одобрения владельца: в Google-таблицу не попадает" % WAITING
@@ -63,7 +63,7 @@ class HelpTest(unittest.TestCase):
         gs = (REPO / "sheets_webhook.gs").read_text(encoding="utf-8")
         lists_head = re.findall(r"'([^']+)'", re.search(r"const LISTS_HEAD = \[(.*?)\];", gs).group(1))
         self.assertEqual({group: list(columns) for group, columns in finder.COLUMN_HELP.items()},
-                         {"anomalies": finder.ANOMALY_HEAD, "runs": ["Вкладки"],
+                         {"anomalies": finder.ANOMALY_HEAD, "small": finder.SMALL_HEAD, "runs": ["Вкладки"],
                           "lists": [*lists_head, "Дата добавления", "Как пользоваться"],
                           "phrases": finder.PHRASE_HEAD, "suggest": finder.SUGGEST_HEAD, "help": finder.HELP_HEAD,
                           "sync": finder.SYNC_HEAD})
@@ -113,6 +113,25 @@ class HelpTest(unittest.TestCase):
             self.assertIn("Заполнится", finder.COLUMN_HELP["anomalies"][header][2])
 
 
+    def test_the_help_of_the_small_tab_names_the_numbers_of_the_code(self):
+        small = finder.COLUMN_HELP["small"]
+        for number in (finder.SMALL_MIN_SUBS_A_DAY, int(finder.SMALL_RISE)):
+            self.assertIn(str(number), small["Подписчиков за сутки"][1])
+        for number in (finder.SMALL_MIN_VIEWS_A_DAY, int(finder.SMALL_RISE)):
+            self.assertIn(str(number), small["Просмотров канала за сутки"][1])
+        self.assertIn("SMALL_DEEP_MAX", small["Всего видео"][1])
+        self.assertIn(str(finder.SMALL_DEEP_MAX), small["Всего видео"][1])
+        self.assertIn("MIN_VIEWS_PER_SUB=%d" % finder.MIN_VIEWS_PER_SUB, small["Просмотров на подписчика"][1])
+        self.assertIn("%d часов" % finder.HEAT_MIN_HOURS, small["Подписчиков за сутки"][1])
+        self.assertIn("%d дней" % finder.HEAT_DAYS, small["Подписчиков за сутки"][1])
+        self.assertEqual(finder.HELP_TITLES["small"], "До монеты")
+        self.assertEqual(finder.TAB_GROUPS["small"], "small")
+
+    def test_the_help_of_the_subscribers_column_points_to_the_small_tab(self):
+        how = finder.COLUMN_HELP["anomalies"]["Подписчики"][1]
+        self.assertIn("(MIN_SUBS=1000).", how)
+        self.assertTrue(how.endswith(" Каналы меньше чем с 1000 подписчиков, которые резко растут, на вкладке «До монеты»."))
+
     def test_the_auto_key_help_names_the_numbers_of_the_code(self):
         how = finder.COLUMN_HELP["suggest"][WAITING][1]
         for number in (finder.AUTO_KEYS_MIN_CHANNELS, finder.SUGGEST_DAYS, int(finder.AUTO_KEYS_MIN_LIFT), finder.AUTO_KEYS_PER_RUN,
@@ -133,7 +152,7 @@ class HelpTest(unittest.TestCase):
 
 class FormatsTest(SheetCase):
     def test_every_header_has_a_format_and_no_format_is_left_over(self):
-        for group in ("anomalies", "phrases", "suggest", "help"):
+        for group in ("anomalies", "small", "phrases", "suggest", "help"):
             self.assertEqual(list(finder.COLUMN_FORMATS[group]), list(finder.COLUMN_HELP[group]), group)
 
     def test_the_patterns_are_sheets_patterns_and_a_date_is_text(self):

@@ -213,6 +213,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import NamedTuple
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 
@@ -546,12 +547,23 @@ def xml_text(value) -> str:
     return escape(XML_BAD.sub("", str(value)), {'"': "&quot;"})
 
 
+class Link(NamedTuple):
+    """A cell that shows `text` and opens `url`: a HYPERLINK formula, in the workbook and in the Google Sheet."""
+    url: str
+    text: str
+
+    def formula(self) -> str:
+        return 'HYPERLINK("%s","%s")' % (self.url.replace('"', '""'), self.text.replace('"', '""'))
+
+
 def xlsx_cell(ref: str, value) -> str:
-    """One cell: a number, a clickable https link, or text (inline, so it is never run as a formula)."""
+    """One cell: a number, a clickable https link, a Link, or text (inline, so it is never run as a formula)."""
     if value is None or value == "":
         return ""
     if isinstance(value, (int, float)):
         return '<c r="%s"><v>%s</v></c>' % (ref, value)
+    if isinstance(value, Link):
+        return '<c r="%s" t="str"><f>%s</f><v>%s</v></c>' % (ref, xml_text(value.formula()), xml_text(value.text))
     text = xml_text(value)
     if text.startswith("https://"):
         formula = xml_text('HYPERLINK("%s")' % str(value).replace('"', '""'))
@@ -622,6 +634,8 @@ def sheets_cell(value, pattern="General"):
     keeps every value there as it is, so nothing is changed (the apostrophe would show, a link would stay a long text)."""
     if value is None:
         return ""
+    if isinstance(value, Link):
+        return value.text if pattern == "@" else "=" + value.formula()
     if isinstance(value, str) and pattern != "@":
         if value.startswith("https://"):
             return '=HYPERLINK("%s")' % value.replace('"', '""')
@@ -673,9 +687,9 @@ HELP_WIDTHS = [18, 26, 60, 90, 50]
 SYNC_TAB = "Синхронизация"  # the status tab, the last of the Sheet; written by --sync only, never in the workbook
 SYNC_HEAD = ["Что", "Значение"]
 SYNC_WIDTHS = [40, 90]
-HELP_TITLES = {"anomalies": "Все каналы, Аномалии 1–4", "runs": "Листы запусков (только в файле)", "lists": LISTS_TAB,
+HELP_TITLES = {"anomalies": "Все каналы, Аномалии 1–4", "small": SMALL_TAB[1], "runs": "Листы запусков (только в файле)", "lists": LISTS_TAB,
                "phrases": "Фразы", "suggest": "Подсказки", "help": HELP_TAB, "sync": SYNC_TAB}  # the column «Вкладка» of «Справка»
-TAB_GROUPS = {**{key: "anomalies" for key, _ in CHANNEL_TABS}, "lists": "lists", "phrases": "phrases",
+TAB_GROUPS = {**{key: "anomalies" for key, _ in CHANNEL_TABS}, SMALL_TAB[0]: "small", "lists": "lists", "phrases": "phrases",
               "suggest": "suggest", "help": "help", "sync": "sync"}  # the key of a pushed tab -> its group in COLUMN_HELP and COLUMN_FORMATS
 SHEET_TABS = (*CHANNEL_TABS, ("lists", LISTS_TAB), ("phrases", "Фразы"),
               ("suggest", "Подсказки"), ("help", HELP_TAB))  # the tabs of a data push, in the Sheet's order (the status tab comes after them)
@@ -763,7 +777,8 @@ COLUMN_HELP = {
             "Сколько у канала подписчиков.",
             "Число от YouTube на момент последней проверки канала (его последней строки в базе). "
             "YouTube округляет его до 3 цифр (например 1410, а не 1412). "
-            "Каналы меньше чем с 1000 подписчиков и каналы со скрытым числом в таблицу не берутся (MIN_SUBS=1000).",
+            "Каналы меньше чем с 1000 подписчиков и каналы со скрытым числом в таблицу не берутся (MIN_SUBS=1000). "
+            "Каналы меньше чем с 1000 подписчиков, которые резко растут, на вкладке «До монеты».",
             "Всегда заполнено.",
         ),
         "Возраст (дни)": (
@@ -848,6 +863,95 @@ COLUMN_HELP = {
             "Пример: 900 просмотров за 171 час = 5,3. Те же данные, что в «Просмотры топ-видео» и «Дата топ-видео», "
             "лишних запросов нет. Скорость прямо сейчас видна в «Просмотры за сутки» (÷ 24 = просмотры в час).",
             "Пусто, если нет просмотров или даты выхода топ-видео (строки очень старых запусков).",
+        ),
+    },
+    "small": {
+        "Score": (
+            "Как быстро канал набирает подписчиков, как на остальных вкладках. По нему стоят строки, лучшие сверху.",
+            "Подписчики ÷ возраст в днях ÷ корень из числа видео на вкладке «Видео». Возраст: дни с создания канала "
+            "(у канала старше 90 дней: с первого видео на вкладке «Видео»), не меньше 1. Округлено до 0,1.",
+            "Всегда заполнено.",
+        ),
+        "Ссылка на канал": (
+            "Ссылка на канал на YouTube.",
+            "Адрес вида https://www.youtube.com/@имя, без @имени: https://www.youtube.com/channel/UC….",
+            "Всегда заполнено.",
+        ),
+        "Подписчики": (
+            "Сколько у канала подписчиков. На этой вкладке только каналы меньше чем с 1000 подписчиков: монетизации у них ещё нет.",
+            "Число от YouTube в последнем прогоне. До 1000 YouTube его не округляет, оно точное. "
+            "Каналы со скрытым числом сюда не попадают.",
+            "Всегда заполнено.",
+        ),
+        "Подписчиков за сутки": (
+            "Сколько подписчиков канал набирает в сутки сейчас.",
+            "Прибавка подписчиков с прошлого замера ÷ дни между замерами. Прошлый замер: самый старый из тех, что старше "
+            "20 часов и не старше 7 дней. Меньше 0 не бывает. Канал стоит на вкладке, если тут не меньше 5 и "
+            "Разгон подписчиков не меньше 2 (или так же растут просмотры).",
+            "Всегда заполнено: без прошлого замера канала на вкладке нет.",
+        ),
+        "Разгон подписчиков": (
+            "Во сколько раз быстрее обычного канал набирает подписчиков сейчас. 1 = как всегда, 2 = вдвое быстрее.",
+            "Подписчиков за сутки ÷ (подписчики ÷ возраст в днях). Округлено до 3 цифр.",
+            "Пусто, если подписчиков 0.",
+        ),
+        "Просмотров канала за сутки": (
+            "Сколько просмотров в сутки набирает весь канал, все его видео вместе.",
+            "Прибавка общего числа просмотров канала (от YouTube, все видео, Shorts тоже) с того же прошлого замера ÷ дни. "
+            "Меньше 0 не бывает (YouTube иногда снимает накрученные просмотры). Канал стоит на вкладке, если тут не меньше 250 "
+            "и Разгон просмотров не меньше 2 (или так же растут подписчики).",
+            "Пусто, если YouTube не дал число просмотров канала.",
+        ),
+        "Разгон просмотров": (
+            "Во сколько раз быстрее обычного канал набирает просмотры сейчас.",
+            "Просмотров канала за сутки ÷ (все просмотры канала ÷ возраст в днях). Округлено до 3 цифр.",
+            "Пусто, если просмотров нет или их число неизвестно.",
+        ),
+        "Возраст (дни)": (
+            "Сколько дней каналу. Идёт в Score и в обычную скорость.",
+            "Целые дни до последнего прогона, не меньше 1: с создания канала; у канала старше 90 дней с его первого видео "
+            "на вкладке «Видео».",
+            "Всегда заполнено.",
+        ),
+        "Всего видео": (
+            "Сколько видео на вкладке «Видео» канала (без Shorts и трансляций).",
+            "Читается вместе с просмотрами каждого видео: в прогон так читается до 500 каналов (SMALL_DEEP_MAX), "
+            "растущие первыми.",
+            "Пусто, если видео канала ещё не читались; в Score тогда считается как 1 видео.",
+        ),
+        "Видео-лидер прироста": (
+            "Видео, которое набрало больше всех просмотров в сутки с прошлого чтения видео канала: скорее всего, "
+            "от него канал и растёт. Нажмите, чтобы открыть.",
+            "Для каждого видео: прибавка его просмотров с прошлого чтения (20 часов – 7 дней назад) ÷ дни. Видео без "
+            "прошлого чтения: все его просмотры ÷ дни с выхода. Берётся видео с самым большим числом.",
+            "Пусто, если видео канала ещё не читались.",
+        ),
+        "Дата видео-лидера": (
+            "Когда вышло видео-лидер.",
+            "Дата публикации на YouTube, ГГГГ-ММ-ДД.",
+            "Пусто, если видео-лидера нет.",
+        ),
+        "Его просмотров за сутки": (
+            "Сколько просмотров в сутки набирает видео-лидер.",
+            "То самое число, по которому выбран видео-лидер (см. его колонку). Округлено до целого.",
+            "Пусто, если видео-лидера нет.",
+        ),
+        "Просмотров на подписчика": (
+            "Все просмотры канала на одного подписчика: проверка на накрутку.",
+            "Все просмотры канала ÷ подписчики, округлено до целого. Канала, где меньше 50, в таблице нет "
+            "(MIN_VIEWS_PER_SUB=50, правило владельца 20.10.2026): похоже на купленных подписчиков. Каналов, где Shorts "
+            "больше, чем видео, тоже нет.",
+            "Пусто, если YouTube не дал число просмотров канала.",
+        ),
+        "Найден фразами": (
+            "Какие фразы поиска нашли этот канал.",
+            "До 3 фраз, в выдаче которых было его длинное видео (20 минут и больше).",
+            "Пусто, если ни одна фраза его ещё не находила (канал только перемеряется).",
+        ),
+        "Дата добавления": (
+            "Когда канал впервые попал в наблюдение.",
+            "Дата первого прогона, где канал записан с подписчиками меньше 1000, ГГГГ-ММ-ДД.",
+            "Всегда заполнено.",
         ),
     },
     "runs": {
@@ -1246,6 +1350,11 @@ COLUMN_FORMATS = {
         "Всего видео": "0", "Просмотры топ-видео": "#,##0", "Название топ-видео": "@", "Дата топ-видео": "@",
         "Белый список ЦА": "@", "Найден через": "General", "Дата добавления": "@", "Найден фразами": "@",
         "Score по просмотрам": "#,##0.0", "Лайков на 1000 просмотров": "0.0", "VPH": "#,##0.0"},
+    "small": {
+        "Score": "0.0", "Ссылка на канал": "General", "Подписчики": "#,##0", "Подписчиков за сутки": "0.0",
+        "Разгон подписчиков": "0.0#", "Просмотров канала за сутки": "#,##0", "Разгон просмотров": "0.0#",
+        "Возраст (дни)": "0", "Всего видео": "0", "Видео-лидер прироста": "General", "Дата видео-лидера": "@",
+        "Его просмотров за сутки": "#,##0", "Просмотров на подписчика": "#,##0", "Найден фразами": "@", "Дата добавления": "@"},
     "phrases": {
         "Дата поиска": "@", "Фраза": "@", "Дата добавления": "@", "Поисков всего": "0", "Видео всего": "#,##0",
         "Видео с просмотрами": "#,##0", "Просмотров в среднем": "#,##0", "Просмотры к норме": "0.00", "key_score": "0.00",
@@ -3051,6 +3160,10 @@ ANOMALY_HEAD = ["Score", "*", *HEAT_HEAD, "Ссылка на канал", "По�
                 "Дата добавления", "Найден фразами", "Score по просмотрам", "Лайков на 1000 просмотров", "VPH"]
 ANOMALY_WIDTHS = [9, 3, *HEAT_WIDTHS, 45, 13, 14, 12, 20, 60, 15, 16, 45, 14, 50, 14, 14, 8]
 RUN_HEAD = [*ANOMALY_HEAD, "Вкладки"]  # a run's own sheet in the workbook: all its rows, and the tabs each fits (never in the Google Sheet)
+SMALL_HEAD = ["Score", "Ссылка на канал", "Подписчики", "Подписчиков за сутки", "Разгон подписчиков", "Просмотров канала за сутки",
+              "Разгон просмотров", "Возраст (дни)", "Всего видео", "Видео-лидер прироста", "Дата видео-лидера",
+              "Его просмотров за сутки", "Просмотров на подписчика", "Найден фразами", "Дата добавления"]  # the tab «До монеты» (the owner approved them 2026-10-22)
+SMALL_WIDTHS = [9, 45, 13, 12, 12, 14, 12, 14, 12, 50, 16, 14, 14, 50, 16]
 
 
 def heat_cells(s: dict, run_time: datetime, trail: list) -> list:
@@ -3140,14 +3253,13 @@ def small_leader(rows: list) -> tuple | None:
             base.setdefault(video, (at, views))
     best = None
     for at, video, title, published, views in rows:
-        if at != last:
+        when = utc(published)
+        if at != last or when is None:
             continue
         if video in base:
             rate = max(0, views - base[video][1]) / ((last - base[video][0]).total_seconds() / 86400)
-        elif (when := utc(published)) is not None:
-            rate = views / max(1 / 24, (last - when).total_seconds() / 86400)
         else:
-            continue
+            rate = views / max(1 / 24, (last - when).total_seconds() / 86400)
         if best is None or rate > best[0]:
             best = (rate, video, title, published[:10])
     return None if best is None else (best[1], best[2], best[3], round(best[0]))
@@ -3230,11 +3342,53 @@ def left_out(s: dict, as_of: datetime | None = None) -> bool:
     return many_shorts or old_subs or few_views
 
 
+def small_sheet(con: sqlite3.Connection, is_banned) -> tuple:
+    """The tab «До монеты» as (name, widths, rows): the small channels measured in the newest run that grow sharply
+    (small_rising, against their own earlier measures) and that no rule puts out: not in small_out or snapshots, not banned,
+    not left_out. Subscribers and channel views are the newest row's; the videos, the age and the leader video come from the
+    newest row that read the channel's long videos. Best Score first, then most subscribers. No such channel: the header only."""
+    newest = con.execute("SELECT MAX(run_at) FROM small").fetchone()[0]
+    rows = []
+    if newest:
+        run_time = datetime.fromisoformat(newest)
+        gone = {cid for (cid,) in con.execute("SELECT channel_id FROM small_out UNION SELECT channel_id FROM snapshots")}
+        trail, first, latest, deep = defaultdict(list), {}, {}, {}  # per channel: its measures, first run, newest row, newest row that read the videos
+        for r in con.execute("SELECT * FROM small ORDER BY run_at"):
+            cid = r["channel_id"]
+            trail[cid].append((datetime.fromisoformat(r["run_at"]), r["subs"], r["channel_views"]))
+            first.setdefault(cid, r["run_at"])
+            latest[cid] = r
+            if r["videos"] is not None:
+                deep[cid] = r
+        for cid, r in latest.items():
+            if r["run_at"] != newest or cid in gone or is_banned(cid, r["url"]):
+                continue
+            d = deep.get(cid) or dict.fromkeys(("videos", "oldest_at", "shorts", "top_views"))
+            subs, views, videos = r["subs"], r["channel_views"], d["videos"]
+            age = small_age(r["created"], d["oldest_at"], run_time)
+            growth = small_growth(trail[cid], run_time, subs, views, age)
+            seen = {"run_at": newest, "first_video_at": r["created"], "shorts": d["shorts"], "videos": videos,
+                    "top_views": d["top_views"], "subs": subs, "channel_views": views}
+            if not small_rising(growth) or left_out(seen):
+                continue
+            leader = small_leader([(datetime.fromisoformat(at), *rest) for at, *rest in con.execute(
+                "SELECT run_at, video_id, title, published_at, views FROM small_videos WHERE channel_id = ? ORDER BY run_at", (cid,))])
+            found = [(at, keyword, False, None) for at, keyword in con.execute(
+                "SELECT run_at, keyword FROM small_finds WHERE channel_id = ? ORDER BY run_at", (cid,))]
+            link = leader and Link("https://www.youtube.com/watch?v=" + leader[0], leader[1] or leader[0])
+            value = score(subs, age, videos)
+            rows.append((value, subs, [round(value, 1), r["url"], subs, *growth, age, videos, link,
+                                       leader and leader[2], leader and leader[3], round(views / subs) if views is not None and subs else None,
+                                       finds_cell(found, newest), label(first[cid])[:10]]))
+    return SMALL_TAB[1], SMALL_WIDTHS, [SMALL_HEAD, *(row for _, _, row in sorted(rows, key=lambda x: (-x[0], -x[1])))]
+
+
 def build_sheets(db: Path, white_order=(), *, now: datetime | None = None, phrases=(), blocked=None, banned=()) -> list:
     """The workbook as a list of sheets (the form write_xlsx and push_sheets take), read from the database `db`; it
     writes no file, so the sync can build from a copy of the database.
 
-    The sheets are "Фразы", "Подсказки", «Все каналы», the four ANOMALY_TABS, then one sheet per run, newest first, with
+    The sheets are "Фразы", "Подсказки", «Все каналы», the four ANOMALY_TABS, «До монеты» (small_sheet: the small channels
+    that grow sharply, from their own tables; the header only while none does), then one sheet per run, newest first, with
     all that run's rows and, in the column "Вкладки", the numbers of the tabs each row fits (none for a row of before
     v4), and last "Справка", the help of every column. «Все каналы» holds EVERY channel's latest snapshot of all runs,
     whatever its age or video count, and each ANOMALY_TAB the part of them that fits its rules (a channel that the newest
@@ -3298,7 +3452,8 @@ def build_sheets(db: Path, white_order=(), *, now: datetime | None = None, phras
         kept = [s for s in latest if not is_banned(s["channel_id"], s["url"]) and not left_out(s, as_of)]  # fill() has sorted them
         tabs = [(ALL_TAB[1], ANOMALY_WIDTHS, [ANOMALY_HEAD, *map(anomaly_row, kept)]),
                 *((tab_name, ANOMALY_WIDTHS, [ANOMALY_HEAD, *(anomaly_row(s) for s in kept if n in s["tabs"])])
-                  for n, (_, tab_name, _, _) in enumerate(ANOMALY_TABS))] if names or latest else []
+                  for n, (_, tab_name, _, _) in enumerate(ANOMALY_TABS)),
+                small_sheet(con, is_banned)] if names or latest else []
     return [phrase_sheet, suggestion_sheet, *tabs, *runs, help_sheet()]  # «Справка» is last in the workbook
 
 

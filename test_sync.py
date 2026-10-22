@@ -127,14 +127,14 @@ class FullTableTest(unittest.TestCase):
     def test_the_run_sheets_are_unchanged_and_the_tabs_are_not_limited_by_max_run_sheets(self):
         with mock.patch.object(finder, "MAX_RUN_SHEETS", 1):
             sheets, tabs = self.tabs()
-        runs = sheets[7:-1]
+        runs = sheets[8:-1]
         self.assertEqual([name for name, _, _ in runs], [finder.label(finder.stamp(self.third))])
         self.assertEqual(urls_of(runs[0][2]), sorted([url("C"), url("D")]))  # that run's own channels only
         self.assertEqual(len(tabs[0]) - 1, 3)
 
     def test_the_run_sheets_still_list_each_runs_channels(self):
         sheets, _ = self.tabs()
-        by_name = {name: rows for name, _, rows in sheets[7:-1]}
+        by_name = {name: rows for name, _, rows in sheets[8:-1]}
         self.assertEqual(urls_of(by_name[finder.label(finder.stamp(self.first))]), sorted([url("A"), url("B")]))
         self.assertEqual(urls_of(by_name[finder.label(finder.stamp(self.second))]), [url("A")])
 
@@ -146,7 +146,7 @@ class FullTableTest(unittest.TestCase):
             sheets, tabs = self.tabs(banned=banned)
         self.assertEqual(urls_of(tabs[0]), sorted([url("A"), url("C"), "https://www.youtube.com/@Other"]))
         self.assertEqual(urls_of(tabs[1]), urls_of(tabs[0]))
-        by_name = {name: rows for name, _, rows in sheets[7:-1]}  # the run sheets of the workbook keep every row
+        by_name = {name: rows for name, _, rows in sheets[8:-1]}  # the run sheets of the workbook keep every row
         self.assertIn(url("B"), urls_of(by_name[finder.label(finder.stamp(self.first))]))
         self.assertIn("https://www.youtube.com/@Lofi.Girl", urls_of(by_name[finder.label(finder.stamp(self.third))]))
 
@@ -183,6 +183,19 @@ class AllChannelsTabTest(unittest.TestCase):
         name, widths, rows = sheets[2]
         self.assertEqual((widths, rows[0]), (finder.ANOMALY_WIDTHS, finder.ANOMALY_HEAD))
         self.assertEqual(sheets[-1][0], finder.HELP_TAB)
+
+    def test_the_small_tab_follows_the_four_tabs_and_is_header_only_while_no_small_channel_rises(self):
+        sheets = self.sheets()
+        self.assertEqual([name for name, _, _ in sheets[:9]],
+                         ["Фразы", "Подсказки", ALL, "Аномалии 1", "Аномалии 2", "Аномалии 3", "Аномалии 4", "До монеты",
+                          finder.label(finder.stamp(self.second))])  # then the run sheets, newest first, and «Справка»
+        self.assertEqual(sheets[7], ("До монеты", finder.SMALL_WIDTHS, [finder.SMALL_HEAD]))
+
+    def test_a_database_from_before_the_small_tables_gets_the_header_only_tab(self):
+        with closing(sqlite3.connect(self.db)) as con, con:
+            for table in ("small", "small_videos", "small_finds", "small_out"):
+                con.execute("DROP TABLE " + table)
+        self.assertEqual(self.sheets()[7], ("До монеты", finder.SMALL_WIDTHS, [finder.SMALL_HEAD]))  # build_sheets creates them
 
     def test_a_channel_that_fits_none_of_the_four_tabs_is_on_it(self):
         sheets = self.sheets()
@@ -278,7 +291,7 @@ class LeftOutTest(unittest.TestCase):
         make_db(self.db, *snapshots)
         sheets = finder.build_sheets(self.db, now=NOW)
         tabs = {name: set(urls_of(rows)) for name, _, rows in sheets[2:7]}
-        return tabs, set(urls_of(sheets[7][2]))
+        return tabs, set(urls_of(sheets[8][2]))
 
     def test_an_old_channel_with_the_star_is_on_no_tab_but_stays_on_its_run_sheet(self):
         tabs, run = self.shown((NOW, "S", {"old": True, "subs": 5000, "top": 4999}),  # more subscribers than top views
