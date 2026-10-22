@@ -40,7 +40,8 @@ def workbook(anomaly_head=None, suggest_head=None):
     suggest = suggest_head or finder.SUGGEST_HEAD
     return [("Фразы", finder.PHRASE_WIDTHS, [finder.PHRASE_HEAD, [None] * len(finder.PHRASE_HEAD)]),
             ("Подсказки", finder.SUGGEST_WIDTHS, [suggest, ["term"] * len(suggest)]),
-            *(anomaly_sheet(head, name) for _, name in finder.CHANNEL_TABS)]  # «Все каналы», then the four tabs
+            *(anomaly_sheet(head, name) for _, name in finder.CHANNEL_TABS),  # «Все каналы», then the four tabs
+            (finder.SMALL_TAB[1], finder.SMALL_WIDTHS, [finder.SMALL_HEAD])]  # «До монеты», as build_sheets puts it: no small channel rises, the header only
 
 
 def body_of(bodies, key):
@@ -356,10 +357,20 @@ class BodyTest(SheetCase):
     def test_the_tabs_go_in_the_order_the_owner_sees_them(self):
         bodies = finder.sheet_bodies(workbook())
         self.assertEqual([(b["key"], b["name"], b["mode"]) for b in bodies],
-                         [("all", "Все каналы", "replace"), ("anomalies_1", "Аномалии 1", "replace"), ("anomalies_2", "Аномалии 2", "replace"),
+                         [("small", "До монеты", "replace"), ("all", "Все каналы", "replace"), ("anomalies_1", "Аномалии 1", "replace"), ("anomalies_2", "Аномалии 2", "replace"),
                           ("anomalies_3", "Аномалии 3", "replace"), ("anomalies_4", "Аномалии 4", "replace"),
                           ("lists", "Списки", "keep"), ("phrases", "Фразы", "replace"), ("suggest", "Подсказки", "replace"),
                           ("help", "Справка", "replace")])
+
+    def test_the_small_tab_is_found_by_its_name_whatever_its_place_and_is_first_even_without_rows(self):
+        phrases, suggestion, *rest = workbook()
+        self.assertEqual(rest[-1][0], "До монеты")
+        for sheets in ([phrases, suggestion, *rest], [phrases, suggestion, rest[-1], *rest[:-1]]):  # after the tabs, or before them
+            bodies = finder.sheet_bodies(sheets)
+            self.assertEqual((bodies[0]["key"], bodies[0]["rows"]), ("small", [finder.SMALL_HEAD]))  # header only
+            self.assertEqual(bodies[1]["key"], "all")
+        without = finder.sheet_bodies([phrases, suggestion, *rest[:-1]])  # a workbook that has none: no such tab, the rest as before
+        self.assertEqual([b["key"] for b in without], [b["key"] for b in finder.sheet_bodies(workbook()) if b["key"] != "small"])
 
     def test_every_replace_tab_has_a_format_and_a_note_for_each_column_and_lists_has_only_notes(self):
         for body in finder.sheet_bodies(workbook()):
@@ -382,7 +393,7 @@ class BodyTest(SheetCase):
 
     def test_the_body_is_built_without_the_network(self):
         with mock.patch.object(finder.urllib.request, "urlopen", side_effect=AssertionError("network")):
-            self.assertEqual(len(finder.sheet_bodies(workbook())), 9)
+            self.assertEqual(len(finder.sheet_bodies(workbook())), 10)
 
     def test_the_share_goes_out_as_a_percent_text_and_the_counts_as_numbers(self):
         head = finder.SUGGEST_HEAD

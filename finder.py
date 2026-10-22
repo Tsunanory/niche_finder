@@ -64,6 +64,19 @@ their long videos, in four tabs by age and by how many long videos they have, an
   fill_shorts reads it once for the rows of before), an old one with the "*" (more subscribers than top-video views),
   both 2026-10-16, and one with fewer total views than MIN_VIEWS_PER_SUB per subscriber (2026-10-20: bought or bot
   subscribers).
+- До монеты (owner, 2026-10-22): a channel under MIN_SUBS (1000) subscribers, with the count visible, young by the same
+  90-day rule, that one of our phrases found (a qualified video of 20+ minutes in the result; the crawl adds none) is
+  kept in its own tables (`small`, `small_videos`, `small_finds`, `small_out`), never in `snapshots`: a snapshot makes
+  an anomaly of it everywhere (funnel, re-check, crawl, «Все каналы», the sync's lost-history guard). Every run measures
+  it again with the channels.list call it makes anyway (no search quota) until it is put out (an old first long video,
+  no long videos, 270 or more, TA, a black-listed top title) or passes MIN_SUBS, when it goes the way of the anomalies.
+  A run also reads the long videos of up to SMALL_DEEP_MAX (500) of them, about 3 units each, those that rise first,
+  and keeps each video's views (`small_videos`) for later analysis. A channel rises when, over its last 1 to 7 days
+  (the oldest measure that is 20 hours to 7 days old), it gains subscribers at 2 times its own pace (subscribers / age)
+  and at least 5 a day, or its total views at 2 times their own pace and at least 250 a day (small_rising). The tab
+  «До монеты» (SMALL_TAB, the first of the Sheet) lists those, best Score first; the owner's rules (left_out) apply
+  to it; it is built from the tables by build_sheets, so the sync rebuilds it at any time, and it is still pushed with
+  its header only while none rises. The sync checks it by its row count, never by its links.
 - Crawl: after the search, the "featured channels" graph (channelSections.list, one unit per channel, no search quota)
   is walked outward from the channels the search found, CRAWL_DEPTH steps far, until the day's units are gone. Channels
   it meets that fit as above are saved as anomalies too, with the channel
@@ -106,8 +119,9 @@ their long videos, in four tabs by age and by how many long videos they have, an
   channel id once per run (one unit, right after the search stage); then the videos of such a channel count in the
   column "Чёрный список ключевиков", it is not checked again, and the crawl takes it for seen.
 - Lists in a shared Google Sheet: with the lines `SHEETS_WEBHOOK_URL=...` and `SHEETS_WEBHOOK_TOKEN=...` in `.env`
-  (see `sheets_webhook.gs`) every run mirrors its workbook there ("Все каналы" = every channel's latest snapshot, the
-  full table, the first tab; the four tabs "Аномалии 1" to "Аномалии 4" = the part of it that fits their rules; then
+  (see `sheets_webhook.gs`) every run mirrors its workbook there ("До монеты" = the small channels that start growing
+  sharply, the first tab; "Все каналы" = every channel's latest snapshot, the full table, the second tab; the four tabs
+  "Аномалии 1" to "Аномалии 4" = the part of it that fits their rules; then
   "Списки", "Фразы", "Подсказки" and "Справка"; the per-run sheets stay in the workbook only; the table is pushed once after the
   search and again after the crawl, each tab in a call of its own (the Apps Script kills a run at 6 minutes, and a push
   of all tabs in one call can leave a tab empty); each push first reads the channel tabs back and is held back, with an
@@ -124,7 +138,7 @@ their long videos, in four tabs by age and by how many long videos they have, an
   videos, average and normalized views, key_score, its window and per-run search/new-anomaly/crawl figures, growth,
   and its yield: new anomalies per 100 searches and per 1000 videos, "Урожай ×" (that per search over the whole
   list's, smoothed with 5 pseudo-searches; 1.0 = an average phrase) and the channels per 100 videos of the visit;
-  "Все каналы" and the four tabs of every channel's latest snapshot, then one sheet per run, newest first, with every channel's subscribers, age, long
+  "Все каналы" and the four tabs of every channel's latest snapshot, "До монеты", then one sheet per run, newest first, with every channel's subscribers, age, long
   videos, score, most viewed 20+ minute music video as of that run, white-list tag, source, first-added date, and
   tabs), `finder.db` (snapshots, phrase visits, view metrics, and 30 days of suggestion hits), `finder.log` (with the
   API calls each run spent), `last_ok.txt` (the last successful run, for the 30-hour alarm).
@@ -170,7 +184,7 @@ their long videos, in four tabs by age and by how many long videos they have, an
   as "keep"; SHEETS_TIMEOUT = 400 s covers the 6 minutes the script may run); then it checks that every channel of the
   payload is in the Sheet (above all in «Все каналы», which holds every channel found). Only the script's "ok" counts as a write: a call that got no answer or an error page is no
   alarm by itself, but the tab is written again next cycle and its second failure in a row is an alarm. A tab short of
-  channels («Все каналы», an anomaly tab) or of rows («Фразы», «Подсказки», «Справка», counted in the same export) is written again
+  channels («Все каналы», an anomaly tab) or of rows («До монеты», «Фразы», «Подсказки», «Справка», counted in the same export) is written again
   by the next cycles (SYNC_REWRITES). The record of the tabs written (state.json) belongs to one Sheet and script: with
   another SHEETS_ID or SHEETS_WEBHOOK_URL every tab is written again. Every SYNC_HEARTBEAT (30 minutes) it writes
   its status tab alone, no data. It does not push
@@ -360,7 +374,7 @@ SHEETS_TIMEOUT = 400  # seconds: longer than the 6 minutes after which Apps Scri
 ANOMALY_TABS = (  # (key, name, most long videos, old): the Sheet finds a tab by its key, so people may rename it
     ("anomalies_1", "Аномалии 1", FEW_VIDEOS, False), ("anomalies_2", "Аномалии 2", MAX_VIDEOS - 1, False),
     ("anomalies_3", "Аномалии 3", FEW_VIDEOS, True), ("anomalies_4", "Аномалии 4", MAX_VIDEOS - 1, True))
-ALL_TAB = ("all", "Все каналы")  # (key, name) of the tab of EVERY channel ever found, whatever its age or video count: the first tab of the Sheet
+ALL_TAB = ("all", "Все каналы")  # (key, name) of the tab of EVERY channel ever found, whatever its age or video count: the second tab of the Sheet, after «До монеты»
 CHANNEL_TABS = (ALL_TAB, *((key, name) for key, name, *_ in ANOMALY_TABS))  # the tabs with a column of channel links, in the Sheet's order
 LISTS_TAB = "Списки"  # the tab people edit: columns A, C, E, G, I (a date column after each), the phrases, their black list, both lists of TA, channels
 LIST_KEYS = ("keywords", "blacklist", "ta", "white", "channels")  # in the column order; "ta" and "white" hold tag names
@@ -691,7 +705,7 @@ HELP_TITLES = {"anomalies": "Все каналы, Аномалии 1–4", "smal
                "phrases": "Фразы", "suggest": "Подсказки", "help": HELP_TAB, "sync": SYNC_TAB}  # the column «Вкладка» of «Справка»
 TAB_GROUPS = {**{key: "anomalies" for key, _ in CHANNEL_TABS}, SMALL_TAB[0]: "small", "lists": "lists", "phrases": "phrases",
               "suggest": "suggest", "help": "help", "sync": "sync"}  # the key of a pushed tab -> its group in COLUMN_HELP and COLUMN_FORMATS
-SHEET_TABS = (*CHANNEL_TABS, ("lists", LISTS_TAB), ("phrases", "Фразы"),
+SHEET_TABS = (SMALL_TAB, *CHANNEL_TABS, ("lists", LISTS_TAB), ("phrases", "Фразы"),
               ("suggest", "Подсказки"), ("help", HELP_TAB))  # the tabs of a data push, in the Sheet's order (the status tab comes after them)
 WARNED_COLUMNS: set = set()  # (tab name, header, ...) already said in this process: a column that waits for the owner is said once
 
@@ -1463,7 +1477,8 @@ def status_body(state: dict) -> dict | None:
 def sheet_bodies(sheets: list[tuple[str, list[float], list[list]]]) -> list[dict]:
     """The tabs of the Google Sheet as the Apps Script takes them, in their final order, built without any network.
 
-    `sheets` is the workbook's (see push_sheets): the tab of every channel is the first of the Sheet. Each tab carries only the columns that sheet_columns.json approves for
+    `sheets` is the workbook's (see push_sheets): «До монеты» comes first, then the channel tabs, each found in it by its
+    name, not by its place (the run sheets come after them). Each tab carries only the columns that sheet_columns.json approves for
     its key, in the approved order, with `formats` (one Sheets pattern per column) and `notes` (the help of the header
     cell), both found by the header text. «Списки» only gets its notes: its content is the people's.
     """
@@ -1475,9 +1490,10 @@ def sheet_bodies(sheets: list[tuple[str, list[float], list[list]]]) -> list[dict
         shown.setdefault(TAB_GROUPS.get(key), set()).update(tab["approved"])
     tab = lambda key, sheet: tab_body(approved, key, sheet)
     phrases, suggestion, *rest = sheets
+    named = {sheet[0]: sheet for sheet in rest}
     lists = {"key": "lists", "name": LISTS_TAB, "mode": "keep",
              "notes": [column_note("lists", header) for header in approved.get("lists", {}).get("approved", [])]}
-    bodies = [*(tab(key, sheet) for (key, _), sheet in zip(CHANNEL_TABS, rest)), lists, tab("phrases", phrases),
+    bodies = [*(tab(key, named[name]) for key, name in (SMALL_TAB, *CHANNEL_TABS) if name in named), lists, tab("phrases", phrases),
               tab("suggest", suggestion), tab("help", help_sheet(shown))]
     return [body for body in bodies if body]
 
@@ -4220,7 +4236,7 @@ def export_tabs(sheet_id: str) -> dict[str, list[dict[str, str]]]:
     shared "anyone with the link: viewer", so no login is needed. (A gviz CSV a tab is lighter, but gviz answers the FIRST
     tab for a name it does not know, so a tab that people renamed, as the Apps Script allows, would be read as
     «Аномалии 1»: the check would be blind to its channels.) A tab is found by its name, else by its place among the tabs
-    (the Apps Script keeps them in the order of SHEET_TABS, «Все каналы» first); one that is not there is left out."""
+    (the Apps Script keeps them in the order of SHEET_TABS, «До монеты» first); one that is not there is left out."""
     request = urllib.request.Request("https://docs.google.com/spreadsheets/d/%s/export?format=xlsx" % urllib.parse.quote(sheet_id),
                                      headers={"User-Agent": "niche-finder-sync/1"})
     with urllib.request.urlopen(request, timeout=SYNC_READ_TIMEOUT) as response:
@@ -4244,7 +4260,8 @@ def export_tabs(sheet_id: str) -> dict[str, list[dict[str, str]]]:
 def read_sheet(sheet_id: str) -> tuple[dict[str, set[str]], dict[str, int]]:
     """(links, rows) of the Sheet: links = {tab name: the normalised links of its «Ссылка на канал» column} for «Все каналы»
     and each of the four anomaly tabs, rows = {tab name: how many of its rows hold some text} for each of the other tabs a
-    data push writes («Фразы», «Подсказки», «Справка»; «Списки» is the people's).
+    data push writes («До монеты», whose channels have no snapshot to be compared with, «Фразы», «Подсказки», «Справка»;
+    «Списки» is the people's).
 
     Read through the Apps Script (script_tabs), else from the xlsx export (export_tabs). A tab that is not there holds
     nothing (no link, 0 rows), and so does one with no cell at all (the script clears a tab before it writes it, and may
@@ -4261,11 +4278,11 @@ def read_sheet(sheet_id: str) -> tuple[dict[str, set[str]], dict[str, int]]:
             raise SyncAlarm("таблица не читается: %s" % (
                 "через скрипт: %s; выгрузка xlsx: %s" % (why, export) if SHEETS_URL and SHEETS_TOKEN else export)) from err
     try:
-        for place, (key, name) in enumerate(SHEET_TABS):
+        for key, name in SHEET_TABS:
             if key == "lists":
                 continue
             rows = tabs.get(key, [])
-            if place >= len(CHANNEL_TABS):
+            if key not in dict(CHANNEL_TABS):  # «До монеты» too: its channels have no snapshot, a link check would call them lost
                 filled[name] = len(rows)
                 continue
             column = next((letter for letter, text in rows[0].items() if text.strip() == LINK_HEADER), None) if rows else None

@@ -4680,7 +4680,7 @@ class StarTest(RunCase):
                 mock.patch.object(finder, "read_sheet_links", return_value={}), \
                 mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout=None: sent.append(request) or io.BytesIO(b"ok 2")):
             finder.write_table(self.folder, push=True)
-        tab = json.loads(sent[0].data)["sheets"][0]  # the first call writes the first tab
+        tab = json.loads(sent[1].data)["sheets"][1]  # the second call writes the second tab, «Все каналы» (the first is «До монеты»)
         self.assertEqual(core(tab["rows"][0])[:3], ["Score", "*", "Ссылка на канал"])
         self.assertEqual({r[2]: r[1] for r in map(core, tab["rows"][1:])},
                          {'=HYPERLINK("%s")' % url(c): "*" if c == "C_less" else "" for c in ("C_less", "C_equal", "C_more", "C_none")})
@@ -4765,7 +4765,7 @@ class WhiteSheetTest(RunCase):
                 mock.patch.object(finder, "read_sheet_links", return_value={}), \
                 mock.patch.object(finder.urllib.request, "urlopen", lambda request, timeout=None: sent.append(request) or io.BytesIO(b"ok 2")):
             finder.write_table(self.folder, push=True, white_order=["США", "Германия"])
-        run = json.loads(sent[0].data)["sheets"][0]  # the first call writes the first tab
+        run = json.loads(sent[1].data)["sheets"][1]  # the second call writes the second tab, «Все каналы» (the first is «До монеты»)
         self.assertEqual((run["name"], run["widths"]), (ALL_NAME, with_heat(ANOMALY_WIDTHS, HEAT_WIDTHS)))
         self.assertEqual(run["rows"][0], with_heat(ANOMALY_HEADER))
         self.assertEqual([(r[2], r[9], r[10]) for r in map(core, run["rows"][1:])],
@@ -5895,7 +5895,9 @@ class SheetsPushTest(RunCase):
                          [[key] for key, _ in finder.SHEET_TABS if key != "lists"])  # one written tab a call, in tab order
         self.assertTrue(all([t["key"] for t in c["sheets"]] == [key for key, _ in finder.SHEET_TABS] for c in calls))  # the others kept
         payload = one_push(calls)
-        *tabs, lists, phrases, suggestions, help_tab = payload["sheets"]  # anomaly tabs, lists, phrases, suggestions, help
+        small, *tabs, lists, phrases, suggestions, help_tab = payload["sheets"]  # «До монеты», the channel tabs, lists, phrases, suggestions, help
+        self.assertEqual((small["key"], small["name"], small["mode"], small["rows"]),
+                         ("small", "До монеты", "replace", [finder.SMALL_HEAD]))  # the first tab; no small channel rises: its header only
         self.assertEqual({k: v for k, v in lists.items() if k != "notes"},
                          {"key": "lists", "name": "Списки", "mode": "keep"})  # only its place and its notes: the content is theirs
         self.assertEqual((help_tab["key"], help_tab["name"], help_tab["mode"], help_tab["rows"][0]),
@@ -5928,10 +5930,11 @@ class SheetsPushTest(RunCase):
         self.assertTrue(all(message.startswith("Подсказки: нет;") for message in suggestion_logs))
         newest = one_push([json.loads(request.data) for request, _ in self.sent[-PUSH_CALLS:]])["sheets"]
         self.assertEqual([(t["key"], t["name"], t["mode"]) for t in newest],
-                         [*[(key, name, "replace") for key, name in zip([ALL_KEY, *TAB_KEYS], [ALL_NAME, *TAB_NAMES])],
+                         [("small", "До монеты", "replace"),
+                          *[(key, name, "replace") for key, name in zip([ALL_KEY, *TAB_KEYS], [ALL_NAME, *TAB_NAMES])],
                           ("lists", "Списки", "keep"), ("phrases", "Фразы", "replace"), ("suggest", "Подсказки", "replace"),
                           ("help", "Справка", "replace")])
-        self.assertEqual([[r[URL] for r in t["rows"][1:]] for t in newest[:5]],  # C_young is no longer big, but its last snapshot stays
+        self.assertEqual([[r[URL] for r in t["rows"][1:]] for t in newest[1:6]],  # C_young is no longer big, but its last snapshot stays
                          [['=HYPERLINK("%s")' % url("C_young"), '=HYPERLINK("https://www.youtube.com/@newlofi")']] * 3 + [[], []])
 
     def test_without_an_address_and_token_nothing_is_sent(self):
