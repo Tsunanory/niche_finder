@@ -3086,6 +3086,73 @@ def heat_cells(s: dict, run_time: datetime, trail: list) -> list:
     return [None if x is None else float("%.3g" % x) for x in (heat, momentum, reach, pace, stable)]  # 3 digits, like the API's subscribers
 
 
+def small_age(created: str, oldest_at: str | None, run_time: datetime) -> int:
+    """The age in days of a small channel (the rule of `fill` in build_sheets): from its creation, an old channel from
+    its first long video (`oldest_at`) when that is known."""
+    since = (oldest_at if is_old(datetime.fromisoformat(created), run_time) else None) or created
+    return age_days(datetime.fromisoformat(since), run_time)
+
+
+def small_growth(trail: list, run_time: datetime, subs: int, views: int | None, age: int) -> tuple | None:
+    """How fast a small channel grows now: (subscribers a day, its rise, channel views a day, its rise); None without a
+    baseline. `trail`: the channel's measures as (time, subs, channel views), oldest first; the baseline is picked as
+    in heat_cells. A rise is the gain a day over the channel's own pace (value / age), 3 digits, None when that pace is
+    0; the gains never go below 0 (YouTube takes spam views away). Without views (now or then) both views cells are None."""
+    i = bisect_left(trail, (run_time - timedelta(days=HEAT_DAYS),))
+    if i == len(trail) or run_time - trail[i][0] < timedelta(hours=HEAT_MIN_HOURS):
+        return None
+    days = (run_time - trail[i][0]).total_seconds() / 86400
+
+    def pace(now, then):
+        a_day = max(0, now - then) / days
+        return a_day, float("%.3g" % (a_day / (now / age))) if now else None
+
+    subs_a_day, subs_rise = pace(subs, trail[i][1])
+    views_a_day = views_rise = None
+    if views is not None and trail[i][2] is not None:
+        views_a_day, views_rise = pace(views, trail[i][2])
+        views_a_day = round(views_a_day)
+    return round(subs_a_day, 1), subs_rise, views_a_day, views_rise
+
+
+def small_rising(growth: tuple | None) -> bool:
+    """True when a small channel grows sharply: subscribers or channel views a day reach their floor and SMALL_RISE
+    times the channel's own pace."""
+    if growth is None:
+        return False
+    subs_a_day, subs_rise, views_a_day, views_rise = growth
+    fast = lambda a_day, rise, floor: rise is not None and a_day >= floor and rise >= SMALL_RISE
+    return fast(subs_a_day, subs_rise, SMALL_MIN_SUBS_A_DAY) or fast(views_a_day, views_rise, SMALL_MIN_VIEWS_A_DAY)
+
+
+def small_leader(rows: list) -> tuple | None:
+    """The video that explains a small channel's growth: (id, title, date, views a day) of the video of the newest read
+    that gained the most. `rows`: the channel's small_videos as (read time, id, title, published_at, views), oldest first.
+    A video gains (its views - those of its oldest read that is HEAT_MIN_HOURS to HEAT_DAYS days old, not below 0) over
+    the days between; one without such a read has all its views over the days since it came out (at least an hour;
+    an unreadable date skips it). The first of a tie wins."""
+    if not rows:
+        return None
+    last = max(r[0] for r in rows)
+    base = {}  # the oldest read of each video that is old enough and not too old
+    for at, video, _, _, views in rows:
+        if last - timedelta(days=HEAT_DAYS) <= at <= last - timedelta(hours=HEAT_MIN_HOURS):
+            base.setdefault(video, (at, views))
+    best = None
+    for at, video, title, published, views in rows:
+        if at != last:
+            continue
+        if video in base:
+            rate = max(0, views - base[video][1]) / ((last - base[video][0]).total_seconds() / 86400)
+        elif (when := utc(published)) is not None:
+            rate = views / max(1 / 24, (last - when).total_seconds() / 86400)
+        else:
+            continue
+        if best is None or rate > best[0]:
+            best = (rate, video, title, published[:10])
+    return None if best is None else (best[1], best[2], best[3], round(best[0]))
+
+
 def vph(views: int | None, published: str | None, run_time: datetime) -> float | None:
     """The top video's views per hour since it came out (`published`, ISO) until `run_time`, at least 1 hour; None
     without views or without a readable date (a row of an old layout)."""

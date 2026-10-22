@@ -4202,6 +4202,92 @@ class HeatTest(RunCase):
         self.assertEqual(older[2:URL], [0.842, None, 21.1, None, None])  # as of that run, nothing earlier: no trend, 40 000 / 1900 views a subscriber
 
 
+class SmallMathTest(unittest.TestCase):
+    """The pure functions behind the tab «До монеты»: a small channel's age, growth, the rising rule and the leader video."""
+
+    def growth(self, trail, subs=140, views=9000, age=20):
+        """small_growth at NOW; trail: (age of the measure, subs, views)."""
+        return finder.small_growth([(NOW - d, s, v) for d, s, v in trail], NOW, subs, views, age)
+
+    def test_age_counts_from_creation_and_an_old_channel_from_its_first_long_video(self):
+        at = lambda days: finder.stamp(NOW - timedelta(days=days))
+        self.assertEqual(finder.small_age(at(20), None, NOW), 20)
+        self.assertEqual(finder.small_age(at(20), at(5), NOW), 20)    # young: the first video does not matter
+        self.assertEqual(finder.small_age(at(100), at(30), NOW), 30)  # old (90 days or more): from its first long video
+        self.assertEqual(finder.small_age(at(100), None, NOW), 100)   # old, first video unknown yet: from creation
+        self.assertEqual(finder.small_age(finder.stamp(NOW - timedelta(hours=5)), None, NOW), 1)
+
+    def test_growth_over_the_pace_of_the_channel(self):
+        # 40 subscribers in 2 days = 20 a day; its own pace 140 / 20 = 7 a day. Views: 4000 in 2 days = 2000 a day; pace 9000 / 20 = 450
+        trail = [(timedelta(days=2), 100, 5000)]
+        self.assertEqual(self.growth(trail), (20.0, 2.86, 2000, 4.44))
+        self.assertTrue(finder.small_rising(self.growth(trail)))
+        self.assertEqual(self.growth(trail + [(timedelta(0), 140, 9000)]), (20.0, 2.86, 2000, 4.44))  # the current measure is never its own baseline
+
+    def test_the_baseline_is_the_oldest_measure_between_20_hours_and_7_days(self):
+        self.assertIsNone(self.growth([(timedelta(hours=19), 100, 5000)]))  # too fresh
+        self.assertIsNone(self.growth([]))
+        self.assertIsNotNone(self.growth([(timedelta(hours=20), 100, 5000)]))
+        self.assertIsNone(self.growth([(timedelta(days=8), 100, 5000)]))  # too old
+        trail = [(timedelta(days=8), 1, 1), (timedelta(days=6), 80, 3000), (timedelta(days=2), 120, 7000)]
+        self.assertEqual(self.growth(trail)[:2], (10.0, 1.43))  # 60 in 6 days against the pace of 7
+
+    def test_losing_views_is_no_gain_and_missing_views_leave_the_views_empty(self):
+        trail = [(timedelta(days=2), 100, 5000)]
+        self.assertEqual(self.growth(trail, views=4000), (20.0, 2.86, 0, 0.0))  # YouTube took spam views away
+        self.assertEqual(self.growth(trail, subs=90)[:2], (0.0, 0.0))            # lost subscribers: not below 0
+        self.assertEqual(self.growth(trail, views=None), (20.0, 2.86, None, None))
+        self.assertEqual(self.growth([(timedelta(days=2), 100, None)]), (20.0, 2.86, None, None))
+        self.assertTrue(finder.small_rising(self.growth(trail, views=None)))  # the subscribers rule works alone
+
+    def test_no_pace_no_rise(self):
+        self.assertEqual(self.growth([(timedelta(days=1), 0, 0)], subs=0, views=0), (0.0, None, 0, None))
+        self.assertEqual(self.growth([(timedelta(days=1), 0, 0)], subs=3, views=0)[2:], (0, None))
+
+    def test_rising_needs_a_floor_and_a_rise_by_subscribers_or_by_views(self):
+        rising = finder.small_rising
+        self.assertFalse(rising(None))
+        self.assertTrue(rising((5.0, 2.0, None, None)))      # exactly on both limits
+        self.assertFalse(rising((4.9, 9.0, 0, 0.0)))         # too few a day
+        self.assertFalse(rising((9.0, 1.9, 0, 0.0)))         # not fast for its own pace
+        self.assertFalse(rising((0.0, None, None, None)))
+        self.assertTrue(rising((0.0, None, 250, 2.0)))       # the views alone
+        self.assertFalse(rising((0.0, None, 249, 9.0)))
+        self.assertFalse(rising((0.0, 0.0, 900, 1.9)))
+        with mock.patch.object(finder, "SMALL_MIN_SUBS_A_DAY", 3):
+            self.assertTrue(rising((3.0, 2.0, None, None)))
+
+    def test_leader_is_the_video_with_the_most_views_gained_a_day(self):
+        rows = [(NOW - timedelta(days=1), "A", "Tit A", "2026-10-01T00:00:00Z", 100),
+                (NOW, "A", "Tit A", "2026-10-01T00:00:00Z", 700),                                   # +600 in a day
+                (NOW, "B", "Tit B", finder.stamp(NOW - timedelta(hours=12)), 200)]                  # new: 200 in half a day = 400
+        self.assertEqual(finder.small_leader(rows), ("A", "Tit A", "2026-10-01", 600))
+        rows[2] = (NOW, "B", "Tit B", finder.stamp(NOW - timedelta(hours=12)), 400)                  # 800 a day: B takes over
+        self.assertEqual(finder.small_leader(rows), ("B", "Tit B", finder.stamp(NOW - timedelta(hours=12))[:10], 800))
+
+    def test_leader_reads_only_the_newest_read_and_the_oldest_base_in_the_window(self):
+        old = "2026-09-01T00:00:00Z"
+        rows = [(NOW - timedelta(days=9), "X", "gone", old, 1),
+                (NOW - timedelta(days=8), "Z", "Tit Z", old, 10 ** 6),   # not in the newest read: ignored
+                (NOW - timedelta(days=3), "A", "Tit A", old, 100),
+                (NOW - timedelta(days=1), "A", "Tit A", old, 400),
+                (NOW - timedelta(hours=5), "A", "Tit A", old, 650),      # too fresh to be a base
+                (NOW, "A", "Tit A", old, 700),                           # 600 in 3 days from the oldest base: 200 a day
+                (NOW, "X", "gone", old, 5000)]                           # first read 9 days ago: no base, 5000 views over 36 days: 138 a day
+        self.assertEqual(finder.small_leader(rows), ("A", "Tit A", "2026-09-01", 200))
+        self.assertEqual(finder.small_leader([(NOW, "X", "gone", "2026-09-01T03:00:00Z", 9000)]), ("X", "gone", "2026-09-01", 250))  # 9000 views / 36 days
+
+    def test_leader_rules_for_odd_rows(self):
+        new = lambda minutes: finder.stamp(NOW - timedelta(minutes=minutes))
+        self.assertIsNone(finder.small_leader([]))
+        self.assertIsNone(finder.small_leader([(NOW, "A", "t", "not a date", 100), (NOW, "B", "t", None, 100)]))  # unreadable dates are skipped
+        self.assertEqual(finder.small_leader([(NOW, "A", "t", new(1), 10)])[3], 240)  # a video under an hour old counts as an hour old: 10 / (1/24)
+        tie = [(NOW, "A", "first", new(60 * 24), 100), (NOW, "B", "second", new(60 * 24), 100)]
+        self.assertEqual(finder.small_leader(tie)[0], "A")  # the first of a tie
+        down = [(NOW - timedelta(days=1), "A", "t", new(60 * 48), 500), (NOW, "A", "t", new(60 * 48), 300)]
+        self.assertEqual(finder.small_leader(down)[3], 0)   # views taken away: no negative rate
+
+
 class StarTest(RunCase):
     """The column "*" right after the score: more subscribers than the top video has views."""
 
