@@ -1,0 +1,92 @@
+# S4 — Frame and audio atoms from an anonymous headless browser (real capture GATED on the owner)
+
+> **For agentic workers:** REQUIRED: superpowers (writing-plans → test-driven-development → verification-before-completion),
+> ponytail:ponytail, task-observer. Paths: Global Constraint 0 of `01-master-plan.md` (`$ROOT`, `$PLAN_DIR`).
+
+**Goal:** a tool that, for the 20 pilot videos, plays the video in a FRESH, never-logged-in headless browser and measures
+(a) frames: motion, static / subtle loop / slideshow / full motion, loop length, cut rate; (b) 45 s audio clips at
+minute 1, at the heatmap peaks and per chapter: BPM (+ octave flag), key, vocals, genre/mood/instrument tags, lyric
+theme, rhyme scheme — into `atoms_frames.csv` and `atoms_audio.csv` (§4.4). Everything is built and proven OFFLINE first.
+
+**Covers prompt parts:** 1 (static vs ~30 s loop, unique fragment length, cut rate, animation, mascot, vocal, BPM average
+and range, lyric theme, rhyme type, the track in minute 1, the sound at heatmap peaks), 5 (audio analysis in the browser
+without the official API).
+
+**Read first:** `01-master-plan.md` (Global Constraints 3, 5, 6 especially), `02-contracts.md` §1–§4.4,
+`$ROOT/docs/2026-10-16-youtube-access-rule.md`, `~/.claude/skills/browser-use/SKILL.md` lines 250–301 and
+`~/.claude/skills/browser-use/youtube-audio/capture.js` + `analyze.py` (read; never edit anything under `~/.claude/skills/`).
+
+## Known facts
+- `capture.js` = in-page `video.captureStream()` + MediaRecorder, real time (45 s clip = 45 s), skips ads, throws on
+  < 80 % played. `analyze.py` = librosa BPM/key + CLAP zero-shot tags (laion/clap-htsat-unfused, cached in
+  `~/.cache/huggingface`) + local whisper; `--selftest` exists. Built 2026-10-16, NEVER run on real YouTube.
+- `analyze.py` prints and writes the full transcript (`lyrics.text`) — so run it with `--no-lyrics`, and run whisper
+  yourself (below). It has a PEP 723 header (`requires-python >=3.10,<3.14`, librosa/torch/transformers) and imports librosa at
+  top, while this Mac's python3 is 3.14 — so run it ONLY as a subprocess via `uv run`. Extra CLAP labels ("bedroom R&B",
+  "sensual R&B" …) go in your own `rulebase/atoms/analyze_rb.py` (own PEP 723 header with the same deps and Python range): it
+  loads analyze.py via importlib, extends `GROUPS`, calls `main()`; `audio_atoms.py` runs `uv run rulebase/atoms/analyze_rb.py …`.
+- BPM can be off ×2/×0.5 — fold into the genre window (R&B/soul 60–95, lo-fi 70–90, jazz 55–110) and set `bpm_octave_flag`.
+- Browser: Playwright via `uv run --with playwright`. Prefer `p.chromium.launch(channel="chrome", headless=True)` with a
+  brand-new temp profile (`launch_persistent_context(tempfile.mkdtemp(), …)`) — it uses the installed Chrome BINARY,
+  never the owner's profile, and plays H.264; fall back to `playwright install chromium` (~250 MB) only if that fails.
+  Delete the temp profile afterwards. The `browser-use` CLI attaches to the owner's real Chrome — never use it.
+
+**Owner decision 2026-10-20:** real capture will run on a server later; in wave 1 this is DORMANT functionality —
+build + offline tests only, no pilot, no YouTube page.
+
+## Hard rules
+- **No YouTube page is opened until the lead sends `S4 pilot: <machine>`.** The owner must first accept the policy risk
+  (master plan decision 1). Until then: tasks 0–4 offline, the sample file, the selftest, the report marked "waiting for owner".
+- After the go: assert the page shows a "Sign in" button (not an avatar) before the first capture, else stop. Check
+  `DATA_DIR/YT_STOP` before every video; on `google.com/sorry`, an unclosable consent wall, 403 or 429 write it and stop.
+  Cap 20 videos per UTC day. At most one YouTube page open at a time on this machine; the lead sends the go only when S3
+  is idle.
+- Clips and the analyze.py JSON live in ONE `tempfile.mkdtemp()` dir outside the repo and `DATA_DIR`, removed with
+  `shutil.rmtree` in `finally` right after the row is written. Frames are pHashed in memory, never written as images.
+  The transcript is read in memory and never printed, logged or saved; `capture.log` holds only `utc video_id status seconds`.
+
+## Sample
+Exactly the 20 pilot videos of §3. Build the list yourself with the §3 rule into `DATA_DIR/capture_sample.csv` with exactly
+the `pilot_pairs.csv` columns (`lane, pair, role, video_id, channel_id, age_days, views, premiere`); if S3's
+`DATA_DIR/pilot_pairs.csv` exists (it does now), assert the sets of `(lane, role, video_id)` are equal. Clip positions: 60 s;
+`heat_peak1_s`/`heat_peak2_s` from the video's `atoms_watch.csv` row when `heat_n > 0` (`clip_reason` peak1/peak2); otherwise
+`pct25` and `mid`; plus `chapter1..5` clips from `watch/<id>.json` `chapters[].start_s` when the video has chapters.
+
+## Files you own
+- `rulebase/atoms/capture.py`, `rulebase/atoms/frames.py`, `rulebase/atoms/audio_atoms.py`, `rulebase/atoms/analyze_rb.py`,
+  their `test_*.py`,
+  `rulebase/atoms/fixtures/capture/` (tiny synthetic media generated by the tests with ffmpeg)
+- outputs: `DATA_DIR/atoms_frames.csv`, `DATA_DIR/atoms_audio.csv`, `DATA_DIR/capture_sample.csv`, `DATA_DIR/capture.log`
+
+## Tasks (expand into TDD steps in `$NOTES/S4-plan.md`)
+0. **offline browser smoke test**: generate a VP9+Opus `.webm` with ffmpeg, serve it with a tiny page
+   (`<div id=movie_player><video>`) from `python3 -m http.server --bind 127.0.0.1`, run `capture.py` against it with
+   `--autoplay-policy=no-user-gesture-required`: the recorded clip length is within 20 % of the request, seek + screenshot
+   gives distinct frames, the temp profile and temp dir are gone afterwards. Skip with `unittest.skipUnless` when
+   Playwright is absent.
+1. **frames.py** (§4.4): `motion_mean` (64×36 grayscale, cuts excluded), `static`, `animated`, `visual_kind`, `loop_s`
+   (autocorrelation of the phash-distance matrix), `cuts_per_min`. Sampling: 3 probes × 60 s at 1 frame/s (document it).
+   Tests on ffmpeg-made videos read without a browser: still → `still`; a still with a 5×5 px moving square → `subtle_loop`,
+   animated = 1; three stills cut every 10 s → `slideshow`, animated = 0, cuts ≈ 6/min; a 30 s loop → `loop_s` ≈ 30.
+   `mascot_hint` = `""` in v1; one paragraph in the report on how W2 could detect it.
+2. **audio_atoms.py**: run `uv run rulebase/atoms/analyze_rb.py <clips> --no-lyrics --json <tmp>/r.json` (BPM, key, CLAP) as a
+   subprocess; tests patch the subprocess with canned JSON, and one click-track BPM test runs it for real under
+   `skipUnless(shutil.which("uv"))`; run the `whisper` CLI
+   yourself on a 16 kHz wav in the temp dir (same model/flags as analyze.py's lyrics(), `--output_format json`), read
+   segments in memory, drop `no_speech_prob >= 0.6`, compute `vocals`, `lyrics_lang`, `lyrics_theme` (keyword match into
+   the §4.4 vocabulary), `rhyme_scheme` (last-word rhyme classes of consecutive lines), `words_per_min`. Tests on synthetic
+   transcripts and a click track at a known BPM; a test that after a run the temp dir does not exist and no CSV/log line
+   contains a transcript word.
+3. **selftest**: run `analyze.py --selftest` and put the result in the report.
+4. **sample file** `capture_sample.csv` ready; equality with S3's `pilot_pairs.csv` checked if it exists.
+5. **pilot (only after `S4 pilot: <machine>`)**: the 20 videos (≤ 20/day); by-eye check of 3 videos (is visual_kind
+   right? is BPM plausible?); measured wall-clock per video (the cost of scaling up).
+6. **summary** (descriptive; n = 10 pairs proves nothing — it calibrates the method): per lane hit vs non-hit — visual_kind,
+   loop_s, cuts/min, vocal share, BPM median/range; peak clips vs 60 s clips of the same videos (vocal share, BPM, top
+   tags, lyric theme); agreement of `static` with S2's `static_proxy` where both exist.
+
+## Done when
+- `uv run --with pillow --with numpy --with playwright python -m unittest discover -s rulebase/atoms -p 'test_frames.py' -v`
+  and the same for `test_capture.py` and `test_audio_atoms.py` green (audio tests never import analyze.py in-process);
+- selftest reported; `capture_sample.csv` ready; pilot rows written once released (or "waiting for owner" / stop reason);
+- `$NOTES/S4-report.md` written.
