@@ -390,26 +390,65 @@ class LeftOutTest(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as con:
             self.assertEqual(finder.tab_counts(con, finder.stamp(NOW)), [1, 1, 0, 0])
 
-    def test_a_flag_holds_for_60_days_after_the_snapshot_that_caught_the_channel(self):
+    def test_a_flag_holds_for_60_days_before_the_channels_own_newest_snapshot(self):
+        """The window counts back from the channel's own last data, not from the newest run: E's run is far later in every case."""
         for days, on in ((59, False), (60, False), (61, True)):
             with self.subTest(days=days):
                 self.db.unlink(missing_ok=True)
-                tabs, _ = self.shown((NOW, "B", {"bot": "мёртвые подписчики"}), (NOW + timedelta(days=days), "E", {}))  # the newest run is E's
+                tabs, _ = self.shown((NOW, "B", {"bot": "мёртвые подписчики"}), (NOW + timedelta(days=days), "B", {"bot": ""}),  # re-checked clean
+                                     (NOW + timedelta(days=200), "E", {}))
                 self.assertEqual(url("B") in tabs[ALL], on)
+
+    def test_a_channel_no_run_checks_again_keeps_the_verdict_of_its_last_data(self):
+        """fill_bots writes into old snapshots: a verdict of a channel that is never re-checked must not expire with the days."""
+        tabs, _ = self.shown((NOW, "B", {"bot": "мёртвые подписчики"}), (NOW + timedelta(days=200), "E", {}))
+        self.assertEqual(tabs[ALL], {url("E")})
 
     def test_the_newest_flag_counts_and_a_clean_snapshot_after_it_clears_nothing(self):
         tabs, _ = self.shown((NOW, "B", {"bot": "мёртвые подписчики"}), (NOW + timedelta(days=50), "B", {"bot": "мёртвые подписчики"}),
                              (NOW + timedelta(days=100), "E", {}))
-        self.assertEqual(tabs[ALL], {url("E")})  # the second flag is 50 days old
+        self.assertEqual(tabs[ALL], {url("E")})  # its own newest snapshot is flagged
         self.db.unlink()
         tabs, _ = self.shown((NOW, "B", {"bot": "мёртвые подписчики"}), (NOW + timedelta(days=30), "B", {}), (NOW + timedelta(days=40), "E", {}))
-        self.assertEqual(tabs[ALL], {url("E")})
+        self.assertEqual(tabs[ALL], {url("E")})  # the flag is 30 days before its newest snapshot
 
     def test_subscribers_in_a_batch_between_two_snapshots_hide_the_channel_with_no_flag_set(self):
         clean = {"bot": ""}  # judged: the old rule of 50 views per subscriber does not stand in
         tabs, _ = self.shown((NOW - timedelta(days=2), "B", {"subs": 1000, "views": 50_000, **clean}), (NOW, "B", {"subs": 1060, "views": 51_000, **clean}),
                              (NOW - timedelta(days=2), "E", {"subs": 1000, "views": 50_000, **clean}), (NOW, "E", {"subs": 1060, "views": 51_300, **clean}))
         self.assertEqual(tabs[ALL], {url("E")})  # 60 on 1000 views is a batch, 60 on 1300 is not
+
+    def test_the_counts_of_a_run_leave_out_a_batch_the_same_as_the_tabs(self):
+        clean = {"bot": ""}
+        make_db(self.db, (NOW - timedelta(days=2), "B", {"subs": 1000, "views": 50_000, **clean}),
+                (NOW, "B", {"subs": 1060, "views": 51_000, **clean}), (NOW, "E", clean))
+        with closing(sqlite3.connect(self.db)) as con:
+            self.assertEqual(finder.tab_counts(con, finder.stamp(NOW)), [1, 1, 0, 0])
+
+    def test_the_snapshots_are_read_by_the_time_of_their_run_not_by_the_order_they_were_inserted(self):
+        """A merge of databases may insert the newest row first."""
+        clean = {"bot": ""}
+        tabs, _ = self.shown((NOW, "B", {"subs": 1060, "views": 51_000, **clean}), (NOW - timedelta(days=2), "B", {"subs": 1000, "views": 50_000, **clean}),
+                             (NOW, "E", clean))
+        self.assertEqual(tabs[ALL], {url("E")})
+        self.db.unlink()
+        tabs, _ = self.shown((NOW, "B", {"subs": 1070, "views": 51_000, **clean}), (NOW - timedelta(days=1), "B", {"subs": 1050, "views": 50_500, **clean}),
+                             (NOW - timedelta(days=3), "B", {"subs": 1000, "views": 50_000, **clean}))
+        self.assertEqual(tabs[ALL], set())  # +70 on 1000 views against the measure 3 days older
+
+    def test_a_video_that_is_gone_makes_no_batch_through_the_snapshots(self):
+        clean = {"bot": ""}
+        tabs, _ = self.shown((NOW - timedelta(days=2), "B", {"subs": 1000, "views": 50_000, "videos": 10, **clean}),
+                             (NOW, "B", {"subs": 1060, "views": 51_000, "videos": 9, **clean}))
+        self.assertEqual(tabs[ALL], {url("B")})
+
+    def test_a_batch_is_50_subscribers_for_a_channel_under_1000(self):
+        for gain, hit in ((50, True), (49, False)):
+            with self.subTest(gain=gain):
+                self.db.unlink(missing_ok=True)
+                tabs, _ = self.shown((NOW - timedelta(days=2), "B", {"subs": 990, "views": 50_000, "bot": ""}),
+                                     (NOW, "B", {"subs": 990 + gain, "views": 50_000, "bot": ""}))
+                self.assertEqual(url("B") in tabs[ALL], not hit)
 
     def test_the_rules_read_the_latest_snapshot(self):
         tabs, _ = self.shown((NOW - timedelta(days=1), "A", {"videos": 10, "shorts": 30}),
@@ -1262,6 +1301,19 @@ class SyncOkTest(SyncCase):
         self.assertEqual((state["channels_in_db"], state["channels_in_sheet"], state["left_out"]), (4, 2, 2))
         self.assertEqual(status_of(self.sheet.calls[-1])["Отсеяны правилами: шортсы, старые со «*», накрутка (не показаны)"], "2")
         self.assertEqual(self.sheet.tabs[ALL], {url("A").casefold(), url("B").casefold()})
+
+    def test_the_status_counts_a_channel_that_only_the_batch_rule_hides_the_same_as_the_tabs(self):
+        make_db(self.folder / "finder.db", (NOW - timedelta(days=3), "S", {"subs": 1000, "views": 50_000, "bot": ""}))
+        self.add_channels("S", subs=1060, views=51_000, bot="")  # judged clean by every rule that reads the uploads: 60 subscribers on 1000 views
+        self.assertTrue(self.cycle())
+        state = self.state()
+        self.assertEqual((state["channels_in_db"], state["channels_in_sheet"], state["left_out"]), (3, 2, 1))
+
+    def test_a_flag_does_not_expire_with_the_clock_of_the_cycle(self):
+        self.add_channels("M", bot="купленные просмотры")  # the run that flagged it is the newest one
+        self.assertTrue(self.cycle(minutes=61 * 24 * 60))  # the cycle runs 61 days later, the finder has not run since
+        state = self.state()
+        self.assertEqual((state["channels_in_db"], state["channels_in_sheet"], state["left_out"]), (3, 2, 1))
 
     def test_the_status_counts_a_never_judged_channel_by_the_old_rule_the_same_as_the_tabs(self):
         self.add_channels("M", subs=5000, views=50_000)               # bot NULL: 10 views a subscriber, out by the stopgap

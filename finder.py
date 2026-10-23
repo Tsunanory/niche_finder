@@ -69,12 +69,14 @@ their long videos, in four tabs by age and by how many long videos they have, an
   просмотры" (most of the views sit on big old videos that hardly any viewer liked) and, for a channel from MIN_SUBS
   subscribers, H1 "мёртвые подписчики" (the usual video gets under BOT_DEAD_SUBS of the subscribers). The reason is kept
   in the snapshot (`snapshots.bot`; for a small channel in `small.bot`): "" means judged clean, NULL never judged. The rows of
-  before that day are judged once by fill_bots, after fill_shorts (the channel's long videos, about 2 units); until then the
-  old rule of 50 total views per subscriber (owner, 2026-10-20) stands in for a NULL (left_out). bot_batch reads a channel's
-  measures: H4, a batch of subscribers (BOT_BATCH_SUBS per 100 new views, at least 50, a small channel 30) between two
-  measures 48 or more hours apart. A channel caught by any of them is off every tab for BOT_DAYS (60) days after the
-  snapshot that caught it (bot_ids: the same set for the tabs, the run's counts and the sync's status). H5, a views
-  counter that falls while no video is gone, is only logged: a Sheet column for it is not approved.
+  before that day are judged once by fill_bots, after fill_shorts (the channel's long videos, 2 calls per 50 of them; one
+  it cannot judge gets the old rule's verdict); until then the old rule of 50 total views per subscriber (owner,
+  2026-10-20) stands in for a NULL (left_out). bot_batch reads a channel's measures: H4, a batch of subscribers
+  (BOT_BATCH_SUBS per 100 new views, at least 50, a small channel 30) between two measures 48 or more hours apart. A channel
+  caught by any of them is off every tab while the snapshot that caught it is within BOT_DAYS (60) days of the channel's
+  own newest snapshot: one that no run checks again stays off (bot_ids: the same set for the tabs, the run's counts and the
+  sync's status). H5, a views counter that falls while no video is gone, is only logged: a Sheet column for it is not
+  approved.
 - До монеты (owner, 2026-10-22): a channel under MIN_SUBS (1000) subscribers, with the count visible, young by the same
   90-day rule, that one of our phrases found (a qualified video of 20+ minutes in the result; the crawl adds none) is
   kept in its own tables (`small`, `small_videos`, `small_finds`, `small_out`), never in `snapshots`: a snapshot makes
@@ -500,7 +502,8 @@ CREATE TABLE IF NOT EXISTS small_out (channel_id TEXT PRIMARY KEY, run_at TEXT N
 
 
 def prepare(con: sqlite3.Connection) -> None:
-    """Create the tables, and give a snapshots table of an older layout the columns it lacks, keeping its rows."""
+    """Create the tables, and give the tables of an older layout (snapshots, funnel, crawled, small) the columns they lack,
+    keeping their rows."""
     con.executescript(SCHEMA)
     have = {r[1] for r in con.execute("PRAGMA table_info(snapshots)")}
     for column, kind in (("source", "TEXT"), ("white", "TEXT"), ("videos", "INTEGER"), ("oldest_at", "TEXT"),
@@ -508,6 +511,9 @@ def prepare(con: sqlite3.Connection) -> None:
                          ("shorts", "INTEGER"), ("bot", "TEXT")):
         if column not in have:
             con.execute("ALTER TABLE snapshots ADD COLUMN %s %s" % (column, kind))
+    for table, column, kind in (("small", "bot", "TEXT"), ("small_videos", "likes", "INTEGER"), ("small_videos", "duration", "INTEGER")):
+        if column not in {r[1] for r in con.execute("PRAGMA table_info(%s)" % table)}:
+            con.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, column, kind))  # a database of before the bot rules
     have = {r[1] for r in con.execute("PRAGMA table_info(funnel)")}
     for column, kind in FUNNEL_V5:
         if column not in have:
@@ -987,7 +993,8 @@ COLUMN_HELP = {
             "просмотров почти без лайков, меньше 1 на 1000); мёртвые подписчики (у канала с 1000+ подписчиков обычное "
             "видео набирает меньше 20 % от числа подписчиков, а лучшее меньше 10×); подписчики пачкой (между замерами "
             "через 48+ часов пришло 50+ подписчиков, у малых 30+, и на каждые 100 новых просмотров 5+ новых подписчиков). "
-            "Каналов, где Shorts больше, чем видео, и старых со «*» тоже нет.",
+            "Каналов, где Shorts больше, чем видео, и старых каналов (созданы 90 и больше дней назад), у которых подписчиков "
+            "больше, чем просмотров у лучшего видео, тоже нет.",
             "Пусто, если YouTube не дал число просмотров канала.",
         ),
         "Найден фразами": (
@@ -2929,17 +2936,17 @@ def fill_bots(con: sqlite3.Connection, now: datetime) -> int:
     """Judge by the bot rules (bot_reason, at `now`) each channel whose latest snapshot has no verdict (bot NULL): the rows of
     before 2026-10-23, and those of the channels no run checks again, which would never get one and would come back on the tabs
     once the old rule of 50 views per subscriber is gone. It reads all the channel's long videos (long_uploads without a
-    cutoff, then top_video): about 2 units a channel, once. The verdict (a rule's name, or "" for clean) goes into that
-    snapshot at once; a channel with no long videos has nothing to judge and gets "". A refusal (the day's units gone) or
-    CRAWL_ERRORS_IN_A_ROW failures in a row stop it; one failed channel is skipped. The rest wait for the next run. Returns
-    how many it judged."""
+    cutoff, then top_video): 2 calls per 50 long videos, once per channel. The verdict (a rule's name, or "" for clean) goes
+    into that snapshot at once. A channel it cannot judge (no long videos read: none, or MAX_VIDEOS and more; or none of 20
+    minutes) is not cleared by that: the old rule stands, "мало просмотров на подписчика" when its views are under
+    MIN_VIEWS_PER_SUB per subscriber, else "". A refusal (the day's units gone) or CRAWL_ERRORS_IN_A_ROW failures in a row
+    stop it; one failed channel is skipped. The rest wait for the next run. Returns how many it judged."""
     rows = con.execute("SELECT run_at, channel_id, subs, channel_views FROM (%s) WHERE bot IS NULL" % LATEST).fetchall()
     judged = caught = failed_in_a_row = 0
     for run_at, channel_id, subs, views in rows:
         try:
             uploads = long_uploads("UU" + channel_id[2:])  # the uploads playlist of channel UC... is UU...
             seen = top_video([video_id for video_id, _ in uploads])["seen"] if uploads else []
-            bot = bot_reason(subs, views, seen, now) or ""
         except NETWORK_ERRORS as err:
             failed_in_a_row += 1
             if is_refusal(err) or failed_in_a_row >= CRAWL_ERRORS_IN_A_ROW:
@@ -2948,6 +2955,10 @@ def fill_bots(con: sqlite3.Connection, now: datetime) -> int:
                 return judged
             continue
         failed_in_a_row = 0
+        if any(item[5] >= MIN_DURATION for item in seen):
+            bot = bot_reason(subs, views, seen, now) or ""
+        else:  # nothing to judge: the old rule keeps a channel it hid off the tabs, as it is
+            bot = "мало просмотров на подписчика" if views is not None and views < MIN_VIEWS_PER_SUB * subs else ""
         with con:
             con.execute("UPDATE snapshots SET bot = ? WHERE run_at = ? AND channel_id = ?", (bot, run_at, channel_id))
         judged += 1
@@ -3415,7 +3426,9 @@ def banned_test(entries):
 
 def bot_reason(subs: int, channel_views: int | None, seen: list, now: datetime) -> str | None:
     """The first bot rule (owner, 2026-10-23) that a channel's uploads hit, by its name, else None. `seen`: top_video's
-    list; only uploads of MIN_DURATION or longer with a readable date count, judged at `now`. In this order:
+    list, judged at `now`: only uploads of MIN_DURATION or longer with a readable date count, but the views of all the
+    uploads listed (the shorter ones too) are what the channel's views and the share of the cold videos are held against.
+    In this order:
     H2 "купленные лайки" (any size): a video 3 days old or more with 1000+ views and likes over BOT_LIKES of them, or two
     such videos with 100+ views (three for a channel under MIN_SUBS), or one with 10+ likes and twice as many likes as
     views; videos with hidden likes are skipped. H3 "купленные просмотры" (any size): the videos 7 days old or more with
@@ -3433,12 +3446,12 @@ def bot_reason(subs: int, channel_views: int | None, seen: list, now: datetime) 
             or sum(views >= 100 and likes / views > BOT_LIKES for views, likes in liked) >= (3 if subs < MIN_SUBS else 2)
             or any(likes >= 10 and likes >= 2 * views for views, likes in liked)):
         return "купленные лайки"
-    total = sum(views for _, views, _ in used)
+    listed = sum(item[3] for item in seen)
     cold = sum(views for age, views, likes in used if age >= 7 and views >= 5000 and likes is not None and likes / views < BOT_COLD_LIKES)
-    if cold >= 20000 and cold >= BOT_COLD_SHARE * total:
+    if cold >= 20000 and cold >= BOT_COLD_SHARE * listed:
         return "купленные просмотры"
     old = [views for age, views, _ in used if age >= 7]
-    if (subs >= MIN_SUBS and len(old) >= 5 and channel_views is not None and channel_views <= 2 * total
+    if (subs >= MIN_SUBS and len(old) >= 5 and channel_views is not None and channel_views <= 2 * listed
             and statistics.median(old) < BOT_DEAD_SUBS * subs and max(views for _, views, _ in used) < BOT_DEAD_BEST * subs):
         return "мёртвые подписчики"
     return None
@@ -3465,26 +3478,27 @@ def bot_batch(trail: list, min_subs: int) -> bool:
     return False
 
 
-def bot_ids(con: sqlite3.Connection, as_of: datetime) -> set[str]:
-    """The channels the bot rules keep off the tabs as of `as_of` (the newest run): those with a snapshot of the last
-    BOT_DAYS days that bot_reason flagged (`snapshots.bot` holds a rule's name; "" is clean, NULL never judged), and those
-    whose snapshots show a batch of subscribers (bot_batch, at least 50). One set for the tabs, the run's counts and the
-    sync's status, so that they agree."""
-    # ponytail: a batch is judged against the channel's own newest snapshot, so one that no run checks any more stays hidden
-    flagged = {cid for (cid,) in con.execute("SELECT DISTINCT channel_id FROM snapshots WHERE bot != '' AND run_at >= ?",
-                                              (stamp(as_of - timedelta(days=BOT_DAYS)),))}
-    trails = defaultdict(list)
-    for cid, run_at, subs, views, videos in con.execute(
-            "SELECT channel_id, run_at, subs, channel_views, videos FROM snapshots ORDER BY run_at"):
+def bot_ids(con: sqlite3.Connection) -> set[str]:
+    """The channels the bot rules keep off the tabs: those with a snapshot that bot_reason flagged (`snapshots.bot` holds a
+    rule's name; "" is clean, NULL never judged) within BOT_DAYS days before the channel's OWN newest snapshot, and those
+    whose snapshots show a batch of subscribers (bot_batch, at least 50, anchored the same way). So a channel that no run
+    checks any more keeps the verdict of its last data (fill_bots writes into old snapshots, which must not expire at
+    once), and a re-checked one shows again once its newest snapshot is BOT_DAYS days past the flagged one. One set for the
+    tabs, the run's counts and the sync's status, so that they agree."""
+    trails, flagged = defaultdict(list), {}  # per channel: its snapshots, the time of its newest flagged one
+    for cid, run_at, subs, views, videos, bot in con.execute(
+            "SELECT channel_id, run_at, subs, channel_views, videos, bot FROM snapshots ORDER BY run_at"):
         trails[cid].append((datetime.fromisoformat(run_at), subs, views, videos))
-    return flagged | {cid for cid, trail in trails.items() if bot_batch(trail, 50)}
+        if bot:
+            flagged[cid] = trails[cid][-1][0]
+    return {cid for cid, trail in trails.items()
+            if (cid in flagged and flagged[cid] >= trail[-1][0] - timedelta(days=BOT_DAYS)) or bot_batch(trail, 50)}
 
 
 def judged_bot(s: dict, bots: set[str]) -> str | None:
     """What left_out is told about the latest snapshot `s` (a dict with `channel_id` and `bot`): a name when its channel is
-    in `bots` (bot_ids), else None while no rule has judged the snapshot (the old rule stands in) and "" once one has: a
-    rule's name in a snapshot that bot_ids no longer holds is spent after BOT_DAYS days. One answer for the tabs, the
-    run's counts and the sync's status."""
+    in `bots` (bot_ids), else None while no rule has judged the snapshot (the old rule stands in) and "" once one has. One
+    answer for the tabs, the run's counts and the sync's status."""
     return "бот" if s["channel_id"] in bots else None if s["bot"] is None else ""
 
 
@@ -3512,14 +3526,14 @@ def small_sheet(con: sqlite3.Connection, is_banned) -> tuple:
     not left_out, and with a read of their long videos behind them (the only check of TA in the uploads, of a black-listed top
     title, of 270+ videos and of an old first video). Subscribers and channel views are the newest row's; the videos, the age
     and the leader video come from the newest row that read the channel's long videos. A channel that a bot rule caught is
-    not on it: a row of the last BOT_DAYS days with a `bot`, or a batch of subscribers (bot_batch, 30) in its measures.
+    not on it: a row with a `bot` within BOT_DAYS days before its newest row, or a batch of subscribers (bot_batch, 30) in its measures.
     Best Score first, then most subscribers. No such channel: the header only."""
     newest = con.execute("SELECT MAX(run_at) FROM small").fetchone()[0]
     rows = []
     if newest:
         run_time = datetime.fromisoformat(newest)
         gone = {cid for (cid,) in con.execute("SELECT channel_id FROM small_out UNION SELECT channel_id FROM snapshots")}
-        since = stamp(run_time - timedelta(days=BOT_DAYS))
+        since = stamp(run_time - timedelta(days=BOT_DAYS))  # a channel shown has a row in the newest run, so this is the window before its own newest row
         trail, first, latest, deep, flagged = defaultdict(list), {}, {}, {}, set()  # per channel: its measures, first run, newest row, newest row that read the videos, bot rule seen lately
         for r in con.execute("SELECT * FROM small ORDER BY run_at"):
             cid = r["channel_id"]
@@ -3620,7 +3634,7 @@ def build_sheets(db: Path, white_order=(), *, now: datetime | None = None, phras
                           *([*anomaly_row(s), ", ".join(str(n + 1) for n in s["tabs"])] for s in snapshots)]))
         latest = fill([dict(r) for r in con.execute(LATEST)])
         as_of = newest_run(con)
-        bots = bot_ids(con, as_of or now)
+        bots = bot_ids(con)
         for s in latest:
             s["bot"] = judged_bot(s, bots)  # the one set of the tabs, the run's counts and the sync's status
         kept = [s for s in latest if not is_banned(s["channel_id"], s["url"]) and not left_out(s, as_of)]  # fill() has sorted them
@@ -3653,7 +3667,7 @@ def tab_counts(con: sqlite3.Connection, run_at: str) -> list[int]:
     run_time = datetime.fromisoformat(run_at)
     counts = [0] * len(ANOMALY_TABS)
     columns = ("run_at", "first_video_at", "videos", "shorts", "top_views", "subs", "channel_id", "channel_views", "bot")
-    bots = bot_ids(con, run_time)
+    bots = bot_ids(con)
     for row in con.execute("SELECT %s FROM snapshots WHERE run_at = ?" % ", ".join(columns), (run_at,)).fetchall():
         s = dict(zip(columns, row))
         s["bot"] = judged_bot(s, bots)
@@ -4660,7 +4674,7 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
         stored = con.execute("SELECT DISTINCT channel_id, url FROM snapshots").fetchall()
         con.row_factory = sqlite3.Row
         latest, as_of = [dict(r) for r in con.execute(LATEST)], newest_run(con)
-        bots = bot_ids(con, as_of or now)
+        bots = bot_ids(con)
         for s in latest:
             s["bot"] = judged_bot(s, bots)  # the set build_sheets uses, so that the status agrees with the tabs
     channels = {channel_id for channel_id, _ in stored}
