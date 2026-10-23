@@ -48,7 +48,7 @@ def add_snapshot(con, at, letter, *, link=None, subs=2500, age=20, videos=1, old
     """One snapshot of channel `letter` in the run `at`. A young channel was created `age` days before the run; an
     old one 200 days before it and its first long video `age` days before it; `created` (days before the run) overrides
     both. `top`: the views of its top video (more than its subscribers: no "*"); `shorts`: its Shorts (None: unknown); `views`: the channel's total views (None: unknown);
-    `bot`: the bot rule that hit it (None: none)."""
+    `bot`: the bot rule that hit it ("": judged clean, None: never judged)."""
     run_at = finder.stamp(at)
     con.execute("INSERT OR IGNORE INTO runs (run_at, complete) VALUES (?, 1)", (run_at,))
     created = finder.stamp(at - timedelta(days=created if created is not None else 200 if old else age))
@@ -361,10 +361,34 @@ class LeftOutTest(unittest.TestCase):
         self.assertEqual(tabs["Аномалии 1"], {url("E")})
         self.assertEqual(run, {url("B"), url("E")})
 
-    def test_a_channel_with_10_views_per_subscriber_and_no_bot_rule_is_shown(self):
-        tabs, _ = self.shown((NOW, "L", {"subs": 5000, "views": 50_000}))  # the rule of 50 to 1 hid it until 2026-10-23
+    def test_a_channel_with_10_views_per_subscriber_that_no_bot_rule_caught_is_shown(self):
+        tabs, _ = self.shown((NOW, "L", {"subs": 5000, "views": 50_000, "bot": ""}))  # judged clean; the rule of 50 to 1 hid it until 2026-10-23
         self.assertEqual(tabs[ALL], {url("L")})
-        self.assertFalse(hasattr(finder, "MIN_VIEWS_PER_SUB"))
+
+    def test_a_snapshot_no_bot_rule_has_judged_yet_still_goes_by_the_old_rule_of_50_views_per_subscriber(self):
+        """Rows of before 2026-10-23 have bot NULL until fill_bots reads the channel: the old rule stands in for the verdict."""
+        tabs, run = self.shown((NOW, "N", {"subs": 5000, "views": 249_999}),                         # never judged, 49.99 a subscriber: out
+                               (NOW, "K", {"subs": 5000, "views": 250_000}),                         # exactly 50: stays
+                               (NOW, "U", {"subs": 5000, "views": None}),                            # unknown count: no reason
+                               (NOW, "C", {"subs": 5000, "views": 50_000, "bot": ""}),               # judged clean: stays
+                               (NOW, "B", {"subs": 5000, "views": 5_000_000, "bot": "купленные лайки"}))  # a reason: out
+        self.assertEqual(tabs[ALL], {url(letter) for letter in "KUC"})
+        self.assertEqual(tabs["Аномалии 1"], {url(letter) for letter in "KUC"})
+        self.assertEqual(run, {url(letter) for letter in "NKUCB"})  # the run sheet keeps every row
+
+    def test_a_channel_judged_clean_is_not_flagged_for_60_days(self):
+        tabs, _ = self.shown((NOW, "C", {"bot": ""}), (NOW + timedelta(days=1), "E", {}))
+        self.assertEqual(tabs[ALL], {url("C"), url("E")})  # "" is no reason: only a rule's name hides a channel
+
+    def test_a_clean_snapshot_after_a_never_judged_one_ends_the_old_rule(self):
+        tabs, _ = self.shown((NOW - timedelta(days=1), "N", {"subs": 5000, "views": 50_000}), (NOW, "N", {"subs": 5000, "views": 50_000, "bot": ""}))
+        self.assertEqual(tabs[ALL], {url("N")})  # the latest snapshot's own verdict counts
+
+    def test_the_counts_of_a_run_use_the_same_stopgap(self):
+        make_db(self.db, (NOW, "N", {"subs": 5000, "views": 50_000}), (NOW, "M", {"subs": 5000, "views": 50_000}),
+                (NOW, "C", {"subs": 5000, "views": 50_000, "bot": ""}))  # two never judged (out), one judged clean (counted)
+        with closing(sqlite3.connect(self.db)) as con:
+            self.assertEqual(finder.tab_counts(con, finder.stamp(NOW)), [1, 1, 0, 0])
 
     def test_a_flag_holds_for_60_days_after_the_snapshot_that_caught_the_channel(self):
         for days, on in ((59, False), (60, False), (61, True)):
@@ -382,8 +406,9 @@ class LeftOutTest(unittest.TestCase):
         self.assertEqual(tabs[ALL], {url("E")})
 
     def test_subscribers_in_a_batch_between_two_snapshots_hide_the_channel_with_no_flag_set(self):
-        tabs, _ = self.shown((NOW - timedelta(days=2), "B", {"subs": 1000, "views": 50_000}), (NOW, "B", {"subs": 1060, "views": 51_000}),
-                             (NOW - timedelta(days=2), "E", {"subs": 1000, "views": 50_000}), (NOW, "E", {"subs": 1060, "views": 51_300}))
+        clean = {"bot": ""}  # judged: the old rule of 50 views per subscriber does not stand in
+        tabs, _ = self.shown((NOW - timedelta(days=2), "B", {"subs": 1000, "views": 50_000, **clean}), (NOW, "B", {"subs": 1060, "views": 51_000, **clean}),
+                             (NOW - timedelta(days=2), "E", {"subs": 1000, "views": 50_000, **clean}), (NOW, "E", {"subs": 1060, "views": 51_300, **clean}))
         self.assertEqual(tabs[ALL], {url("E")})  # 60 on 1000 views is a batch, 60 on 1300 is not
 
     def test_the_rules_read_the_latest_snapshot(self):
@@ -1237,6 +1262,14 @@ class SyncOkTest(SyncCase):
         self.assertEqual((state["channels_in_db"], state["channels_in_sheet"], state["left_out"]), (4, 2, 2))
         self.assertEqual(status_of(self.sheet.calls[-1])["Отсеяны правилами: шортсы, старые со «*», накрутка (не показаны)"], "2")
         self.assertEqual(self.sheet.tabs[ALL], {url("A").casefold(), url("B").casefold()})
+
+    def test_the_status_counts_a_never_judged_channel_by_the_old_rule_the_same_as_the_tabs(self):
+        self.add_channels("M", subs=5000, views=50_000)               # bot NULL: 10 views a subscriber, out by the stopgap
+        self.add_channels("C", subs=5000, views=50_000, bot="")       # judged clean: stays
+        self.assertTrue(self.cycle())
+        state = self.state()
+        self.assertEqual((state["channels_in_db"], state["channels_in_sheet"], state["left_out"]), (4, 3, 1))
+        self.assertEqual(self.sheet.tabs[ALL], {url(letter).casefold() for letter in "ABC"})
 
     def test_the_count_of_the_rules_is_taken_from_the_latest_snapshots_not_by_subtraction(self):
         """H's black-listed handle is of an older snapshot: H is on the Sheet, the black list count still takes it."""

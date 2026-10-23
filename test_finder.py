@@ -1338,7 +1338,7 @@ class CheckChannelTest(unittest.TestCase):
     def test_a_young_channel_is_read_without_a_cutoff_and_gives_count_oldest_top_and_rank(self):
         fake = self.world("x", page([ago(5), ago(200)], ids=["u1", "u2"]))  # a young channel may show old re-uploads
         result = self.check(fake, candidate("x", 10))
-        self.assertEqual(result, {"videos": 2, "oldest": finder.stamp(datetime.fromisoformat(ago(200))), "white": 3, "shorts": 0, "bot": None,
+        self.assertEqual(result, {"videos": 2, "oldest": finder.stamp(datetime.fromisoformat(ago(200))), "white": 3, "shorts": 0, "bot": "",  # judged clean: "", never judged: NULL
                                   "top": {"title": "Top", "views": 50, "published_at": "2026-10-06T12:00:00Z", "median": 10, "likes": None, "white": 3,
                                           "seen": [("u1", "Top", "2026-10-06T12:00:00Z", 50, None, 7200),
                                                    ("u2", "u2", "2026-10-06T12:00:00Z", 10, None, 1800)]}})
@@ -2257,13 +2257,13 @@ class RunTest(RunCase):
             "first_video_at": "2026-08-20T10:00:00+00:00", "top_views": 900, "top_title": 'Rain, "Lofi" & Chill',
             "top_published_at": "2026-09-30T00:00:00Z", "source": "поиск", "white": None,  # the 3-minute upload never
             "videos": 2, "oldest_at": "2026-08-20T10:00:00+00:00", "median_views": 900,  # becomes the top, but is counted
-            "channel_views": 1234560, "top_likes": 45, "shorts": 0, "bot": None})
+            "channel_views": 1234560, "top_likes": 45, "shorts": 0, "bot": ""})
         self.assertEqual(snaps["C_young"], {
             "run_at": run_at, "channel_id": "C_young", "url": url("C_young"), "subs": 1800,
             "first_video_at": "2026-09-01T00:00:00+00:00", "top_views": 77, "top_title": "v_young",
             "top_published_at": "2026-09-25T00:00:00Z", "source": "поиск", "white": None,
             "videos": 1, "oldest_at": "2026-09-25T00:00:00+00:00", "median_views": 77,
-            "channel_views": None, "top_likes": None, "shorts": 0, "bot": None})
+            "channel_views": None, "top_likes": None, "shorts": 0, "bot": ""})
         # "b" failed before it found anything, so only "a" has a funnel row
         self.assertEqual(self.query("SELECT run_at, keyword, found, blacklisted, ta, live_or_bad, too_short, qualified, channels, anomalies, cut FROM funnel"), [{
             "run_at": run_at, "keyword": "a", "found": 8, "blacklisted": 0, "ta": 0, "live_or_bad": 1,
@@ -2605,6 +2605,7 @@ class FillShortsTest(RunCase):
     def test_the_run_fills_before_the_crawl_spends_the_units(self):
         self.store(self.OLD, "h")
         self.fake.playlists[("UUSH" + "h" * 22, None)] = shorts_page(12)
+        self.fake.playlists[("UULF" + "h" * 22, None)] = ("error", 404, "playlistNotFound")  # fill_bots follows fill_shorts: nothing to judge
         seen = []
 
         def crawl(con, *args, **kwargs):
@@ -2618,8 +2619,126 @@ class FillShortsTest(RunCase):
     def test_the_run_fills_a_channel_it_does_not_check_again(self):
         self.store(self.OLD, "h")  # old, its first long video 300 days ago: no recheck takes it
         self.fake.playlists[("UUSH" + "h" * 22, None)] = shorts_page(12)
+        self.fake.playlists[("UULF" + "h" * 22, None)] = ("error", 404, "playlistNotFound")  # fill_bots follows fill_shorts: nothing to judge
         self.run_finder(["a"], NOW)
         self.assertEqual(self.shorts()[(finder.stamp(self.OLD), "h")], 12)
+
+
+class FillBotsTest(RunCase):
+    """fill_bots: the bot verdict of each channel whose latest snapshot has none (rows of before 2026-10-23, and of the
+    channels no run checks again), read once from all its long videos; run() does it after fill_shorts."""
+    OLD, NEW = NOW - timedelta(days=30), NOW - timedelta(days=2)
+
+    @staticmethod
+    def ucid(letter):
+        return "UC" + letter * 22
+
+    def store(self, at, letter, bot=None, subs=3000, views=None):
+        with closing(sqlite3.connect(self.db)) as con, con:
+            finder.prepare(con)
+            con.execute("INSERT OR IGNORE INTO runs VALUES (?, 1)", (finder.stamp(at),))
+            con.execute("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views, top_title, "
+                        "top_published_at, source, white, videos, oldest_at, channel_views, bot) VALUES (?, ?, ?, ?, ?, 500, 'song', ?, "
+                        "'поиск', NULL, 5, ?, ?, ?)",
+                        (finder.stamp(at), self.ucid(letter), url(self.ucid(letter)), subs, finder.stamp(NOW - timedelta(days=1000)),
+                         finder.stamp(NOW - timedelta(days=300)), finder.stamp(NOW - timedelta(days=300)), views, bot))
+
+    def upload(self, letter, likes, views=1000, days=10, name=None):
+        """Channel `letter` has one 2-hour music upload `days` old (`name` ids it; the default is the channel's own)."""
+        vid = name or "v_" + letter
+        self.fake.videos[vid] = video(vid, self.ucid(letter), "PT2H", views=views, likes=likes, published=ago(days))
+        self.fake.playlists.setdefault(("UULF" + letter * 22, None), page([], ids=[]))["items"].append(
+            {"contentDetails": {"videoId": vid, "videoPublishedAt": ago(days)}})
+
+    def verdicts(self):
+        return {(r["run_at"], r["channel_id"][2]): r["bot"] for r in self.query("SELECT run_at, channel_id, bot FROM snapshots")}
+
+    def fill(self):
+        with mock.patch.object(finder, "api", self.fake), Records() as logs, closing(sqlite3.connect(self.db)) as con:
+            filled = finder.fill_bots(con, NOW)
+        return filled, logs.lines
+
+    def test_the_latest_snapshot_without_a_verdict_is_judged_and_the_others_are_left_alone(self):
+        self.store(self.OLD, "a")
+        self.store(self.NEW, "a")                              # a's latest: judged (20 % likes: bought)
+        self.store(self.NEW, "b", bot="")                      # has its verdict: no call
+        self.store(self.NEW, "c", bot="мёртвые подписчики")    # has one: no call
+        self.store(self.NEW, "d")                              # clean
+        self.store(self.OLD, "e")                              # no long videos at all: nothing to judge, so ""
+        self.upload("a", likes=200)
+        self.upload("d", likes=50)
+        self.fake.playlists[("UULF" + "e" * 22, None)] = ("error", 404, "playlistNotFound")
+        filled, logs = self.fill()
+        old, new = finder.stamp(self.OLD), finder.stamp(self.NEW)
+        self.assertEqual(self.verdicts(), {(old, "a"): None, (new, "a"): "купленные лайки", (new, "b"): "", (new, "c"): "мёртвые подписчики",
+                                           (new, "d"): "", (old, "e"): ""})
+        self.assertEqual(sorted(self.fake.playlists_requested()), ["UULF" + letter * 22 for letter in "ade"])
+        self.assertEqual(sorted(self.fake.ids_requested("videos")), ["v_a", "v_d"])  # no videos call for a channel with none
+        self.assertEqual(filled, 3)
+        self.assertIn((logging.INFO, "Боты: проверено каналов 3 из 3, пойманы 1"), logs)
+        self.assertEqual(self.fill()[0], 0)  # judged once
+        self.assertEqual(len(self.fake.playlists_requested()), 3)
+
+    def test_the_verdict_uses_the_subscribers_and_the_channel_views_of_the_snapshot(self):
+        self.store(self.NEW, "h", subs=1000, views=900)
+        self.store(self.NEW, "k", subs=999, views=900)         # under 1000 subscribers: no dead-subscribers rule
+        for letter in "hk":
+            for n in range(5):
+                self.upload(letter, likes=None, views=150, days=8, name="v%s%d" % (letter, n))
+        self.fill()
+        self.assertEqual(self.verdicts(), {(finder.stamp(self.NEW), "h"): "мёртвые подписчики", (finder.stamp(self.NEW), "k"): ""})
+
+    def test_a_refusal_stops_it_keeps_what_it_wrote_and_the_rest_waits_for_the_next_run(self):
+        for letter in "abc":
+            self.store(self.NEW, letter)
+        self.upload("a", likes=200)
+        self.fake.playlists[("UULF" + "b" * 22, None)] = ("error", 403, "quotaExceeded")
+        filled, logs = self.fill()
+        self.assertEqual(filled, 1)
+        self.assertEqual(self.verdicts(), {(finder.stamp(self.NEW), "a"): "купленные лайки", (finder.stamp(self.NEW), "b"): None,
+                                           (finder.stamp(self.NEW), "c"): None})
+        self.assertEqual(len(self.fake.playlists_requested()), 2)  # c was not asked
+        self.assertTrue(any(level == logging.WARNING and text.startswith("Боты: чтение остановлено") for level, text in logs))
+
+    def test_one_failed_channel_is_skipped_and_the_others_are_judged(self):
+        for letter in "abc":
+            self.store(self.NEW, letter)
+        self.upload("a", likes=50)
+        self.upload("c", likes=50)
+        self.fake.playlists[("UULF" + "b" * 22, None)] = ("error", 503, "backendError")
+        filled, _ = self.fill()
+        new = finder.stamp(self.NEW)
+        self.assertEqual((filled, self.verdicts()), (2, {(new, "a"): "", (new, "b"): None, (new, "c"): ""}))
+
+    def test_it_stops_after_so_many_failures_in_a_row_and_a_success_starts_the_count_again(self):
+        for letter in "abcdefgh":
+            self.store(self.NEW, letter)
+        self.upload("c", likes=50)
+        for letter in "abdefgh":  # c succeeds between: the streak is d..h
+            self.fake.playlists[("UULF" + letter * 22, None)] = ("error", 503, "backendError")
+        with mock.patch.object(finder, "CRAWL_ERRORS_IN_A_ROW", 4):
+            filled, logs = self.fill()
+        self.assertEqual(filled, 1)
+        self.assertEqual(len(self.fake.playlists_requested()), 7)  # a, b, c, then d, e, f, g: the 4th in a row stops it; h waits
+        self.assertTrue(any(text.startswith("Боты: чтение остановлено") for _, text in logs))
+
+    def test_the_run_judges_after_the_shorts_and_before_the_crawl(self):
+        order = []
+        with mock.patch.object(finder, "fill_shorts", lambda con: order.append("shorts") or 0), \
+                mock.patch.object(finder, "fill_bots", lambda con, now: order.append(("bots", now)) or 0), \
+                mock.patch.object(finder, "CRAWL_DEPTH", 4), \
+                mock.patch.object(finder, "crawl", lambda *args, **kwargs: order.append("crawl") or 0):
+            self.run_finder(["a"], NOW)
+        self.assertEqual(order, ["shorts", ("bots", NOW), "crawl"])
+
+    def test_the_run_judges_a_stored_channel_no_run_checks_again_and_does_not_read_the_ones_it_just_checked(self):
+        self.store(self.OLD, "h")  # old, its first long video 300 days ago: no recheck takes it
+        self.upload("h", likes=200)
+        self.fake.playlists[("UUSH" + "h" * 22, None)] = shorts_page(0)
+        self.run_finder(["a"], NOW)
+        self.assertEqual(self.verdicts()[(finder.stamp(self.OLD), "h")], "купленные лайки")
+        self.assertEqual({cid: row["bot"] for cid, row in self.snapshots().items()}, {"C_new": "", "C_young": ""})
+        self.assertEqual(self.fake.playlists_requested().count("UULF_new"), 1)  # judged by the run's own check, not read twice
 
 
 class TaRunTest(RunCase):
@@ -3440,7 +3559,7 @@ class CrawlTest(RunCase):
             "first_video_at": finder.stamp(datetime.fromisoformat(ago(30))), "top_views": 800, "top_title": "song kid",
             "top_published_at": "2026-10-06T12:00:00Z", "source": url("C_seed"), "white": None, "videos": 1,
             "oldest_at": finder.stamp(datetime.fromisoformat(ago(30))), "median_views": 800,
-            "channel_views": 9000, "top_likes": 12, "shorts": 4, "bot": None})
+            "channel_views": 9000, "top_likes": 12, "shorts": 4, "bot": ""})
         self.assertEqual(snaps["C_seed"]["source"], "поиск")
         self.assertEqual(self.crawl_logs(), [CRAWL_DONE % (2, 1, 0, QUEUE_EMPTY)])  # the seed and the kid were opened
         self.assertEqual(self.query("SELECT complete FROM runs"), [{"complete": 1}])
@@ -3455,7 +3574,7 @@ class CrawlTest(RunCase):
         self.feature("seed", "kid", "fine")
         self.run_finder()
         self.assertEqual({cid: row["bot"] for cid, row in self.snapshots().items()},
-                         {"C_seed": None, "C_kid": "купленные лайки", "C_fine": None})
+                         {"C_seed": "", "C_kid": "купленные лайки", "C_fine": ""})
 
     def test_a_refusal_in_the_middle_of_the_kids_leaves_the_channel_due_for_the_next_run(self):
         for name in ("K1", "K2", "K3"):
@@ -4298,6 +4417,36 @@ class BotReasonTest(unittest.TestCase):
         self.assertEqual(self.reason([*cold, upload(1000, 200, 8)]), "купленные лайки")  # H2 before H3
 
 
+class LeftOutBotTest(unittest.TestCase):
+    """left_out and the bot verdict: a reason hides, "" (judged clean) shows, NULL (never judged) goes by the old rule of
+    MIN_VIEWS_PER_SUB views per subscriber, until fill_bots has read the channel."""
+
+    @staticmethod
+    def hidden(bot="absent", views=1000, subs=100):
+        s = {"run_at": finder.stamp(NOW), "first_video_at": finder.stamp(NOW - timedelta(days=10)), "shorts": 0, "videos": 5,
+             "top_views": 10 ** 6, "subs": subs, "channel_views": views}
+        if bot != "absent":
+            s["bot"] = bot
+        return finder.left_out(s)
+
+    def test_a_reason_hides_the_channel_whatever_its_views(self):
+        self.assertTrue(self.hidden("купленные лайки", views=10 ** 9))
+
+    def test_a_clean_verdict_shows_the_channel_whatever_its_views(self):
+        self.assertFalse(self.hidden("", views=1))
+
+    def test_no_verdict_goes_by_the_old_rule(self):
+        self.assertEqual(finder.MIN_VIEWS_PER_SUB, 50)
+        self.assertTrue(self.hidden(None, views=4999, subs=100))
+        self.assertFalse(self.hidden(None, views=5000, subs=100))   # exactly 50 a subscriber stays
+        self.assertFalse(self.hidden(None, views=None))             # an unknown count is no reason
+        self.assertTrue(self.hidden(views=4999, subs=100))          # a dict that carries no verdict at all is a never-judged one
+
+    def test_a_dict_without_channel_views_is_no_bot(self):
+        self.assertFalse(finder.left_out({"run_at": finder.stamp(NOW), "first_video_at": finder.stamp(NOW), "shorts": 0, "videos": 5,
+                                          "top_views": 10, "subs": 100}))
+
+
 class BotBatchTest(unittest.TestCase):
     """bot_batch: subscribers who arrive in a batch, with hardly any views behind them, between two measures 48 hours or more apart."""
 
@@ -4543,7 +4692,7 @@ class SmallRunTest(RunCase):
         self.fake.videos["v_liked"]["statistics"].update(viewCount="700", likeCount="1400")  # twice the views, 5 days old
         self.find("liked", "plain")
         self.read(NOW, deep=5)
-        self.assertEqual([(r["channel_id"], r["bot"]) for r in self.small()], [("C_liked", "купленные лайки"), ("C_plain", None)])
+        self.assertEqual([(r["channel_id"], r["bot"]) for r in self.small()], [("C_liked", "купленные лайки"), ("C_plain", "")])
         self.assertEqual(self.query("SELECT video_id, likes, duration FROM small_videos ORDER BY video_id"),
                          [{"video_id": "v_liked", "likes": 1400, "duration": 5400}, {"video_id": "v_plain", "likes": None, "duration": 5400},
                           {"video_id": "w_liked", "likes": None, "duration": 3600}, {"video_id": "w_plain", "likes": None, "duration": 3600}])
@@ -4922,6 +5071,13 @@ class SmallSheetTest(unittest.TestCase):
             self.measure(name, 0, 140, 9000, deep=2)
         self.assertEqual(sorted(self.links()), sorted(url(self.cid(n)) for n in ("T2", "W")))
 
+    def test_the_old_rule_of_50_views_per_subscriber_does_not_stand_in_for_a_small_channel(self):
+        """A deep read always judges a small channel (its bot is a reason or ""); a row with none (NULL) is no verdict, and no stopgap."""
+        for name, bot in (("N", None), ("C", "")):
+            self.measure(name, 1, 100, 1000)
+            self.measure(name, 0, 140, 1400, deep=3, bot=bot)  # 10 views a subscriber
+        self.assertEqual(sorted(self.links()), sorted(url(self.cid(n)) for n in "NC"))
+
     def test_the_rules_of_the_owner_hide_too_many_shorts_and_an_old_channel_with_the_star(self):
         # S: 3 Shorts and 2 long videos; K: 2 and 2 (not more); O: created 100 days ago, top video of 100 views for 140 subscribers: the "*"; L: the same with 700 views
         for name, created, shorts, top in (("S", 10, 3, 700), ("K", 10, 2, 700), ("O", 100, 0, 100), ("L", 100, 0, 700)):
@@ -4936,7 +5092,7 @@ class BotRunTest(RunCase):
     def test_a_snapshot_keeps_the_rule_that_hit_and_the_channel_is_on_no_tab(self):
         self.fake.videos["v_new"]["statistics"].update(viewCount="1000", likeCount="200")  # 20 % likes on a video a week old
         stats = self.run_finder(["a"], NOW)
-        self.assertEqual({cid: row["bot"] for cid, row in self.snapshots().items()}, {"C_new": "купленные лайки", "C_young": None})
+        self.assertEqual({cid: row["bot"] for cid, row in self.snapshots().items()}, {"C_new": "купленные лайки", "C_young": ""})
         self.assertEqual(stats["tabs"], [1, 1, 0, 0])  # the status of the run counts what the tabs show
         self.assertEqual([r[2] for r in self.everything()[1:]], [url("C_young")])
         self.assertEqual([[r[2] for r in self.tab(n)[1:]] for n in (1, 2, 3, 4)], [[url("C_young")], [url("C_young")], [], []])
