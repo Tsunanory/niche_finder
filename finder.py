@@ -260,7 +260,7 @@ MAX_VIDEOS = 270  # long videos (those of the "Videos" tab): a channel with this
 FEW_VIDEOS = 30  # the tabs 1 and 3 hold the channels with at most this many
 SHORTS_PER_VIDEO = 1  # a channel with more Shorts than this many per long video is on no channel tab: «много шортсов и мало видео» (owner, 2026-10-16)
 MIN_VIEWS_PER_SUB = 50   # only for a snapshot no bot rule has judged yet (bot NULL, rows of before 2026-10-23): the old rule (owner, 2026-10-20) until fill_bots reads the channel
-BOT_DAYS = 60            # a channel caught by a bot rule stays off the tabs this many days after the snapshot that caught it (owner, 2026-10-23)
+BOT_DAYS = 60            # a channel caught by a bot rule stays off the tabs until its own newest snapshot is this many days past the one that caught it (owner, 2026-10-23); one no run checks again stays off
 BOT_DEAD_SUBS = 0.2      # H1: the median 20+ min video (7+ days old) gets under this share of the subscribers ...
 BOT_DEAD_BEST = 10       # ... and even the best one under this many times the subscribers
 BOT_LIKES = 0.15         # H2: more likes than this share of the views
@@ -987,7 +987,7 @@ COLUMN_HELP = {
         "Просмотров на подписчика": (
             "Все просмотры канала на одного подписчика. Просто число для глаза: каналы с накруткой отсюда уже убраны.",
             "Все просмотры канала ÷ подписчики, округлено до целого. Накрутку ловят 4 правила (решение владельца "
-            "23.10.2026), канал с любым из них 60 дней не показывается: купленные лайки (у видео лайков больше 15 % от "
+            "23.10.2026), канал с любым из них не показывается, пока у него нет чистого замера через 60 дней после пойманного (канал, который прогоны больше не проверяют, скрыт насовсем): купленные лайки (у видео лайков больше 15 % от "
             "просмотров при 1000+ просмотрах, или так у двух видео со 100+ просмотрами, у малых каналов у трёх, или "
             "лайков вдвое больше просмотров); купленные просмотры (больше половины просмотров дают видео с 5000+ "
             "просмотров почти без лайков, меньше 1 на 1000); мёртвые подписчики (у канала с 1000+ подписчиков обычное "
@@ -1346,7 +1346,7 @@ COLUMN_HELP = {
             "списка каналов и трёх видов каналов по решению владельца (16.10.2026 и 23.10.2026): у кого Shorts больше, чем видео на вкладке "
             "«Видео» (SHORTS_PER_VIDEO=1), и старых (созданы 90 и больше дней назад) со «*»; и по решению 23.10.2026 каналов "
             "с накруткой: купленные лайки, купленные просмотры, мёртвые подписчики или подписчики пачкой (см. «Просмотров на "
-            "подписчика» на вкладке «До монеты»), такой канал не показывается 60 дней (BOT_DAYS=60). Листы запусков в файле хранят всех.",
+            "подписчика» на вкладке «До монеты»), такой канал не показывается, пока у него нет чистого замера через 60 дней после пойманного (BOT_DAYS=60; канал, который прогоны больше не проверяют, скрыт насовсем). Листы запусков в файле хранят всех.",
             "Всегда заполнено.",
         ),
         "Колонка": (

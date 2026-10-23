@@ -2734,9 +2734,12 @@ class FillBotsTest(RunCase):
         self.fake.playlists[("UULF" + "e" * 22, None)] = page([ago(1)], ids=["x"], total=finder.MAX_VIDEOS)
         self.upload("f", likes=None)
         self.fake.videos["v_f"]["contentDetails"]["duration"] = "PT10M"
+        self.store(self.NEW, "g", subs=3000, views=149_999)  # its only upload is exactly 20 minutes: judged by the rules
+        self.upload("g", likes=None)
+        self.fake.videos["v_g"]["contentDetails"]["duration"] = "PT20M"
         self.fill()
         new = finder.stamp(self.NEW)
-        self.assertEqual(self.verdicts(), {(new, "a"): "мало просмотров на подписчика", (new, "b"): "", (new, "c"): "",
+        self.assertEqual(self.verdicts(), {(new, "a"): "мало просмотров на подписчика", (new, "b"): "", (new, "c"): "", (new, "g"): "",
                                            (new, "d"): "мало просмотров на подписчика", (new, "e"): "мало просмотров на подписчика",
                                            (new, "f"): ""})  # exactly 50 a subscriber stays; no count is no reason
 
