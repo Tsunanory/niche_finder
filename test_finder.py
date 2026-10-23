@@ -1338,9 +1338,10 @@ class CheckChannelTest(unittest.TestCase):
     def test_a_young_channel_is_read_without_a_cutoff_and_gives_count_oldest_top_and_rank(self):
         fake = self.world("x", page([ago(5), ago(200)], ids=["u1", "u2"]))  # a young channel may show old re-uploads
         result = self.check(fake, candidate("x", 10))
-        self.assertEqual(result, {"videos": 2, "oldest": finder.stamp(datetime.fromisoformat(ago(200))), "white": 3, "shorts": 0,
+        self.assertEqual(result, {"videos": 2, "oldest": finder.stamp(datetime.fromisoformat(ago(200))), "white": 3, "shorts": 0, "bot": None,
                                   "top": {"title": "Top", "views": 50, "published_at": "2026-10-06T12:00:00Z", "median": 10, "likes": None, "white": 3,
-                                          "seen": [("u1", "Top", "2026-10-06T12:00:00Z", 50), ("u2", "u2", "2026-10-06T12:00:00Z", 10)]}})
+                                          "seen": [("u1", "Top", "2026-10-06T12:00:00Z", 50, None, 7200),
+                                                   ("u2", "u2", "2026-10-06T12:00:00Z", 10, None, 1800)]}})
         self.assertEqual(fake.playlists_requested(), ["UULF_x"])
         self.assertEqual(fake.shorts_requested(), ["UUSH_x"])
         self.assertEqual(fake.ids_requested("videos"), ["u1", "u2"])
@@ -1391,7 +1392,7 @@ class CheckChannelTest(unittest.TestCase):
     def test_a_long_upload_that_is_not_a_20_minute_music_video_gives_a_top_without_views(self):
         fake = self.world("x", page([ago(5)], ids=["u2"]), u2=video("u2", "C_x", "PT10M", views=99))
         result = self.check(fake, candidate("x", 10))
-        self.assertEqual((result["videos"], result["top"]), (1, {"white": 3, "seen": [("u2", "u2", "2026-10-06T12:00:00Z", 99)]}))
+        self.assertEqual((result["videos"], result["top"]), (1, {"white": 3, "seen": [("u2", "u2", "2026-10-06T12:00:00Z", 99, None, 600)]}))
         self.assertEqual((result["shorts"], fake.shorts_requested()), (None, []))  # not saved anyway: no unit spent on it
 
     def test_the_shorts_are_counted_for_a_channel_with_a_top_video(self):
@@ -1522,19 +1523,19 @@ class TopVideoTest(unittest.TestCase):
             self.assertEqual(finder.top_video([], None, WHITE), {"white": 3, "seen": []})
         fake.assert_not_called()
 
-    def test_top_video_lists_seen(self):  # every upload with a view count, any length or category, in the API's order
+    def test_top_video_lists_seen(self):  # every upload with a view count, any length or category, in the API's order, with its likes and seconds
         no_stats = video("v_nostats", "C", "PT2H", views=5)
         del no_stats["statistics"]
-        items = [video("v_short", "C", "PT3M", views=70, title="Short", published="2026-10-05T01:00:00Z"),
-                 video("v_long", "C", "PT30M", views=500, title="Long", published="2026-10-04T02:00:00Z"),
-                 video("v_talk", "C", "PT3H", views=9, title="Talk", category="22", published="2026-10-03T03:00:00Z"),
+        items = [video("v_short", "C", "PT3M", views=70, title="Short", published="2026-10-05T01:00:00Z", likes=3),
+                 video("v_long", "C", "PT30M", views=500, title="Long", published="2026-10-04T02:00:00Z"),  # likes hidden
+                 video("v_talk", "C", "PT3H", views=9, title="Talk", category="22", published="2026-10-03T03:00:00Z", likes=0),
                  no_stats]
         fake = FakeAPI(videos={i["id"]: i for i in items})
         with mock.patch.object(finder, "api", fake):
             best = finder.top_video([i["id"] for i in items])
-        self.assertEqual(best["seen"], [("v_short", "Short", "2026-10-05T01:00:00Z", 70),
-                                        ("v_long", "Long", "2026-10-04T02:00:00Z", 500),
-                                        ("v_talk", "Talk", "2026-10-03T03:00:00Z", 9)])
+        self.assertEqual(best["seen"], [("v_short", "Short", "2026-10-05T01:00:00Z", 70, 3, 180),
+                                        ("v_long", "Long", "2026-10-04T02:00:00Z", 500, None, 1800),
+                                        ("v_talk", "Talk", "2026-10-03T03:00:00Z", 9, 0, 10800)])
         self.assertEqual(best["title"], "Long")  # the rest of the answer is as before
         with mock.patch.object(finder, "api", FakeAPI(videos={"v_hi": video("v_hi", "C", "PT3M", title="Hindi")})):
             self.assertEqual(finder.top_video(["v_hi"], ta_list("hindi")), {"ta": True})  # no "seen" for a TA hit
@@ -2256,13 +2257,13 @@ class RunTest(RunCase):
             "first_video_at": "2026-08-20T10:00:00+00:00", "top_views": 900, "top_title": 'Rain, "Lofi" & Chill',
             "top_published_at": "2026-09-30T00:00:00Z", "source": "поиск", "white": None,  # the 3-minute upload never
             "videos": 2, "oldest_at": "2026-08-20T10:00:00+00:00", "median_views": 900,  # becomes the top, but is counted
-            "channel_views": 1234560, "top_likes": 45, "shorts": 0})
+            "channel_views": 1234560, "top_likes": 45, "shorts": 0, "bot": None})
         self.assertEqual(snaps["C_young"], {
             "run_at": run_at, "channel_id": "C_young", "url": url("C_young"), "subs": 1800,
             "first_video_at": "2026-09-01T00:00:00+00:00", "top_views": 77, "top_title": "v_young",
             "top_published_at": "2026-09-25T00:00:00Z", "source": "поиск", "white": None,
             "videos": 1, "oldest_at": "2026-09-25T00:00:00+00:00", "median_views": 77,
-            "channel_views": None, "top_likes": None, "shorts": 0})
+            "channel_views": None, "top_likes": None, "shorts": 0, "bot": None})
         # "b" failed before it found anything, so only "a" has a funnel row
         self.assertEqual(self.query("SELECT run_at, keyword, found, blacklisted, ta, live_or_bad, too_short, qualified, channels, anomalies, cut FROM funnel"), [{
             "run_at": run_at, "keyword": "a", "found": 8, "blacklisted": 0, "ta": 0, "live_or_bad": 1,
@@ -2998,7 +2999,7 @@ class WorkbookTest(RunCase):
         new = [37.6, "*", "https://www.youtube.com/@newlofi", 2500, 47, 2, 900, 'Rain, "Lofi" & Chill', "2026-09-30",
                None, "поиск", finder.label(finder.stamp(NOW))[:10],
                "a (0.27 видео в сутки, архианомалия)", 18573.7, 50, 5.3]  # 2500 / 47 / sqrt(2) = 37.61: the two long videos count;
-        # 1234560 views / 47 / sqrt(2) = 18573.7 (50+ views per subscriber: no bot rule); 45 likes on 900 views = 50 in a thousand; 900 views / 171 hours = 5.26 VPH
+        # 1234560 views / 47 / sqrt(2) = 18573.7 (no bot rule hits); 45 likes on 900 views = 50 in a thousand; 900 views / 171 hours = 5.26 VPH
         self.assertEqual(self.sheet(NOW), [RUN_HEADER, [*young, "1, 2"], [*new, "1, 2"]])
         for number, rows in ((1, [young, new]), (2, [young, new]), (3, []), (4, [])):  # both are young: tabs 1 and 2
             self.assertEqual([padded(r, 16) for r in self.tab(number)], [ANOMALY_HEADER, *rows], number)
@@ -3439,11 +3440,22 @@ class CrawlTest(RunCase):
             "first_video_at": finder.stamp(datetime.fromisoformat(ago(30))), "top_views": 800, "top_title": "song kid",
             "top_published_at": "2026-10-06T12:00:00Z", "source": url("C_seed"), "white": None, "videos": 1,
             "oldest_at": finder.stamp(datetime.fromisoformat(ago(30))), "median_views": 800,
-            "channel_views": 9000, "top_likes": 12, "shorts": 4})
+            "channel_views": 9000, "top_likes": 12, "shorts": 4, "bot": None})
         self.assertEqual(snaps["C_seed"]["source"], "поиск")
         self.assertEqual(self.crawl_logs(), [CRAWL_DONE % (2, 1, 0, QUEUE_EMPTY)])  # the seed and the kid were opened
         self.assertEqual(self.query("SELECT complete FROM runs"), [{"complete": 1}])
         self.assertEqual(self.funnel()["t"]["anomalies"], 1)  # the funnel is the search's: the crawl has no row in it
+
+    def test_a_crawled_channel_with_bought_likes_is_saved_with_the_reason(self):
+        self.add("kid", subs=3000, age=30, views=1000)
+        self.add("fine", subs=3000, age=30, views=1000)
+        for name, likes in (("kid", 300), ("fine", 100)):
+            self.fake.videos["u_" + name]["statistics"]["likeCount"] = str(likes)
+            self.fake.videos["u_" + name]["snippet"]["publishedAt"] = "2026-09-30T00:00:00Z"  # old enough for the likes to count
+        self.feature("seed", "kid", "fine")
+        self.run_finder()
+        self.assertEqual({cid: row["bot"] for cid, row in self.snapshots().items()},
+                         {"C_seed": None, "C_kid": "купленные лайки", "C_fine": None})
 
     def test_a_refusal_in_the_middle_of_the_kids_leaves_the_channel_due_for_the_next_run(self):
         for name in ("K1", "K2", "K3"):
@@ -4208,6 +4220,136 @@ class HeatTest(RunCase):
         self.assertEqual(older[2:URL], [0.842, None, 21.1, None, None])  # as of that run, nothing earlier: no trend, 40 000 / 1900 views a subscriber
 
 
+def upload(views, likes=None, days=10, duration=3600):
+    """One item of top_video's "seen": a video of `views` and `likes` that came out `days` days before NOW and lasts `duration` seconds."""
+    when = finder.stamp(NOW - timedelta(days=days))
+    return ("v", "t", when, views, likes, duration)
+
+
+class BotReasonTest(unittest.TestCase):
+    """bot_reason: the rules H1 (dead subscribers), H2 (bought likes) and H3 (bought views), read from the uploads."""
+
+    def reason(self, seen, subs=5000, views=None):
+        seen = [(str(n), *item[1:]) for n, item in enumerate(seen)]  # every upload gets its own id
+        return finder.bot_reason(subs, views, seen, NOW)
+
+    def test_h2a_one_video_with_1000_views_and_more_than_15_percent_likes(self):
+        self.assertEqual(self.reason([upload(1000, 151, 3)]), "купленные лайки")
+        self.assertIsNone(self.reason([upload(1000, 150, 3)]))      # exactly 15 %: not more
+        self.assertIsNone(self.reason([upload(999, 151, 3)]))       # under 1000 views one video is no proof
+        self.assertIsNone(self.reason([upload(1000, 151, 2.99)]))   # under 3 days old: the likes have not settled
+        self.assertEqual(self.reason([upload(1000, 151, 3)], subs=500), "купленные лайки")  # any size of channel
+
+    def test_h2b_two_videos_with_100_views_and_more_than_15_percent_likes_three_for_a_small_channel(self):
+        two = [upload(100, 16, 3), upload(100, 16, 4)]
+        self.assertEqual(self.reason(two, subs=1000), "купленные лайки")
+        self.assertIsNone(self.reason(two, subs=999))                                     # a small channel needs three
+        self.assertEqual(self.reason([*two, upload(100, 16, 5)], subs=999), "купленные лайки")
+        self.assertIsNone(self.reason(two[:1], subs=1000))
+        self.assertIsNone(self.reason([upload(100, 15, 3), upload(100, 15, 4)], subs=1000))   # 15 % exactly
+        self.assertIsNone(self.reason([upload(99, 16, 3), upload(99, 16, 4)], subs=1000))     # under 100 views
+        self.assertIsNone(self.reason([upload(100, 16, 3), upload(100, 16, 2.9)], subs=1000))  # one is under 3 days
+
+    def test_h2c_likes_at_least_twice_the_views_from_10_likes(self):
+        self.assertEqual(self.reason([upload(5, 10, 3)]), "купленные лайки")
+        self.assertIsNone(self.reason([upload(4, 9, 3)]))          # under 10 likes
+        self.assertIsNone(self.reason([upload(6, 11, 3)]))         # less than twice the views
+        self.assertIsNone(self.reason([upload(5, 10, 2.9)]))
+
+    def test_h3_half_of_the_views_and_20000_of_them_sit_on_big_old_videos_without_likes(self):
+        cold = lambda days: [upload(5000, 4, days)] * 4
+        self.assertEqual(self.reason(cold(8)), "купленные просмотры")
+        self.assertIsNone(self.reason(cold(6)))                                   # under 7 days old
+        self.assertIsNone(self.reason(cold(8)[:3]))                               # 15000 views: under 20000
+        self.assertIsNone(self.reason([upload(5000, 5, 8)] * 4))  # 1 like in 1000: not under
+        self.assertIsNone(self.reason([upload(4999, 0, 8)] * 4))  # under 5000 views each
+        warm = upload(40000, 4000, 8)                                              # a healthy video holds most of the views
+        self.assertIsNone(self.reason([*cold(8), warm]))
+        self.assertEqual(self.reason([*cold(8), upload(20000, 100, 8)]), "купленные просмотры")  # exactly a half
+        self.assertIsNone(self.reason([upload(5000, None, 8)] * 4))  # hidden likes are skipped
+
+    def test_h1_subscribers_who_do_not_watch(self):
+        old = lambda *views: [upload(v, None, 7) for v in views]
+        self.assertEqual(self.reason(old(150, 150, 150, 150, 150), subs=1000, views=900), "мёртвые подписчики")
+        self.assertIsNone(self.reason(old(150, 150, 150, 150, 150), subs=999, views=900))   # a channel under 1000 never gets H1
+        self.assertIsNone(self.reason(old(150, 150, 150, 150, 10000), subs=1000, views=900))   # the best video: 10 times the subscribers
+        self.assertEqual(self.reason(old(150, 150, 150, 150, 9999), subs=1000, views=900), "мёртвые подписчики")
+        self.assertIsNone(self.reason(old(150, 150, 150, 150), subs=1000, views=900))        # four old videos only
+        self.assertIsNone(self.reason([*old(150, 150, 150, 150), upload(150, None, 1)], subs=1000, views=900))  # the fifth is new
+        self.assertIsNone(self.reason(old(200, 200, 200, 200, 200), subs=1000, views=900))   # median: 20 % exactly
+        self.assertEqual(self.reason(old(199, 199, 199, 199, 199), subs=1000, views=900), "мёртвые подписчики")
+        self.assertIsNone(self.reason(old(150, 150, 150, 150, 150), subs=1000, views=None))   # no channel views
+        self.assertEqual(self.reason(old(150, 150, 150, 150, 150), subs=1000, views=1500), "мёртвые подписчики")  # twice the listed views
+        self.assertIsNone(self.reason(old(150, 150, 150, 150, 150), subs=1000, views=1501))   # views from elsewhere (Shorts, deleted videos)
+        self.assertIsNone(self.reason([upload(150, None, 6.99)] * 5, subs=1000, views=900))
+
+    def test_what_cannot_be_judged_is_ignored(self):
+        liked = upload(1000, 500, 3)
+        self.assertIsNone(self.reason([upload(1000, 500, 3, duration=1199)]))                 # under 20 minutes
+        self.assertEqual(self.reason([upload(1000, 500, 3, duration=1200)]), "купленные лайки")
+        self.assertIsNone(self.reason([(liked[0], "t", "not a date", *liked[3:])]))            # an unreadable date
+        self.assertIsNone(self.reason([(liked[0], "t", None, *liked[3:])]))
+        self.assertIsNone(self.reason([(liked[0], "t", "2026-10-04T00:00:00", *liked[3:])]))   # no time zone
+        self.assertIsNone(self.reason([upload(1000, None, 3)]))                                # hidden likes
+        self.assertIsNone(self.reason([]))
+
+    def test_the_first_rule_that_hits_names_it(self):
+        cold = [upload(5000, 4, 8)] * 4
+        self.assertEqual(self.reason([*cold, upload(1000, 200, 8)]), "купленные лайки")  # H2 before H3
+
+
+class BotBatchTest(unittest.TestCase):
+    """bot_batch: subscribers who arrive in a batch, with hardly any views behind them, between two measures 48 hours or more apart."""
+
+    @staticmethod
+    def trail(*points):
+        """(hours before NOW, subscribers, channel views, long videos) as the (time, ...) measures bot_batch reads, oldest first."""
+        return [(NOW - timedelta(hours=h), subs, views, videos[0] if videos else None) for h, subs, views, *videos in points]
+
+    def hit(self, *points, min_subs=50):
+        return finder.bot_batch(self.trail(*points), min_subs)
+
+    def test_60_subscribers_on_1000_views_over_48_hours_is_a_batch(self):
+        self.assertTrue(self.hit((48, 1000, 50000, 10), (0, 1060, 51000, 10)))
+        self.assertFalse(self.hit((48, 1000, 50000, 10), (0, 1060, 51300, 10)))   # 5 per 100 views is the line: 60 on 1300 is under it
+        self.assertTrue(self.hit((48, 1000, 50000, 10), (0, 1060, 51200, 10)))    # 60 on 1200: exactly 5 per 100
+        self.assertFalse(self.hit((47, 1000, 50000, 10), (0, 1060, 51000, 10)))   # 47 hours is too close
+        self.assertFalse(self.hit((48, 1000, 50000, 10), (0, 1049, 50000, 10)))   # under 50 subscribers
+
+    def test_views_that_fell_and_videos_that_were_deleted_are_no_batch(self):
+        self.assertFalse(self.hit((48, 1000, 50000, 10), (0, 1060, 49000, 10)))   # the counter fell
+        self.assertTrue(self.hit((48, 1000, 50000, 10), (0, 1060, 50000, 10)))    # not moved: 60 subscribers for nothing
+        self.assertFalse(self.hit((48, 1000, 50000, 10), (0, 1060, 51000, 9)))    # a video less
+        self.assertTrue(self.hit((48, 1000, 50000, 10), (0, 1060, 51000, 11)))
+        self.assertTrue(self.hit((48, 1000, 50000, None), (0, 1060, 51000, 9)))   # unknown counts do not rule it out
+        self.assertFalse(self.hit((48, 1000, None), (0, 1060, 51000)))             # views unknown: no judgement
+        self.assertFalse(self.hit((48, 1000, 50000), (0, 1060, None)))
+
+    def test_the_rounding_of_the_api_sets_the_step(self):
+        # 12,300 subscribers: YouTube shows 3 digits, so a step of 100; 5 steps = 500
+        self.assertFalse(self.hit((48, 12300, 100000, 50), (0, 12799, 100000, 50)))
+        self.assertTrue(self.hit((48, 12300, 100000, 50), (0, 12800, 100000, 50)))
+        self.assertFalse(self.hit((48, 999, 1000), (0, 1048, 1000)))   # 49 over 999
+        self.assertTrue(self.hit((48, 999, 1000), (0, 1049, 1000)))    # base 999: no rounding yet, the floor of 50 holds
+
+    def test_a_small_channel_needs_30(self):
+        points = ((48, 400, 10000), (0, 430, 10400))
+        self.assertTrue(self.hit(*points, min_subs=30))
+        self.assertFalse(self.hit(*points, min_subs=50))
+        self.assertFalse(self.hit((48, 400, 10000), (0, 429, 10000), min_subs=30))
+
+    def test_the_base_is_the_newest_measure_that_is_48_hours_old(self):
+        # against the 100 h measure +60 on +500 would be a batch, against the 50 h one it is +30
+        self.assertFalse(self.hit((100, 1000, 50000), (50, 1030, 50000), (24, 1040, 50200), (0, 1060, 50500)))
+        self.assertTrue(self.hit((100, 1000, 50000), (50, 1030, 50000), (0, 1100, 50500)))   # +70 on +500 over 50 hours
+
+    def test_any_measure_of_the_last_60_days_may_be_the_hit(self):
+        self.assertTrue(self.hit((1100, 1000, 50000), (1052, 1060, 51000), (0, 1060, 51000)))   # 46 days back: still held against it
+        self.assertFalse(self.hit((2500, 1000, 50000), (2452, 1060, 51000), (0, 1060, 51000)))  # 102 days back
+        self.assertFalse(self.hit((2500, 1000, 50000)))
+        self.assertFalse(finder.bot_batch([], 50))
+
+
 class SmallMathTest(unittest.TestCase):
     """The pure functions behind the tab «До монеты»: a small channel's age, growth, the rising rule and the leader video."""
 
@@ -4343,7 +4485,7 @@ class SmallRunTest(RunCase):
         self.assertEqual(self.small(), [{
             "run_at": finder.stamp(NOW), "channel_id": "C_small", "url": url("C_small"), "title": "small", "subs": 500,
             "channel_views": 30000, "created": finder.stamp(datetime.fromisoformat(ago(10))), "videos": None,
-            "oldest_at": None, "shorts": None, "top_views": None, "top_published_at": None}])
+            "oldest_at": None, "shorts": None, "top_views": None, "top_published_at": None, "bot": None}])
         self.assertEqual(self.query("SELECT * FROM snapshots"), [])  # a snapshot would count as an anomaly everywhere
         self.assertEqual(self.query("SELECT run_at, channel_id, keyword FROM small_finds"),
                          [{"run_at": finder.stamp(NOW), "channel_id": "C_small", "keyword": "t"}])
@@ -4394,6 +4536,18 @@ class SmallRunTest(RunCase):
                           {"run_at": finder.stamp(LATER), "channel_id": "C_rise", "video_id": "w_rise", "title": "second rise",
                            "published_at": ago(2), "views": 300}])
         self.assertIsNone(self.small("channel_id = 'C_flat' AND run_at = '%s'" % finder.stamp(LATER))[0]["videos"])
+
+    def test_deep_read_keeps_the_likes_and_seconds_of_each_video_and_the_bot_reason_of_the_channel(self):
+        self.add("liked")
+        self.add("plain")
+        self.fake.videos["v_liked"]["statistics"].update(viewCount="700", likeCount="1400")  # twice the views, 5 days old
+        self.find("liked", "plain")
+        self.read(NOW, deep=5)
+        self.assertEqual([(r["channel_id"], r["bot"]) for r in self.small()], [("C_liked", "купленные лайки"), ("C_plain", None)])
+        self.assertEqual(self.query("SELECT video_id, likes, duration FROM small_videos ORDER BY video_id"),
+                         [{"video_id": "v_liked", "likes": 1400, "duration": 5400}, {"video_id": "v_plain", "likes": None, "duration": 5400},
+                          {"video_id": "w_liked", "likes": None, "duration": 3600}, {"video_id": "w_plain", "likes": None, "duration": 3600}])
+        self.assertEqual(self.query("SELECT * FROM small_out"), [])  # a bot is not put out: it is measured again and hidden for BOT_DAYS
 
     def test_deep_read_goes_to_the_newest_found_unread_channel_then_to_the_longest_unread_one(self):
         self.add("a")
@@ -4646,16 +4800,17 @@ class SmallSheetTest(unittest.TestCase):
     def at(days):
         return finder.stamp(NOW - timedelta(days=days))
 
-    def measure(self, name, days, subs, views, created=10, deep=None, shorts=0, top=700):
+    def measure(self, name, days, subs, views, created=10, deep=None, shorts=0, top=700, bot=None):
         """A row of `small`: channel `name` seen `days` days before NOW, created `created` days before NOW; `deep`: its long
-        videos, when the run read them (then `shorts` and the views of the `top` video are those the read found)."""
+        videos, when the run read them (then `shorts` and the views of the `top` video are those the read found, and `bot`
+        is the rule that hit)."""
         self.con.execute("INSERT INTO small (run_at, channel_id, url, title, subs, channel_views, created, videos, oldest_at, shorts,"
-                         " top_views, top_published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         " top_views, top_published_at, bot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                          (self.at(days), self.cid(name), url(self.cid(name)), name, subs, views, self.at(created), deep,
-                          deep and self.at(created - 1), deep and shorts, deep and top, deep and self.at(5)))
+                          deep and self.at(created - 1), deep and shorts, deep and top, deep and self.at(5), bot))
 
     def video(self, name, days, vid, views, published):
-        self.con.execute("INSERT INTO small_videos VALUES (?, ?, ?, ?, ?, ?)",
+        self.con.execute("INSERT INTO small_videos (run_at, channel_id, video_id, title, published_at, views) VALUES (?, ?, ?, ?, ?, ?)",
                          (self.at(days), self.cid(name), vid, "Tit " + vid, self.at(published), views))
 
     def sheet(self, banned=()):
@@ -4665,8 +4820,8 @@ class SmallSheetTest(unittest.TestCase):
         return [row[1] for row in self.sheet(banned)[2][1:]]
 
     def fill(self):
-        """A: rises and has its videos read today; J: rises, its videos were read yesterday; B: flat; C: a bot (20 views per
-        subscriber); D: now a snapshot; E: put out; F: banned; G: measured once; H: not measured in the newest run; U: rises,
+        """A: rises and has its videos read today; J: rises, its videos were read yesterday; B: flat; C: a bot (its read found
+        bought likes); D: now a snapshot; E: put out; F: banned; G: measured once; H: not measured in the newest run; U: rises,
         but no run has read its videos."""
         self.measure("A", 1, 100, 5000)
         self.measure("A", 0, 140, 9000, deep=3)
@@ -4682,7 +4837,7 @@ class SmallSheetTest(unittest.TestCase):
         self.measure("B", 1, 100, 5000)
         self.measure("B", 0, 101, 5100)
         self.measure("C", 1, 60, 1000)
-        self.measure("C", 0, 100, 2000, deep=3)
+        self.measure("C", 0, 100, 2000, deep=3, bot="купленные лайки")
         for name, videos in (("D", 3), ("E", 3), ("F", 2)):
             self.measure(name, 1, 100, 5000)
             self.measure(name, 0, 140, 9000, deep=videos)
@@ -4741,13 +4896,12 @@ class SmallSheetTest(unittest.TestCase):
             self.measure(name, 0, subs, 20000, created=created, deep=1)
         self.assertEqual(self.links(), [url(self.cid(n)) for n in "PQR"])
 
-    def test_the_help_says_that_only_channels_with_read_videos_stand_on_it_and_names_all_three_rules_of_the_owner(self):
+    def test_the_help_says_that_only_channels_with_read_videos_stand_on_it_and_names_the_rules_of_the_owner(self):
         help = finder.COLUMN_HELP["small"]
         self.assertIn("Канал, чьи видео ещё ни разу не читались, на вкладку не попадает.", help["Всего видео"][1])
         self.assertEqual(help["Всего видео"][2], "Всегда заполнено.")
         self.assertEqual(help["Видео-лидер прироста"][2], "Пусто, если ни одно длинное видео канала не набрало просмотров с прошлого чтения.")
-        self.assertIn("и старых каналов (созданы 90 и больше дней назад), у которых подписчиков больше, чем просмотров у лучшего видео, "
-                      "тоже нет.", help["Просмотров на подписчика"][1])
+        self.assertTrue(help["Просмотров на подписчика"][1].endswith("Каналов, где Shorts больше, чем видео, и старых со «*» тоже нет."))
 
     def test_a_rising_channel_whose_videos_no_run_has_read_is_not_on_it(self):
         self.measure("U", 1, 100, 5000)
@@ -4756,12 +4910,66 @@ class SmallSheetTest(unittest.TestCase):
         self.con.execute("UPDATE small SET videos = 2 WHERE channel_id = ? AND run_at = ?", (self.cid("U"), self.at(1)))  # read yesterday
         self.assertEqual(self.links(), [url(self.cid("U"))])
 
+    def test_a_bot_rule_hides_a_rising_channel_for_60_days_and_a_batch_of_subscribers_on_few_views_hides_it_too(self):
+        # T: 30 subscribers on 400 views in 2 days (7.5 per 100 views); T2 the same on 4000 views; W: flagged 61 days ago, F: flagged yesterday
+        for name, views in (("T", 400), ("T2", 4000)):
+            self.measure(name, 2, 100, 10000, created=40)
+            self.measure(name, 0, 130, 10000 + views, created=40, deep=2)
+        self.measure("W", 61, 100, 5000, bot="купленные лайки", deep=1)
+        self.measure("F", 1, 100, 5000, bot="купленные лайки", deep=1)
+        self.measure("W", 1, 100, 5000)
+        for name in "WF":
+            self.measure(name, 0, 140, 9000, deep=2)
+        self.assertEqual(sorted(self.links()), sorted(url(self.cid(n)) for n in ("T2", "W")))
+
     def test_the_rules_of_the_owner_hide_too_many_shorts_and_an_old_channel_with_the_star(self):
         # S: 3 Shorts and 2 long videos; K: 2 and 2 (not more); O: created 100 days ago, top video of 100 views for 140 subscribers: the "*"; L: the same with 700 views
         for name, created, shorts, top in (("S", 10, 3, 700), ("K", 10, 2, 700), ("O", 100, 0, 100), ("L", 100, 0, 700)):
             self.measure(name, 1, 100, 5000, created=created)
             self.measure(name, 0, 140, 9000, created=created, deep=2, shorts=shorts, top=top)
         self.assertEqual(self.links(), [url(self.cid(n)) for n in "KL"])
+
+
+class BotRunTest(RunCase):
+    """run() stores the bot rule that hit a channel in its snapshot, keeps the channel off the tabs, and logs a falling views counter."""
+
+    def test_a_snapshot_keeps_the_rule_that_hit_and_the_channel_is_on_no_tab(self):
+        self.fake.videos["v_new"]["statistics"].update(viewCount="1000", likeCount="200")  # 20 % likes on a video a week old
+        stats = self.run_finder(["a"], NOW)
+        self.assertEqual({cid: row["bot"] for cid, row in self.snapshots().items()}, {"C_new": "купленные лайки", "C_young": None})
+        self.assertEqual(stats["tabs"], [1, 1, 0, 0])  # the status of the run counts what the tabs show
+        self.assertEqual([r[2] for r in self.everything()[1:]], [url("C_young")])
+        self.assertEqual([[r[2] for r in self.tab(n)[1:]] for n in (1, 2, 3, 4)], [[url("C_young")], [url("C_young")], [], []])
+        self.assertEqual({r[2] for r in self.sheet(NOW)[1:]}, {"https://www.youtube.com/@newlofi", url("C_young")})  # the run sheet keeps every row
+
+    def drop(self, to, videos=2, was=None):
+        """Run 1 as it is (C_new has `was` views when given); run 2 a day later, when C_new has `to` views and `videos` long
+        videos; the lines about the counter."""
+        if was is not None:
+            self.fake.channels["C_new"]["statistics"]["viewCount"] = str(was)
+        self.run_finder(["a"], NOW)
+        self.fake.channels["C_new"]["statistics"]["viewCount"] = str(to)
+        if videos == 1:
+            self.fake.playlists[("UULF_new", None)] = page(["2026-09-30T00:00:00Z"], ids=["v_new"])
+        with Records() as logs:
+            self.run_finder(["a"], LATER)
+        return [text for _, text in logs.lines if text.startswith("Счётчик")]
+
+    def test_a_views_counter_that_falls_is_logged_with_both_numbers(self):
+        self.assertEqual(self.drop(1234560 - 12346),   # 1 % of 1234560 is 12345.6
+                         ["Счётчик просмотров упал: https://www.youtube.com/@newlofi, было 1234560, стало 1222214 (YouTube снимает накрутку?)"])
+
+    def test_a_fall_under_one_percent_is_not_logged(self):
+        self.assertEqual(self.drop(1234560 - 12345), [])
+
+    def test_a_fall_with_a_deleted_video_is_not_logged(self):
+        self.assertEqual(self.drop(1234560 - 12346, videos=1), [])  # the views went with the video
+
+    def test_a_small_counter_needs_a_fall_of_500(self):
+        self.assertEqual(len(self.drop(19500, was=20000)), 1)
+
+    def test_a_fall_of_499_is_not_logged(self):
+        self.assertEqual(self.drop(19501, was=20000), [])
 
 
 class StarTest(RunCase):
@@ -5054,7 +5262,7 @@ class PrepareTest(unittest.TestCase):
   first_video_at TEXT NOT NULL, top_views INTEGER, top_title TEXT, top_published_at TEXT,
   PRIMARY KEY (run_at, channel_id))"""
     ROW = "INSERT INTO snapshots VALUES ('2026-10-06T03:00:00+00:00', 'C_old', 'https://x', 5000, '2026-09-01T00:00:00+00:00', 7, 't', 'p')"
-    LATE = ["source", "white", "videos", "oldest_at", "median_views", "channel_views", "top_likes", "shorts"]  # the columns that came after the first layout, in this order
+    LATE = ["source", "white", "videos", "oldest_at", "median_views", "channel_views", "top_likes", "shorts", "bot"]  # the columns that came after the first layout, in this order
 
     def columns(self, con):
         return [r[1] for r in con.execute("PRAGMA table_info(snapshots)")]
@@ -5070,8 +5278,8 @@ class PrepareTest(unittest.TestCase):
 
     def test_prepare_creates_small_tables(self):
         columns = {"small": ["run_at", "channel_id", "url", "title", "subs", "channel_views", "created", "videos", "oldest_at",
-                             "shorts", "top_views", "top_published_at"],
-                   "small_videos": ["run_at", "channel_id", "video_id", "title", "published_at", "views"],
+                             "shorts", "top_views", "top_published_at", "bot"],
+                   "small_videos": ["run_at", "channel_id", "video_id", "title", "published_at", "views", "likes", "duration"],
                    "small_finds": ["run_at", "channel_id", "keyword"],
                    "small_out": ["channel_id", "run_at", "why"]}
         keys = {"small": ["run_at", "channel_id"], "small_videos": ["run_at", "video_id"],

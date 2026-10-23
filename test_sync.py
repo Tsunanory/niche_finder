@@ -44,19 +44,20 @@ def url(letter):
 
 
 def add_snapshot(con, at, letter, *, link=None, subs=2500, age=20, videos=1, old=False, top=90000, shorts=None, created=None,
-                 views=None):
+                 views=None, bot=None):
     """One snapshot of channel `letter` in the run `at`. A young channel was created `age` days before the run; an
     old one 200 days before it and its first long video `age` days before it; `created` (days before the run) overrides
-    both. `top`: the views of its top video (more than its subscribers: no "*"); `shorts`: its Shorts (None: unknown); `views`: the channel's total views (None: unknown)."""
+    both. `top`: the views of its top video (more than its subscribers: no "*"); `shorts`: its Shorts (None: unknown); `views`: the channel's total views (None: unknown);
+    `bot`: the bot rule that hit it (None: none)."""
     run_at = finder.stamp(at)
     con.execute("INSERT OR IGNORE INTO runs (run_at, complete) VALUES (?, 1)", (run_at,))
     created = finder.stamp(at - timedelta(days=created if created is not None else 200 if old else age))
     first_long = finder.stamp(at - timedelta(days=age))
     con.execute("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views, top_title,"
-                " top_published_at, source, white, videos, oldest_at, shorts, channel_views)"
-                " VALUES (?, ?, ?, ?, ?, ?, 't', ?, ?, NULL, ?, ?, ?, ?)",
+                " top_published_at, source, white, videos, oldest_at, shorts, channel_views, bot)"
+                " VALUES (?, ?, ?, ?, ?, ?, 't', ?, ?, NULL, ?, ?, ?, ?, ?)",
                 (run_at, cid(letter), link or url(letter), subs, created, top, first_long, finder.FROM_SEARCH, videos,
-                 first_long, shorts, views))
+                 first_long, shorts, views, bot))
 
 
 def make_db(path, *snapshots):
@@ -354,18 +355,36 @@ class LeftOutTest(unittest.TestCase):
         tabs, _ = self.shown((NOW, "N", {"videos": None, "shorts": 5}))  # a row of before v4 that fill_shorts gave a count
         self.assertEqual(tabs[ALL], {url("N")})
 
-    def test_fewer_than_50_channel_views_per_subscriber_is_on_no_tab(self):
-        tabs, run = self.shown((NOW, "B", {"subs": 5000, "views": 249_999}),  # bought or bot subscribers
-                               (NOW, "E", {"subs": 5000, "views": 250_000}),  # 50 to 1: stays
-                               (NOW, "U", {"subs": 5000, "views": None}))  # unknown: no reason
-        self.assertEqual(tabs[ALL], {url("E"), url("U")})
-        self.assertEqual(tabs["Аномалии 1"], {url("E"), url("U")})
-        self.assertEqual(run, {url(letter) for letter in "BEU"})
-
-    def test_the_views_per_subscriber_is_a_setting(self):
-        with mock.patch.object(finder, "MIN_VIEWS_PER_SUB", 10):
-            tabs, _ = self.shown((NOW, "B", {"subs": 5000, "views": 49_999}), (NOW, "E", {"subs": 5000, "views": 50_000}))
+    def test_a_channel_whose_snapshot_has_a_bot_rule_is_on_no_tab_but_stays_on_its_run_sheet(self):
+        tabs, run = self.shown((NOW, "B", {"bot": "купленные лайки"}), (NOW, "E", {}))
         self.assertEqual(tabs[ALL], {url("E")})
+        self.assertEqual(tabs["Аномалии 1"], {url("E")})
+        self.assertEqual(run, {url("B"), url("E")})
+
+    def test_a_channel_with_10_views_per_subscriber_and_no_bot_rule_is_shown(self):
+        tabs, _ = self.shown((NOW, "L", {"subs": 5000, "views": 50_000}))  # the rule of 50 to 1 hid it until 2026-10-23
+        self.assertEqual(tabs[ALL], {url("L")})
+        self.assertFalse(hasattr(finder, "MIN_VIEWS_PER_SUB"))
+
+    def test_a_flag_holds_for_60_days_after_the_snapshot_that_caught_the_channel(self):
+        for days, on in ((59, False), (60, False), (61, True)):
+            with self.subTest(days=days):
+                self.db.unlink(missing_ok=True)
+                tabs, _ = self.shown((NOW, "B", {"bot": "мёртвые подписчики"}), (NOW + timedelta(days=days), "E", {}))  # the newest run is E's
+                self.assertEqual(url("B") in tabs[ALL], on)
+
+    def test_the_newest_flag_counts_and_a_clean_snapshot_after_it_clears_nothing(self):
+        tabs, _ = self.shown((NOW, "B", {"bot": "мёртвые подписчики"}), (NOW + timedelta(days=50), "B", {"bot": "мёртвые подписчики"}),
+                             (NOW + timedelta(days=100), "E", {}))
+        self.assertEqual(tabs[ALL], {url("E")})  # the second flag is 50 days old
+        self.db.unlink()
+        tabs, _ = self.shown((NOW, "B", {"bot": "мёртвые подписчики"}), (NOW + timedelta(days=30), "B", {}), (NOW + timedelta(days=40), "E", {}))
+        self.assertEqual(tabs[ALL], {url("E")})
+
+    def test_subscribers_in_a_batch_between_two_snapshots_hide_the_channel_with_no_flag_set(self):
+        tabs, _ = self.shown((NOW - timedelta(days=2), "B", {"subs": 1000, "views": 50_000}), (NOW, "B", {"subs": 1060, "views": 51_000}),
+                             (NOW - timedelta(days=2), "E", {"subs": 1000, "views": 50_000}), (NOW, "E", {"subs": 1060, "views": 51_300}))
+        self.assertEqual(tabs[ALL], {url("E")})  # 60 on 1000 views is a batch, 60 on 1300 is not
 
     def test_the_rules_read_the_latest_snapshot(self):
         tabs, _ = self.shown((NOW - timedelta(days=1), "A", {"videos": 10, "shorts": 30}),
@@ -443,7 +462,8 @@ class MergeDbTest(unittest.TestCase):
         t1 = finder.stamp(self.t1)
         with closing(sqlite3.connect(self.other)) as con, con:
             con.execute("INSERT INTO small (run_at, channel_id, url, subs, created) VALUES (?, 'C_s', 'https://x', 500, ?)", (t1, t1))
-            con.execute("INSERT INTO small_videos VALUES (?, 'C_s', 'v1', 't', ?, 70)", (t1, t1))
+            con.execute("INSERT INTO small_videos (run_at, channel_id, video_id, title, published_at, views)"
+                        " VALUES (?, 'C_s', 'v1', 't', ?, 70)", (t1, t1))
             con.execute("INSERT INTO small_finds VALUES (?, 'C_s', 'lofi')", (t1,))
             con.execute("INSERT INTO small_out VALUES ('C_o', ?, 'ЦА')", (t1,))
         with self.assertLogs("finder", level="INFO"):
@@ -1206,6 +1226,16 @@ class SyncOkTest(SyncCase):
                          (5, 2, 1, 2))
         status = status_of(self.sheet.calls[-1])
         self.assertEqual(status["Отсеяны правилами: шортсы, старые со «*», накрутка (не показаны)"], "2")
+        self.assertEqual(self.sheet.tabs[ALL], {url("A").casefold(), url("B").casefold()})
+
+    def test_the_status_counts_the_bot_channels_with_the_rules_the_same_set_as_the_tabs_leave_out(self):
+        self.add_channels("M", bot="купленные просмотры")                       # flagged by a run
+        make_db(self.folder / "finder.db", (NOW - timedelta(days=3), "S", {"subs": 1000, "views": 50_000}))
+        self.add_channels("S", subs=1060, views=51_000)                         # 60 subscribers on 1000 views in 3 days
+        self.assertTrue(self.cycle())
+        state = self.state()
+        self.assertEqual((state["channels_in_db"], state["channels_in_sheet"], state["left_out"]), (4, 2, 2))
+        self.assertEqual(status_of(self.sheet.calls[-1])["Отсеяны правилами: шортсы, старые со «*», накрутка (не показаны)"], "2")
         self.assertEqual(self.sheet.tabs[ALL], {url("A").casefold(), url("B").casefold()})
 
     def test_the_count_of_the_rules_is_taken_from_the_latest_snapshots_not_by_subtraction(self):

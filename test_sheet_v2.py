@@ -122,11 +122,37 @@ class HelpTest(unittest.TestCase):
             self.assertIn(str(number), small["Просмотров канала за сутки"][1])
         self.assertIn("SMALL_DEEP_MAX", small["Всего видео"][1])
         self.assertIn(str(finder.SMALL_DEEP_MAX), small["Всего видео"][1])
-        self.assertIn("MIN_VIEWS_PER_SUB=%d" % finder.MIN_VIEWS_PER_SUB, small["Просмотров на подписчика"][1])
+        self.assertIn("%d дней" % finder.BOT_DAYS, small["Просмотров на подписчика"][1])
         self.assertIn("%d часов" % finder.HEAT_MIN_HOURS, small["Подписчиков за сутки"][1])
         self.assertIn("%d дней" % finder.HEAT_DAYS, small["Подписчиков за сутки"][1])
         self.assertEqual(finder.HELP_TITLES["small"], "До монеты")
         self.assertEqual(finder.TAB_GROUPS["small"], "small")
+
+    FOUR_RULES = ("купленные лайки", "купленные просмотры", "мёртвые подписчики", "подписчики пачкой")
+
+    def test_the_help_of_the_views_per_subscriber_column_tells_the_four_bot_rules_with_their_numbers(self):
+        how = finder.COLUMN_HELP["small"]["Просмотров на подписчика"][1]
+        for rule in self.FOUR_RULES:
+            self.assertIn(rule, how)
+        for number in ("15 %", "1000+", "100+", "5000+", "1 на 1000", "20 %", "10×", "48+", "50+", "30+", "5+", "60 дней", "23.10.2026"):
+            self.assertIn(number, how)
+        self.assertEqual(finder.COLUMN_HELP["small"]["Просмотров на подписчика"][0],
+                         "Все просмотры канала на одного подписчика. Просто число для глаза: каналы с накруткой отсюда уже убраны.")
+
+    def test_the_texts_that_told_the_rule_of_50_views_say_the_four_rules_now(self):
+        for where in (finder.COLUMN_HELP["help"]["Вкладка"][1], finder.COLUMN_HELP["runs"]["Вкладки"][0],
+                      finder.COLUMN_HELP["sync"]["Значение"][1]):
+            for rule in self.FOUR_RULES:
+                self.assertIn(rule, where)
+            self.assertIn("«Просмотров на подписчика» на вкладке «До монеты»", where)
+
+    def test_no_text_names_the_rule_of_50_views_per_subscriber_any_more(self):
+        for group, columns in finder.COLUMN_HELP.items():
+            for header, texts in columns.items():
+                for text in texts:
+                    self.assertNotIn("MIN_VIEWS_PER_SUB", text, (group, header))
+                    self.assertNotIn("меньше 50", text, (group, header))
+        self.assertNotIn("MIN_VIEWS_PER_SUB", finder.__doc__)
 
     def test_the_help_of_the_subscribers_column_points_to_the_small_tab(self):
         how = finder.COLUMN_HELP["anomalies"]["Подписчики"][1]

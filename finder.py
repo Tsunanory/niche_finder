@@ -62,8 +62,17 @@ their long videos, in four tabs by age and by how many long videos they have, an
   their rules take. The owner's rules (left_out) take three kinds of channel off all five, never off the run sheets:
   one with more Shorts than long videos (SHORTS_PER_VIDEO; the "Shorts" tab, one unit per saved channel, and
   fill_shorts reads it once for the rows of before), an old one with the "*" (more subscribers than top-video views),
-  both 2026-10-16, and one with fewer total views than MIN_VIEWS_PER_SUB per subscriber (2026-10-20: bought or bot
-  subscribers).
+  both 2026-10-16, and one that a bot rule caught (2026-10-23, the next paragraph).
+- Bots (owner, 2026-10-23; they replace the rule of 50 views per subscriber): four rules look for bought numbers, all
+  from calls the run makes anyway. bot_reason reads the long videos a check lists, with their likes: H2 "купленные лайки"
+  (likes over BOT_LIKES of the views on a video a few days old, or on several, or twice the views), H3 "купленные
+  просмотры" (most of the views sit on big old videos that hardly any viewer liked) and, for a channel from MIN_SUBS
+  subscribers, H1 "мёртвые подписчики" (the usual video gets under BOT_DEAD_SUBS of the subscribers). The reason is kept
+  in the snapshot (`snapshots.bot`; for a small channel in `small.bot`). bot_batch reads a channel's measures: H4, a batch
+  of subscribers (BOT_BATCH_SUBS per 100 new views, at least 50, a small channel 30) between two measures 48 or more hours
+  apart. A channel caught by any of them is off every tab for BOT_DAYS (60) days after the snapshot that caught it
+  (bot_ids: the same set for the tabs, the run's counts and the sync's status). H5, a views counter that falls while no
+  video is gone, is only logged: a Sheet column for it is not approved.
 - До монеты (owner, 2026-10-22): a channel under MIN_SUBS (1000) subscribers, with the count visible, young by the same
   90-day rule, that one of our phrases found (a qualified video of 20+ minutes in the result; the crawl adds none) is
   kept in its own tables (`small`, `small_videos`, `small_finds`, `small_out`), never in `snapshots`: a snapshot makes
@@ -226,7 +235,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -240,13 +249,19 @@ MIN_SUBS = 1000
 SMALL_TAB = ("small", "До монеты")  # (key, name) of the Sheet's first tab: channels under MIN_SUBS that start growing sharply (owner, 2026-10-22)
 SMALL_RISE = 2.0              # «резкий рост»: subscribers (or the channel's views) gained a day at least this many times its own pace (subs / age) ...
 SMALL_MIN_SUBS_A_DAY = 5      # ... and at least this many subscribers a day ...
-SMALL_MIN_VIEWS_A_DAY = 250   # ... or, for the views, at least this many a day (MIN_VIEWS_PER_SUB x SMALL_MIN_SUBS_A_DAY)
+SMALL_MIN_VIEWS_A_DAY = 250   # ... or, for the views, at least this many a day (250 = 5 subs x 50 views)
 SMALL_DEEP_MAX = 500          # small channels whose long videos (and their views) a run reads: about 3 units each, taken from what the crawl would spend
 SMALL_UNREAD_DAYS = 7         # an old channel (created MAX_AGE_DAYS or more ago) must show a recent first long video to stay on the watch list; one read puts it out or keeps it, so a channel nobody read is dropped after this many days
 MAX_VIDEOS = 270  # long videos (those of the "Videos" tab): a channel with this many or more does not fit
 FEW_VIDEOS = 30  # the tabs 1 and 3 hold the channels with at most this many
 SHORTS_PER_VIDEO = 1  # a channel with more Shorts than this many per long video is on no channel tab: «много шортсов и мало видео» (owner, 2026-10-16)
-MIN_VIEWS_PER_SUB = 50  # a channel with fewer total views than this many per subscriber is on no channel tab: bought or bot subscribers (owner, 2026-10-20)
+BOT_DAYS = 60            # a channel caught by a bot rule stays off the tabs this many days after the snapshot that caught it (owner, 2026-10-23)
+BOT_DEAD_SUBS = 0.2      # H1: the median 20+ min video (7+ days old) gets under this share of the subscribers ...
+BOT_DEAD_BEST = 10       # ... and even the best one under this many times the subscribers
+BOT_LIKES = 0.15         # H2: more likes than this share of the views
+BOT_COLD_LIKES = 0.001   # H3: big videos with fewer likes than this share of their views ...
+BOT_COLD_SHARE = 0.5     # ... hold at least this share of the channel's 20+ min views
+BOT_BATCH_SUBS = 5       # H4: at least this many new subscribers per 100 new channel views, between two snapshots 48+ hours apart
 MAX_AGE_DAYS = 90
 MIN_DURATION = 1200  # 20 minutes; there is no upper limit
 MUSIC_CATEGORY = "10"
@@ -430,6 +445,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
   channel_views INTEGER,  -- the channel's total views (channels.list, Shorts included); NULL in older rows
   top_likes INTEGER,  -- the likes of its top video (NULL: hidden, or an older row)
   shorts INTEGER,  -- its Shorts (the "Shorts" tab, see shorts_count); NULL until read: rows of before 2026-10-16 until fill_shorts
+  bot TEXT,  -- the bot rule that caught it (bot_reason), or NULL; NULL in rows of before 2026-10-23
   PRIMARY KEY (run_at, channel_id)
 );
 CREATE TABLE IF NOT EXISTS funnel (
@@ -466,10 +482,12 @@ CREATE TABLE IF NOT EXISTS small (
   shorts INTEGER,
   top_views INTEGER,
   top_published_at TEXT,
+  bot TEXT,  -- the bot rule that caught it when this run read its long videos (bot_reason), or NULL
   PRIMARY KEY (run_at, channel_id)
 );
 CREATE TABLE IF NOT EXISTS small_videos (run_at TEXT NOT NULL, channel_id TEXT NOT NULL, video_id TEXT NOT NULL, title TEXT,
-  published_at TEXT, views INTEGER NOT NULL, PRIMARY KEY (run_at, video_id));  -- the views of each upload when a run read the channel
+  published_at TEXT, views INTEGER NOT NULL, likes INTEGER, duration INTEGER,
+  PRIMARY KEY (run_at, video_id));  -- the views, likes (NULL: hidden) and seconds of each upload when a run read the channel
 CREATE TABLE IF NOT EXISTS small_finds (run_at TEXT NOT NULL, channel_id TEXT NOT NULL, keyword TEXT NOT NULL,
   PRIMARY KEY (run_at, channel_id, keyword));  -- the phrases whose results held a small channel, per run
 CREATE INDEX IF NOT EXISTS small_videos_channel ON small_videos (channel_id, run_at);  -- small_sheet looks them up per channel; both tables grow every run
@@ -484,7 +502,7 @@ def prepare(con: sqlite3.Connection) -> None:
     have = {r[1] for r in con.execute("PRAGMA table_info(snapshots)")}
     for column, kind in (("source", "TEXT"), ("white", "TEXT"), ("videos", "INTEGER"), ("oldest_at", "TEXT"),
                          ("median_views", "INTEGER"), ("channel_views", "INTEGER"), ("top_likes", "INTEGER"),
-                         ("shorts", "INTEGER")):
+                         ("shorts", "INTEGER"), ("bot", "TEXT")):
         if column not in have:
             con.execute("ALTER TABLE snapshots ADD COLUMN %s %s" % (column, kind))
     have = {r[1] for r in con.execute("PRAGMA table_info(funnel)")}
@@ -958,11 +976,15 @@ COLUMN_HELP = {
             "Пусто, если видео-лидера нет.",
         ),
         "Просмотров на подписчика": (
-            "Все просмотры канала на одного подписчика: проверка на накрутку.",
-            "Все просмотры канала ÷ подписчики, округлено до целого. Канала, где меньше 50, в таблице нет "
-            "(MIN_VIEWS_PER_SUB=50, правило владельца 20.10.2026): похоже на купленных подписчиков. Каналов, где Shorts "
-            "больше, чем видео, и старых каналов (созданы 90 и больше дней назад), у которых подписчиков больше, чем "
-            "просмотров у лучшего видео, тоже нет.",
+            "Все просмотры канала на одного подписчика. Просто число для глаза: каналы с накруткой отсюда уже убраны.",
+            "Все просмотры канала ÷ подписчики, округлено до целого. Накрутку ловят 4 правила (решение владельца "
+            "23.10.2026), канал с любым из них 60 дней не показывается: купленные лайки (у видео лайков больше 15 % от "
+            "просмотров при 1000+ просмотрах, или так у двух видео со 100+ просмотрами, у малых каналов у трёх, или "
+            "лайков вдвое больше просмотров); купленные просмотры (больше половины просмотров дают видео с 5000+ "
+            "просмотров почти без лайков, меньше 1 на 1000); мёртвые подписчики (у канала с 1000+ подписчиков обычное "
+            "видео набирает меньше 20 % от числа подписчиков, а лучшее меньше 10×); подписчики пачкой (между замерами "
+            "через 48+ часов пришло 50+ подписчиков, у малых 30+, и на каждые 100 новых просмотров 5+ новых подписчиков). "
+            "Каналов, где Shorts больше, чем видео, и старых со «*» тоже нет.",
             "Пусто, если YouTube не дал число просмотров канала.",
         ),
         "Найден фразами": (
@@ -980,7 +1002,8 @@ COLUMN_HELP = {
         "Вкладки": (
             "Номера вкладок «Аномалии 1–4», правилам которых подходит эта строка. Колонка есть только на листах запусков в файле "
             "аномалии.xlsx (в Google-таблицу листы запусков не уходят). Канала, которого нет в таблице по решению владельца "
-            "(Shorts больше, чем видео, старый со «*» или накрутка: просмотров канала меньше 50 на подписчика), нет и на этих вкладках, хотя номера здесь стоят.",
+            "(Shorts больше, чем видео, старый со «*» или накрутка: купленные лайки, купленные просмотры, мёртвые подписчики "
+            "или подписчики пачкой, см. «Просмотров на подписчика» на вкладке «До монеты»), нет и на этих вкладках, хотя номера здесь стоят.",
             "1: молодой канал, до 30 видео. 2: молодой, до 269 видео. 3: старый канал с первым длинным видео моложе 90 дней, "
             "до 30 видео. 4: старый, до 269 видео. Канал с 30 видео и меньше стоит на двух вкладках, например «1, 2».",
             "Пусто у строк до версии v4 (нет числа видео): они не стоят ни на одной из вкладок «Аномалии 1–4», только на «Все каналы».",
@@ -1310,10 +1333,10 @@ COLUMN_HELP = {
             "Берётся из списка вкладок скрипта. «Все каналы» и четыре вкладки «Аномалии» устроены одинаково и описаны одной "
             "строкой на колонку. «Все каналы» это каждый найденный канал, какого бы он ни был возраста и сколько бы ни было "
             "у него видео; вкладки «Аномалии» это те из них, что подошли их правилам. На всех пяти нет каналов из чёрного "
-            "списка каналов и трёх видов каналов по решению владельца (16.10.2026 и 20.10.2026): у кого Shorts больше, чем видео на вкладке "
-            "«Видео» (SHORTS_PER_VIDEO=1), и старых (созданы 90 и больше дней назад) со «*»; и по решению 20.10.2026 каналов, у "
-            "которых всех просмотров канала меньше 50 на одного подписчика (MIN_VIEWS_PER_SUB=50): подписчики куплены или "
-            "боты. Листы запусков в файле хранят всех.",
+            "списка каналов и трёх видов каналов по решению владельца (16.10.2026 и 23.10.2026): у кого Shorts больше, чем видео на вкладке "
+            "«Видео» (SHORTS_PER_VIDEO=1), и старых (созданы 90 и больше дней назад) со «*»; и по решению 23.10.2026 каналов "
+            "с накруткой: купленные лайки, купленные просмотры, мёртвые подписчики или подписчики пачкой (см. «Просмотров на "
+            "подписчика» на вкладке «До монеты»), такой канал не показывается 60 дней (BOT_DAYS=60). Листы запусков в файле хранят всех.",
             "Всегда заполнено.",
         ),
         "Колонка": (
@@ -1352,7 +1375,8 @@ COLUMN_HELP = {
             "(все каналы из базы, кроме чёрного списка и отсеянных правилами). Из них на вкладках «Аномалии 1–4»: сколько каналов "
             "подошло правилам хотя бы одной из четырёх вкладок. В чёрном списке каналов (не показаны): каналы из базы, которых в "
             "таблице нет по решению владельца. Отсеяны правилами: каналы из базы, у которых Shorts больше, чем видео, или старые "
-            "со «*», или с накруткой: всех просмотров канала меньше 50 на подписчика (канал из чёрного списка считается только там). Прогон: идёт ли сейчас поиск (finder.py или run_all.py). Следующая отметка не позже: к этому времени "
+            "со «*», или с накруткой: купленные лайки, купленные просмотры, мёртвые подписчики или подписчики пачкой (см. "
+            "«Просмотров на подписчика» на вкладке «До монеты»); канал из чёрного списка считается только там. Прогон: идёт ли сейчас поиск (finder.py или run_all.py). Следующая отметка не позже: к этому времени "
             "синхронизация должна обновить вкладку снова; если время прошло, она остановилась. Времена: ГГГГ-ММ-ДД чч:мм и сдвиг от "
             "UTC (+0700) по часам компьютера, где она работает.",
             "Пусто у «Последней удачной выгрузки», пока не было ни одной.",
@@ -2797,7 +2821,7 @@ def top_video(video_ids: list[str], ta: dict | None = None, white: list = ()) ->
     uploads (title and tags, whatever their length or category), and, when there is one, the most viewed upload of
     20 minutes or longer in the music category (the first wins a tie) as "title", "views" and "published_at", as of
     now, and the "median" views of all such uploads. Also "seen", every upload with a view count (any length or
-    category) as (video id, title, published_at, views) in the API's order."""
+    category) as (video id, title, published_at, views, likes, seconds) in the API's order; the likes are None when hidden."""
     ta = NO_TA if ta is None else ta
     best, rank, views_all, seen = {}, len(white), [], []
     for i in range(0, len(video_ids), 50):
@@ -2815,12 +2839,12 @@ def top_video(video_ids: list[str], ta: dict | None = None, white: list = ()) ->
                 rank = min(rank, white_rank(white, text, langs))
             except BAD_ITEM:
                 continue  # a malformed item is skipped, never fatal
-            seen.append((video_id, title, published_at, views))
+            likes = count(v["statistics"].get("likeCount"))
+            seen.append((video_id, title, published_at, views, likes, duration))
             if duration >= MIN_DURATION and snippet.get("categoryId") == MUSIC_CATEGORY:
                 views_all.append(views)
                 if not best or views > best["views"]:
-                    best = {"title": title, "views": views, "published_at": published_at,
-                            "likes": count(v["statistics"].get("likeCount"))}
+                    best = {"title": title, "views": views, "published_at": published_at, "likes": likes}
     return {**best, **({"median": statistics.median_low(views_all)} if views_all else {}), "white": rank, "seen": seen}
 
 
@@ -2832,7 +2856,8 @@ def check_channel(ch: dict, cutoff: datetime, ta: dict | None, white: list) -> d
     Otherwise {"videos": how many long videos it has, "oldest": the date of the first of them as a stamp (None if none
     is dated), "top": top_video's answer, "white": the better white rank of the channel and its long uploads, "shorts":
     shorts_count's answer, read only when there is a top video (else the channel is not saved, and it stays None); a
-    failure of that one call that is no refusal leaves it None too (fill_shorts reads it later), a refusal propagates}.
+    failure of that one call that is no refusal leaves it None too (fill_shorts reads it later), a refusal propagates,
+    "bot": bot_reason's answer, the bot rule the uploads hit or None}.
 
     Network errors propagate: each caller has its own policy for them.
     """
@@ -2854,8 +2879,10 @@ def check_channel(ch: dict, cutoff: datetime, ta: dict | None, white: list) -> d
         except NETWORK_ERRORS as err:
             if is_refusal(err):
                 raise
+    # every caller passes its cutoff = its now - MAX_AGE_DAYS, so the cutoff gives back the time of the check
     return {"videos": len(uploads), "oldest": stamp(min(dates).astimezone(timezone.utc)) if dates else None,
-            "top": top, "white": min(ch["white"], top["white"]), "shorts": shorts}
+            "top": top, "white": min(ch["white"], top["white"]), "shorts": shorts,
+            "bot": bot_reason(ch["subs"], ch.get("views"), top["seen"], cutoff + timedelta(days=MAX_AGE_DAYS))}
 
 
 LATEST = ("SELECT s.* FROM snapshots s JOIN (SELECT channel_id, MAX(run_at) AS run_at FROM snapshots GROUP BY channel_id)"
@@ -3139,11 +3166,11 @@ def crawl(con: sqlite3.Connection, seeds: list[tuple], seen: set[str], blacklist
                             added = con.execute(
                                 "INSERT OR IGNORE INTO snapshots (run_at, channel_id, url, subs, first_video_at,"
                                 " top_views, top_title, top_published_at, source, white, videos, oldest_at, median_views,"
-                                " channel_views, top_likes, shorts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                " channel_views, top_likes, shorts, bot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                                 (run_at, ch["channel_id"], ch["url"], ch["subs"], stamp(ch["created"]), top["views"],
                                  top["title"], top["published_at"], url, white_title(white, rank), result["videos"],
                                  result["oldest"], top.get("median"), ch.get("views"), top.get("likes"),
-                                 result["shorts"])).rowcount
+                                 result["shorts"], result["bot"])).rowcount
                         saved += added
                         found_by[heat] += added
                         hot.add(ch["channel_id"])
@@ -3351,20 +3378,84 @@ def banned_test(entries):
     return lambda channel_id, link: channel_id in keys or channel_key(link) in keys
 
 
+def bot_reason(subs: int, channel_views: int | None, seen: list, now: datetime) -> str | None:
+    """The first bot rule (owner, 2026-10-23) that a channel's uploads hit, by its name, else None. `seen`: top_video's
+    list; only uploads of MIN_DURATION or longer with a readable date count, judged at `now`. In this order:
+    H2 "купленные лайки" (any size): a video 3 days old or more with 1000+ views and likes over BOT_LIKES of them, or two
+    such videos with 100+ views (three for a channel under MIN_SUBS), or one with 10+ likes and twice as many likes as
+    views; videos with hidden likes are skipped. H3 "купленные просмотры" (any size): the videos 7 days old or more with
+    5000+ views and under BOT_COLD_LIKES of likes hold 20000+ views and BOT_COLD_SHARE of all the views listed.
+    H1 "мёртвые подписчики" (from MIN_SUBS subscribers only): 5+ videos 7 days old or more, the channel's views at most
+    twice the listed ones, the median old video under BOT_DEAD_SUBS of the subscribers and even the best of all under
+    BOT_DEAD_BEST times them."""
+    used = []  # (age in days, views, likes)
+    for _, _, published, views, likes, duration in seen:
+        when = utc(published)
+        if duration >= MIN_DURATION and when is not None:
+            used.append(((now - when).total_seconds() / 86400, views, likes))
+    liked = [(views, likes) for age, views, likes in used if age >= 3 and likes is not None]
+    if (any(views >= 1000 and likes / views > BOT_LIKES for views, likes in liked)
+            or sum(views >= 100 and likes / views > BOT_LIKES for views, likes in liked) >= (3 if subs < MIN_SUBS else 2)
+            or any(likes >= 10 and likes >= 2 * views for views, likes in liked)):
+        return "купленные лайки"
+    total = sum(views for _, views, _ in used)
+    cold = sum(views for age, views, likes in used if age >= 7 and views >= 5000 and likes is not None and likes / views < BOT_COLD_LIKES)
+    if cold >= 20000 and cold >= BOT_COLD_SHARE * total:
+        return "купленные просмотры"
+    old = [views for age, views, _ in used if age >= 7]
+    if (subs >= MIN_SUBS and len(old) >= 5 and channel_views is not None and channel_views <= 2 * total
+            and statistics.median(old) < BOT_DEAD_SUBS * subs and max(views for _, views, _ in used) < BOT_DEAD_BEST * subs):
+        return "мёртвые подписчики"
+    return None
+
+
+def bot_batch(trail: list, min_subs: int) -> bool:
+    """H4, a batch of subscribers: True when, at any measure of the last BOT_DAYS days before the channel's newest, the
+    subscribers grew by a batch against the newest measure at least 48 hours older, with hardly any views behind them.
+    `trail`: the channel's measures as (time, subscribers, channel views, long videos or None), oldest first. A batch: the
+    views and the long videos did not go down (an unknown count rules nothing out, unknown views rule the test out), the
+    gain is at least `min_subs` and 5 steps of YouTube's 3-digit rounding of the older count, and at least BOT_BATCH_SUBS
+    subscribers came per 100 new views."""
+    times = [at for at, *_ in trail]
+    for at, subs, views, videos in trail:
+        i = bisect_right(times, at - timedelta(hours=48)) - 1
+        if i < 0 or at < times[-1] - timedelta(days=BOT_DAYS):
+            continue
+        _, old_subs, old_views, old_videos = trail[i]
+        if views is None or old_views is None or views < old_views or (videos is not None and old_videos is not None and videos < old_videos):
+            continue
+        gain = subs - old_subs
+        if gain >= max(min_subs, 5 * 10 ** max(0, len(str(old_subs)) - 3)) and 100 * gain >= BOT_BATCH_SUBS * (views - old_views):
+            return True
+    return False
+
+
+def bot_ids(con: sqlite3.Connection, as_of: datetime) -> set[str]:
+    """The channels the bot rules keep off the tabs as of `as_of` (the newest run): those with a snapshot of the last
+    BOT_DAYS days that bot_reason flagged (`snapshots.bot`), and those whose snapshots show a batch of subscribers
+    (bot_batch, at least 50). One set for the tabs, the run's counts and the sync's status, so that they agree."""
+    # ponytail: a batch is judged against the channel's own newest snapshot, so one that no run checks any more stays hidden
+    flagged = {cid for (cid,) in con.execute("SELECT DISTINCT channel_id FROM snapshots WHERE bot IS NOT NULL AND run_at >= ?",
+                                              (stamp(as_of - timedelta(days=BOT_DAYS)),))}
+    trails = defaultdict(list)
+    for cid, run_at, subs, views, videos in con.execute(
+            "SELECT channel_id, run_at, subs, channel_views, videos FROM snapshots ORDER BY run_at"):
+        trails[cid].append((datetime.fromisoformat(run_at), subs, views, videos))
+    return flagged | {cid for cid, trail in trails.items() if bot_batch(trail, 50)}
+
+
 def left_out(s: dict, as_of: datetime | None = None) -> bool:
     """True for a channel whose latest snapshot `s` no channel tab shows (owner, 2026-10-16): more Shorts than
     SHORTS_PER_VIDEO per long video, or old with more subscribers than its top video has views (the "*"): its subscribers
     came from before, not from these videos. Old: created MAX_AGE_DAYS or more before `as_of` (the newest run of the
-    database), or before the run of `s` when that is later: a channel that no run checks again any more still ages. Also
-    fewer total views than MIN_VIEWS_PER_SUB per subscriber (owner, 2026-10-20): bought or bot subscribers. An unknown
-    count is no reason."""
+    database), or before the run of `s` when that is later: a channel that no run checks again any more still ages. Also a
+    channel that a bot rule caught (owner, 2026-10-23): the caller sets s["bot"] to True for the channels of bot_ids (or
+    to the rule that hit, for a small channel); a dict without it is no bot."""
     many_shorts = s["shorts"] is not None and s["videos"] is not None and s["shorts"] > SHORTS_PER_VIDEO * s["videos"]
     seen = datetime.fromisoformat(s["run_at"])
     old_subs = (is_old(datetime.fromisoformat(s["first_video_at"]), max(seen, as_of) if as_of else seen)
                 and s["top_views"] is not None and s["top_views"] < s["subs"])
-    views = s.get("channel_views")  # not every snapshot dict the callers build carries it
-    few_views = views is not None and views < MIN_VIEWS_PER_SUB * s["subs"]
-    return many_shorts or old_subs or few_views
+    return many_shorts or old_subs or bool(s.get("bot"))
 
 
 def small_sheet(con: sqlite3.Connection, is_banned) -> tuple:
@@ -3372,21 +3463,25 @@ def small_sheet(con: sqlite3.Connection, is_banned) -> tuple:
     (small_rising, against their own earlier measures) and that no rule puts out: not in small_out or snapshots, not banned,
     not left_out, and with a read of their long videos behind them (the only check of TA in the uploads, of a black-listed top
     title, of 270+ videos and of an old first video). Subscribers and channel views are the newest row's; the videos, the age
-    and the leader video come from the newest row that read the channel's long videos. Best Score first, then most
-    subscribers. No such channel: the header only."""
+    and the leader video come from the newest row that read the channel's long videos. A channel that a bot rule caught is
+    not on it: a row of the last BOT_DAYS days with a `bot`, or a batch of subscribers (bot_batch, 30) in its measures.
+    Best Score first, then most subscribers. No such channel: the header only."""
     newest = con.execute("SELECT MAX(run_at) FROM small").fetchone()[0]
     rows = []
     if newest:
         run_time = datetime.fromisoformat(newest)
         gone = {cid for (cid,) in con.execute("SELECT channel_id FROM small_out UNION SELECT channel_id FROM snapshots")}
-        trail, first, latest, deep = defaultdict(list), {}, {}, {}  # per channel: its measures, first run, newest row, newest row that read the videos
+        since = stamp(run_time - timedelta(days=BOT_DAYS))
+        trail, first, latest, deep, flagged = defaultdict(list), {}, {}, {}, set()  # per channel: its measures, first run, newest row, newest row that read the videos, bot rule seen lately
         for r in con.execute("SELECT * FROM small ORDER BY run_at"):
             cid = r["channel_id"]
-            trail[cid].append((datetime.fromisoformat(r["run_at"]), r["subs"], r["channel_views"]))
+            trail[cid].append((datetime.fromisoformat(r["run_at"]), r["subs"], r["channel_views"], r["videos"]))
             first.setdefault(cid, r["run_at"])
             latest[cid] = r
             if r["videos"] is not None:
                 deep[cid] = r
+            if r["bot"] and r["run_at"] >= since:
+                flagged.add(cid)
         for cid, r in latest.items():
             if r["run_at"] != newest or cid in gone or cid not in deep or is_banned(cid, r["url"]):
                 continue
@@ -3395,7 +3490,8 @@ def small_sheet(con: sqlite3.Connection, is_banned) -> tuple:
             age = small_age(r["created"], d["oldest_at"], run_time)
             growth = small_growth(trail[cid], run_time, subs, views, age)
             seen = {"run_at": newest, "first_video_at": r["created"], "shorts": d["shorts"], "videos": videos,
-                    "top_views": d["top_views"], "subs": subs, "channel_views": views}
+                    "top_views": d["top_views"], "subs": subs, "channel_views": views,
+                    "bot": cid in flagged or bot_batch(trail[cid], 30)}
             if not small_rising(growth) or left_out(seen):
                 continue
             leader = small_leader([(datetime.fromisoformat(at), *rest) for at, *rest in con.execute(
@@ -3476,6 +3572,9 @@ def build_sheets(db: Path, white_order=(), *, now: datetime | None = None, phras
                           *([*anomaly_row(s), ", ".join(str(n + 1) for n in s["tabs"])] for s in snapshots)]))
         latest = fill([dict(r) for r in con.execute(LATEST)])
         as_of = newest_run(con)
+        bots = bot_ids(con, as_of or now)
+        for s in latest:
+            s["bot"] = s["channel_id"] in bots  # the one set of the tabs, the run's counts and the sync's status
         kept = [s for s in latest if not is_banned(s["channel_id"], s["url"]) and not left_out(s, as_of)]  # fill() has sorted them
         tabs = [(ALL_TAB[1], ANOMALY_WIDTHS, [ANOMALY_HEAD, *map(anomaly_row, kept)]),
                 *((tab_name, ANOMALY_WIDTHS, [ANOMALY_HEAD, *(anomaly_row(s) for s in kept if n in s["tabs"])])
@@ -3505,9 +3604,11 @@ def tab_counts(con: sqlite3.Connection, run_at: str) -> list[int]:
     """How many snapshots of the run each of the ANOMALY_TABS shows: left_out's channels are on none."""
     run_time = datetime.fromisoformat(run_at)
     counts = [0] * len(ANOMALY_TABS)
-    columns = ("run_at", "first_video_at", "videos", "shorts", "top_views", "subs")
+    columns = ("run_at", "first_video_at", "videos", "shorts", "top_views", "subs", "channel_id")
+    bots = bot_ids(con, run_time)
     for row in con.execute("SELECT %s FROM snapshots WHERE run_at = ?" % ", ".join(columns), (run_at,)).fetchall():
         s = dict(zip(columns, row))
+        s["bot"] = s["channel_id"] in bots
         if not left_out(s):
             for n in tabs_of(datetime.fromisoformat(s["first_video_at"]), s["videos"], run_time):
                 counts[n] += 1
@@ -3554,7 +3655,8 @@ def measure_small(con: sqlite3.Connection, small: list[dict], found: set[str], r
     (one playlist call usually puts them out) before the young ones, the newest found first, then the rest (the longest
     unread first). A channel read less than HEAT_MIN_HOURS ago is left alone: a run that the cloud restarts would pay
     about 3 units again for nothing. A channel that does not fit, hits the black list of TA or has a black-listed top
-    title is put out (small_out) for good; the others get their video fields and the views of every upload
+    title is put out (small_out) for good; the others get their video fields and the bot rule that hit them (a bot is
+    kept, measured again and left off the tab, see small_sheet) and the views, likes and length of every upload
     (small_videos), one commit each. A refusal, or CRAWL_ERRORS_IN_A_ROW errors in a row, stop the reads (the rows
     stay); any other error skips the channel. Returns {"watched": measured, "rising": rising now, "deep": read}."""
     run_at = stamp(now)
@@ -3603,12 +3705,13 @@ def measure_small(con: sqlite3.Connection, small: list[dict], found: set[str], r
                 if why:
                     con.execute("INSERT OR REPLACE INTO small_out (channel_id, run_at, why) VALUES (?, ?, ?)", (cid, run_at, why))
                 else:
-                    con.execute("UPDATE small SET videos = ?, oldest_at = ?, shorts = ?, top_views = ?, top_published_at = ?"
+                    con.execute("UPDATE small SET videos = ?, oldest_at = ?, shorts = ?, top_views = ?, top_published_at = ?, bot = ?"
                                 " WHERE run_at = ? AND channel_id = ?",
                                 (result["videos"], result["oldest"], result["shorts"], top.get("views"), top.get("published_at"),
-                                 run_at, cid))
-                    con.executemany("INSERT OR REPLACE INTO small_videos (run_at, channel_id, video_id, title, published_at, views)"
-                                    " VALUES (?, ?, ?, ?, ?, ?)", [(run_at, cid, *video) for video in top["seen"]])
+                                 result["bot"], run_at, cid))
+                    con.executemany("INSERT OR REPLACE INTO small_videos (run_at, channel_id, video_id, title, published_at, views,"
+                                    " likes, duration) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                                    [(run_at, cid, *video) for video in top["seen"]])
             deep += not why
         except NETWORK_ERRORS as err:
             failed += 1
@@ -3825,6 +3928,8 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
         snapshots, stopped = [], set()
         ranks = {}
         failed_in_a_row = 0
+        previous = {cid: (views, videos) for cid, views, videos in con.execute(
+            "SELECT channel_id, channel_views, videos FROM (%s)" % LATEST)}  # what each channel's last snapshot says, for the log below
         for index, ch in enumerate(big, 1):
             try:
                 result = check_channel(ch, cutoff, ta, white)
@@ -3856,7 +3961,14 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
                 snapshots.append((stamp(now), cid, ch["url"], ch["subs"], stamp(ch["created"]), top["views"],
                                   top["title"], top["published_at"], source, white_title(white, result["white"]),
                                   result["videos"], result["oldest"], top.get("median"), ch.get("views"), top.get("likes"),
-                                  result["shorts"]))
+                                  result["shorts"], result["bot"]))
+                was, was_videos = previous.get(cid, (None, None))
+                views = ch.get("views")
+                # H5 (owner, 2026-10-23): the counter fell by 1 % or 500 while no long video is gone; YouTube takes bought views
+                # away. Only a log line: a place for it in the Sheet would be a new column, which the owner has not approved.
+                if (was is not None and views is not None and was - views >= max(500, was / 100)
+                        and not (was_videos is not None and result["videos"] < was_videos)):
+                    log.warning("Счётчик просмотров упал: %s, было %d, стало %d (YouTube снимает накрутку?)", ch["url"], was, views)
 
         for v in qualified.values():
             if v["channel_id"] in ta_channels:
@@ -3896,8 +4008,8 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
         with con:
             con.execute("INSERT INTO runs (run_at, complete) VALUES (?, ?)", (stamp(now), int(complete)))
             con.executemany("INSERT INTO snapshots (run_at, channel_id, url, subs, first_video_at, top_views, top_title,"
-                            " top_published_at, source, white, videos, oldest_at, median_views, channel_views, top_likes, shorts)"
-                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", snapshots)
+                            " top_published_at, source, white, videos, oldest_at, median_views, channel_views, top_likes, shorts, bot)"
+                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", snapshots)
             con.executemany("INSERT INTO funnel (" + ", ".join(FUNNEL_COLUMNS) + ") VALUES (" +
                             ", ".join("?" for _ in FUNNEL_COLUMNS) + ")", funnel)
             con.executemany("INSERT OR REPLACE INTO video_views (run_at, video_id, age, views, full) VALUES (?, ?, ?, ?, ?)",
@@ -4499,6 +4611,9 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
         stored = con.execute("SELECT DISTINCT channel_id, url FROM snapshots").fetchall()
         con.row_factory = sqlite3.Row
         latest, as_of = [dict(r) for r in con.execute(LATEST)], newest_run(con)
+        bots = bot_ids(con, as_of or now)
+        for s in latest:
+            s["bot"] = s["channel_id"] in bots  # the set build_sheets uses, so that the status agrees with the tabs
     channels = {channel_id for channel_id, _ in stored}
     if not channels:  # nothing to show, and the build below needs the tabs: never push an empty table over the Sheet
         raise SyncAlarm("в базе нет ни одного канала: выгружать нечего (база пуста или потеряла историю)")
