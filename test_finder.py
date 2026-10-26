@@ -5010,9 +5010,9 @@ class LinkCellTest(unittest.TestCase):
 
     def test_the_google_sheet_gets_a_formula_with_the_quotes_doubled_in_the_address_and_in_the_text(self):
         self.assertEqual(finder.sheets_cell(self.LINK),
-                         '=HYPERLINK("https://www.youtube.com/watch?v=V1","He said ""hi"" & <left>")')
+                         '=HYPERLINK("https://www.youtube.com/watch?v=V1";"He said ""hi"" & <left>")')
         self.assertEqual(finder.sheets_cell(self.LINK, "General"), finder.sheets_cell(self.LINK, "0.0"))
-        self.assertEqual(finder.sheets_cell(finder.Link('https://x.y/"q', "t")), '=HYPERLINK("https://x.y/""q","t")')
+        self.assertEqual(finder.sheets_cell(finder.Link('https://x.y/"q', "t")), '=HYPERLINK("https://x.y/""q";"t")')
         self.assertEqual(finder.sheets_cell(self.LINK, "@"), 'He said "hi" & <left>')  # a text column keeps what it is given, as ever
 
     def test_the_workbook_gets_the_formula_and_the_text_as_its_value(self):
@@ -5020,6 +5020,15 @@ class LinkCellTest(unittest.TestCase):
         self.assertEqual((cell.get("r"), cell.get("t")), ("B2", "str"))
         self.assertEqual(cell.find("f").text, 'HYPERLINK("https://www.youtube.com/watch?v=V1","He said ""hi"" & <left>")')
         self.assertEqual(cell.find("v").text, 'He said "hi" & <left>')
+
+    def test_the_sheet_splits_the_arguments_with_the_separator_of_its_locale_and_the_workbook_with_a_comma(self):
+        """The live Sheet is ru_RU: a "," there gave #ERROR!. The xlsx formula grammar is English whatever the locale."""
+        self.assertEqual(finder.SHEET_ARG_SEP, ";")
+        link = finder.Link("https://x.y/a", "t")
+        self.assertEqual(finder.sheets_cell(link), '=HYPERLINK("https://x.y/a";"t")')
+        self.assertEqual(ET.fromstring(finder.xlsx_cell("A1", link)).find("f").text, 'HYPERLINK("https://x.y/a","t")')
+        with mock.patch.object(finder, "SHEET_ARG_SEP", ","):  # the constant is the only place the Sheet's separator lives
+            self.assertEqual(finder.sheets_cell(link), '=HYPERLINK("https://x.y/a","t")')
 
     def test_a_link_survives_write_xlsx(self):
         with tempfile.TemporaryDirectory() as tmp:

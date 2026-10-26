@@ -128,6 +128,14 @@ class HelpTest(unittest.TestCase):
         self.assertEqual(finder.HELP_TITLES["small"], "До монеты")
         self.assertEqual(finder.TAB_GROUPS["small"], "small")
 
+    def test_the_help_of_the_date_added_says_a_channel_comes_to_the_tab_from_its_second_measure(self):
+        how = finder.COLUMN_HELP["small"]["Дата добавления"][1]
+        self.assertTrue(how.startswith("Дата первого прогона, где канал записан с подписчиками меньше 1000, ГГГГ-ММ-ДД."))
+        self.assertIn("Канал попадает на вкладку не раньше своего второго замера: рост меряется между замерами "
+                      "(прошлый замер старше %d часов)." % finder.HEAT_MIN_HOURS, how)
+        self.assertIn("Поэтому дата здесь всегда хотя бы на день раньше последнего прогона; каналы, найденные в последнем прогоне, "
+                      "считает строка «До монеты: новых в последнем прогоне» на вкладке «Синхронизация».", how)
+
     FOUR_RULES = ("купленные лайки", "купленные просмотры", "мёртвые подписчики", "подписчики пачкой")
 
     def test_the_help_of_the_views_per_subscriber_column_tells_the_four_bot_rules_with_their_numbers(self):

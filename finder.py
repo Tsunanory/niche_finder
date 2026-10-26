@@ -208,8 +208,8 @@ their long videos, in four tabs by age and by how many long videos they have, an
   when the Sheet cannot be read, nor when the Sheet holds a channel that the database does not know (a fresh or wrong
   database must not wipe it). Any fault is an alarm: the file `SYNC_ALARM` in the data folder (with the message) exists
   exactly while it lasts, `sync.log` gets an ERROR every cycle, and the last tab of the Sheet, «Синхронизация», tells the
-  state, the times, how many channels the base holds, the table shows, the four tabs show and the black list hides, and
-  whether a run is on. One instance per data folder (`sync.lock`); SIGTERM ends it cleanly. Every SYNC_UPDATE_EVERY (30
+  state, the times, how many channels the base holds, the table shows, the four tabs show and the black list hides, how
+  many small channels «До монеты» watches and how many of them are new, and whether a run is on. One instance per data folder (`sync.lock`); SIGTERM ends it cleanly. Every SYNC_UPDATE_EVERY (30
   minutes) it moves its own detached checkout to a newer origin/v2-table and restarts on it (code_update). Every run starts it
   beside itself (start_sync), so a machine that runs finder needs no other step for the Sheet to follow live.
 - It calls no LLM, only the YouTube Data API.
@@ -396,6 +396,7 @@ API_KEY: str | None = None  # set by main()
 SHEETS_URL: str | None = None  # the shared Google Sheet's Apps Script web app and its token: both optional, set by main()
 SHEETS_TOKEN: str | None = None
 SHEETS_TIMEOUT = 400  # seconds: longer than the 6 minutes after which Apps Script kills a run, so its answer, or its error page, always comes back
+SHEET_ARG_SEP = ";"  # the Google Sheet's locale is ru_RU: its formulas split arguments with ";" ("," as in the workbook gives #ERROR!)
 ANOMALY_TABS = (  # (key, name, most long videos, old): the Sheet finds a tab by its key, so people may rename it
     ("anomalies_1", "Аномалии 1", FEW_VIDEOS, False), ("anomalies_2", "Аномалии 2", MAX_VIDEOS - 1, False),
     ("anomalies_3", "Аномалии 3", FEW_VIDEOS, True), ("anomalies_4", "Аномалии 4", MAX_VIDEOS - 1, True))
@@ -600,8 +601,9 @@ class Link(NamedTuple):
     url: str
     text: str
 
-    def formula(self) -> str:
-        return 'HYPERLINK("%s","%s")' % (self.url.replace('"', '""'), self.text.replace('"', '""'))
+    def formula(self, sep: str = ",") -> str:
+        """The formula text; the workbook's grammar is English (","), the Google Sheet's is its locale's (SHEET_ARG_SEP)."""
+        return 'HYPERLINK("%s"%s"%s")' % (self.url.replace('"', '""'), sep, self.text.replace('"', '""'))
 
 
 def xlsx_cell(ref: str, value) -> str:
@@ -683,7 +685,7 @@ def sheets_cell(value, pattern="General"):
     if value is None:
         return ""
     if isinstance(value, Link):
-        return value.text if pattern == "@" else "=" + value.formula()
+        return value.text if pattern == "@" else "=" + value.formula(SHEET_ARG_SEP)
     if isinstance(value, str) and pattern != "@":
         if value.startswith("https://"):
             return '=HYPERLINK("%s")' % value.replace('"', '""')
@@ -1004,7 +1006,10 @@ COLUMN_HELP = {
         ),
         "Дата добавления": (
             "Когда канал впервые попал в наблюдение.",
-            "Дата первого прогона, где канал записан с подписчиками меньше 1000, ГГГГ-ММ-ДД.",
+            "Дата первого прогона, где канал записан с подписчиками меньше 1000, ГГГГ-ММ-ДД. Канал попадает на вкладку не раньше "
+            "своего второго замера: рост меряется между замерами (прошлый замер старше %d часов). Поэтому дата здесь всегда хотя бы "
+            "на день раньше последнего прогона; каналы, найденные в последнем прогоне, считает строка «До монеты: новых в "
+            "последнем прогоне» на вкладке «Синхронизация»." % HEAT_MIN_HOURS,
             "Всегда заполнено.",
         ),
     },
@@ -1373,9 +1378,10 @@ COLUMN_HELP = {
     "sync": {
         "Что": (
             "Название строки: что именно сообщает синхронизация.",
-            "Десять строк по порядку: Состояние, Проверено, Последняя удачная выгрузка, Каналов в базе, Каналов в таблице, "
+            "Двенадцать строк по порядку: Состояние, Проверено, Последняя удачная выгрузка, Каналов в базе, Каналов в таблице, "
             "Из них на вкладках «Аномалии 1–4», В чёрном списке каналов (не показаны), Отсеяны правилами: шортсы, старые со «*», "
-            "накрутка (не показаны), Прогон, Следующая отметка не позже.",
+            "накрутка (не показаны), До монеты: каналов под наблюдением, До монеты: новых в последнем прогоне (на вкладке не "
+            "раньше следующего), Прогон, Следующая отметка не позже.",
             "Всегда заполнено.",
         ),
         "Значение": (
@@ -1386,7 +1392,12 @@ COLUMN_HELP = {
             "подошло правилам хотя бы одной из четырёх вкладок. В чёрном списке каналов (не показаны): каналы из базы, которых в "
             "таблице нет по решению владельца. Отсеяны правилами: каналы из базы, у которых Shorts больше, чем видео, или старые "
             "со «*», или с накруткой: купленные лайки, купленные просмотры, мёртвые подписчики или подписчики пачкой (см. "
-            "«Просмотров на подписчика» на вкладке «До монеты»); канал из чёрного списка считается только там. Прогон: идёт ли сейчас поиск (finder.py или run_all.py). Следующая отметка не позже: к этому времени "
+            "«Просмотров на подписчика» на вкладке «До монеты»); канал из чёрного списка считается только там. "
+            "До монеты: каналов под наблюдением: сколько каналов меньше чем с 1000 подписчиков замерено в последнем прогоне "
+            "(их перемеряют каждый прогон; на вкладку «До монеты» из них попадают те, что резко растут). "
+            "До монеты: новых в последнем прогоне (на вкладке не раньше следующего): сколько из них записано в последнем прогоне впервые; "
+            "рост меряется между замерами, поэтому на вкладке такой канал появится не раньше следующего прогона. "
+            "Прогон: идёт ли сейчас поиск (finder.py или run_all.py). Следующая отметка не позже: к этому времени "
             "синхронизация должна обновить вкладку снова; если время прошло, она остановилась. Времена: ГГГГ-ММ-ДД чч:мм и сдвиг от "
             "UTC (+0700) по часам компьютера, где она работает.",
             "Пусто у «Последней удачной выгрузки», пока не было ни одной.",
@@ -4559,6 +4570,8 @@ def sync_status_sheet(state: dict) -> tuple:
             ["Из них на вкладках «Аномалии 1–4»", number("channels_in_tabs")],
             ["В чёрном списке каналов (не показаны)", number("banned")],
             ["Отсеяны правилами: шортсы, старые со «*», накрутка (не показаны)", number("left_out")],
+            ["До монеты: каналов под наблюдением", number("small_watched")],
+            ["До монеты: новых в последнем прогоне (на вкладке не раньше следующего)", number("small_new")],
             ["Прогон", "идёт" if state.get("finder_running") else "не идёт"],
             ["Следующая отметка не позже", when(state.get("next_expected_by"))]]
     return SYNC_TAB, SYNC_WIDTHS, rows
@@ -4677,6 +4690,11 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
         bots = bot_ids(con)
         for s in latest:
             s["bot"] = judged_bot(s, bots)  # the set build_sheets uses, so that the status agrees with the tabs
+        small_watched, small_new = con.execute(  # the channels of the newest run of `small`, and those it saw for the first time
+            "SELECT COALESCE(SUM(seen_last = newest), 0), COALESCE(SUM(seen_first = newest), 0) FROM"
+            " (SELECT MIN(run_at) AS seen_first, MAX(run_at) AS seen_last, (SELECT MAX(run_at) FROM small) AS newest"
+            " FROM small GROUP BY channel_id)"
+        ).fetchone()
     channels = {channel_id for channel_id, _ in stored}
     if not channels:  # nothing to show, and the build below needs the tabs: never push an empty table over the Sheet
         raise SyncAlarm("в базе нет ни одного канала: выгружать нечего (база пуста или потеряла историю)")
@@ -4699,6 +4717,7 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
     new.update(channels_in_db=len(channels), channels_in_sheet=len(payload[ALL_TAB[1]]),
                channels_in_tabs=len(set().union(*(links for name, links in payload.items() if name != ALL_TAB[1]))),
                banned=banned_count,  # ponytail: over every url a channel ever had, while the tabs ban by the latest one
+               small_watched=small_watched, small_new=small_new,
                left_out=sum(left_out(s, as_of) and not banned(s["channel_id"], s["url"]) for s in latest))  # a banned one counts there only
     def read():
         """read_sheet; an unreadable Sheet is a SyncSkip until SYNC_READ_STRIKES cycles in a row could not read it."""
@@ -4794,7 +4813,8 @@ def sync_cycle(folder: Path, now: datetime | None = None) -> bool:
     the Sheet id and the script address the record is about: another target drops tab_hashes and dirty, so every tab is
     written to the new Sheet), channels_in_db (channels with a snapshot), channels_in_sheet (rows of «Все каналы»),
     channels_in_tabs (of them, those on «Аномалии 1–4»), banned (channels of the base on the black list of channels, not
-    shown), finder_running, next_expected_by, and
+    shown), small_watched and small_new (the small channels measured in the newest run of `small`, and those of them seen
+    there for the first time), finder_running, next_expected_by, and
     status_sent and status_at, the verdict and the time the Sheet's status tab last got. The file SYNC_ALARM (with the message) exists exactly while the state is ALARM;
     every cycle in alarm logs an ERROR. After the check the status tab is written alone ("keep" for every other tab:
     nothing else is rewritten, the order stays) when a data tab was written, the verdict (state, message, whether a run is

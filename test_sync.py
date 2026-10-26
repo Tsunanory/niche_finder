@@ -32,6 +32,8 @@ AGE = finder.ANOMALY_HEAD.index("Возраст (дни)")
 ADDED = finder.ANOMALY_HEAD.index("Дата добавления")
 ALL = "Все каналы"  # the tab of every channel ever found (T8); written out here, not taken from finder, so a rename there fails a test
 SMALL = "До монеты"  # the Sheet's first tab: small channels that start growing sharply
+SMALL_WATCHED = "До монеты: каналов под наблюдением"  # rows of the status tab
+SMALL_NEW = "До монеты: новых в последнем прогоне (на вкладке не раньше следующего)"
 
 
 def cid(letter):
@@ -267,6 +269,13 @@ class AllChannelsTabTest(unittest.TestCase):
         self.assertIn("SHORTS_PER_VIDEO", finder.COLUMN_HELP["help"]["Вкладка"][1])
         self.assertIn("Отсеяны правилами: шортсы, старые со «*», накрутка (не показаны)", finder.COLUMN_HELP["sync"]["Что"][1])
         self.assertIn("left_out", finder.__doc__)
+
+    def test_the_help_of_the_status_tab_names_the_two_rows_of_the_small_channels(self):
+        what, value = finder.COLUMN_HELP["sync"]["Что"][1], finder.COLUMN_HELP["sync"]["Значение"][1]
+        self.assertIn("Двенадцать строк по порядку", what)
+        self.assertEqual(what.count(SMALL_WATCHED) + what.count(SMALL_NEW), 2)
+        self.assertIn(SMALL_WATCHED + ": сколько каналов меньше чем с 1000 подписчиков", value)
+        self.assertIn(SMALL_NEW + ": сколько из них записано в последнем прогоне впервые", value)
 
     def test_the_help_says_what_each_kind_of_tab_holds(self):
         everything = " ".join(finder.COLUMN_HELP["anomalies"]["Всего видео"])
@@ -1126,7 +1135,7 @@ class SyncOkTest(SyncCase):
         self.assertEqual([r[0] for r in sync["rows"][1:]],
                          ["Состояние", "Проверено", "Последняя удачная выгрузка", "Каналов в базе", "Каналов в таблице",
                           "Из них на вкладках «Аномалии 1–4»", "В чёрном списке каналов (не показаны)",
-                          "Отсеяны правилами: шортсы, старые со «*», накрутка (не показаны)", "Прогон",
+                          "Отсеяны правилами: шортсы, старые со «*», накрутка (не показаны)", SMALL_WATCHED, SMALL_NEW, "Прогон",
                           "Следующая отметка не позже"])
         self.assertEqual(len(sync["notes"]), 2)
         self.assertTrue(all(len(r) == 2 for r in sync["rows"]))
@@ -1308,6 +1317,29 @@ class SyncOkTest(SyncCase):
         self.assertTrue(self.cycle())
         state = self.state()
         self.assertEqual((state["channels_in_db"], state["channels_in_sheet"], state["left_out"]), (3, 2, 1))
+
+    def add_small(self, at, *letters):
+        """One `small` row per channel in the run `at` (a measure of a channel under 1000 subscribers)."""
+        with closing(sqlite3.connect(self.folder / "finder.db")) as con, con:
+            for letter in letters:
+                con.execute("INSERT INTO small (run_at, channel_id, url, subs, created) VALUES (?, ?, ?, 500, ?)",
+                            (finder.stamp(at), cid("s" + letter), url("s" + letter), finder.stamp(at - timedelta(days=5))))
+
+    def test_the_status_counts_the_small_channels_of_the_newest_run_and_those_seen_first_there(self):
+        self.add_small(NOW - timedelta(days=2), "9")                       # measured once, not since: watched no more, not new
+        self.add_small(NOW - timedelta(days=1), "1", "2", "5")             # 5 is not measured again either
+        self.add_small(NOW - timedelta(minutes=30), "1", "2", "3")         # the newest run: 3 channels, 1 and 2 seen before, 3 new
+        self.assertTrue(self.cycle())
+        state = self.state()
+        self.assertEqual((state["small_watched"], state["small_new"]), (3, 1))
+        status = status_of(self.sheet.calls[-1])
+        self.assertEqual((status[SMALL_WATCHED], status[SMALL_NEW]), ("3", "1"))
+
+    def test_the_status_counts_no_small_channels_of_a_database_that_has_none(self):
+        self.assertTrue(self.cycle())
+        self.assertEqual((self.state()["small_watched"], self.state()["small_new"]), (0, 0))
+        status = status_of(self.sheet.calls[-1])
+        self.assertEqual((status[SMALL_WATCHED], status[SMALL_NEW]), ("0", "0"))
 
     def test_a_flag_does_not_expire_with_the_clock_of_the_cycle(self):
         self.add_channels("M", bot="купленные просмотры")  # the run that flagged it is the newest one
@@ -2110,7 +2142,7 @@ class ScriptReadTest(unittest.TestCase):
     def test_read_sheet_counts_small_rows(self):
         """«До монеты» holds channels that have no snapshot: its rows are counted like those of «Фразы», its links are never
         read (lost_history would call them lost), and a link column is not demanded of it."""
-        small = [["Score", "Ссылка на канал"], ["9", '=HYPERLINK("https://www.youtube.com/@S","x")'], ["", ""], ["8", "https://www.youtube.com/@T"]]
+        small = [["Score", "Ссылка на канал"], ["9", '=HYPERLINK("https://www.youtube.com/@S";"x")'], ["", ""], ["8", "https://www.youtube.com/@T"]]
         (links, rows), _, exports = self.read(json.dumps({"small": small, "all": [["Ссылка на канал"], ["https://www.youtube.com/@z"]]}).encode())
         self.assertEqual((rows[SMALL], exports), (3, []))
         self.assertNotIn(SMALL, links)
