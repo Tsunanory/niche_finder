@@ -1,12 +1,15 @@
 """How the crawl ends (D4): it goes on until the day's units are gone. No limit of time, of units or of dry channels;
 the day's units gone is a normal end (no ERROR); Ctrl-C and a file named `stop` end it gracefully."""
+import importlib.util
 import io
 import json
 import logging
 import signal
+import tempfile
 import unittest
 import urllib.parse
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest import mock
 
 import finder
@@ -29,6 +32,32 @@ class UnitsGoneTest(unittest.TestCase):
         for err, expected in cases:
             with self.subTest(code=getattr(err, "code", None), reason=finder.error_reason(err)):
                 self.assertEqual(finder.units_gone(err), expected)
+
+
+class CloudWatchdogTest(unittest.TestCase):
+    """cloud/ensure_finder.py restarts a run that is gone unless the day's units are: the crawl's normal end on them
+    (no ERROR) must count as much as a loud refusal, or the watchdog restarts a finished run and it dies on a 403."""
+
+    def test_the_crawls_end_on_the_days_units_is_done_and_nothing_else_of_the_crawl_is(self):
+        spec = importlib.util.spec_from_file_location("ensure_finder", Path(finder.__file__).with_name("cloud") / "ensure_finder.py")
+        ensure = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ensure)
+        at = lambda day, hour: "2026-10-%02d %02d:06:00,000 ИНФО " % (day, hour)
+        units_gone = CRAWL_DONE % (400, 2, 0, UNITS_GONE % "quotaExceeded defaultPerDayPerProject")
+        refusal = ("Отказ API: channels: HTTP 403, quotaExceeded defaultPerDayPerProject; до отказа запросов: поисковых 0, "
+                   "остальных 0; пауза 0 с. Лимит в сутки: квота на сегодня израсходована, продолжайте завтра")
+        cases = [(at(25, 16) + units_gone, True),
+                 (at(25, 16) + refusal, True),  # as before
+                 (at(25, 6) + units_gone, False),  # the day before: the quota day began at 07:00 UTC (midnight PDT)
+                 (at(25, 16) + CRAWL_DONE % (400, 2, 0, QUEUE_EMPTY), False),
+                 (at(25, 16) + CRAWL_DONE % (400, 2, 5, "5 ошибок подряд (backendError)"), False)]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(ensure, "now", return_value=datetime(2026, 10, 25, 16, 13, tzinfo=timezone.utc)):
+            ensure.RUN = Path(tmp)
+            for line, done in cases:
+                with self.subTest(line=line):
+                    (ensure.RUN / "finder.log").write_text(line + "\n", encoding="utf-8")
+                    self.assertEqual(ensure.depleted(), done)
 
 
 class CrawlStopsTest(tf.RunCase):

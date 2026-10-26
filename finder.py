@@ -121,7 +121,8 @@ their long videos, in four tabs by age and by how many long videos they have, an
   finishes as usual (workbook, Sheet); what it left in the queue waits in `crawled` for the next run.
 - Loud refusals: a 429 or a quota error from the API is logged as an ERROR at once, naming the limit that refused
   (per minute: raise PAUSE; per day: the day's quota is spent), and repeated at the very end of the run; the crawl's
-  403 quotaExceeded is its normal end and is not one of them. When none
+  403 quotaExceeded is its normal end and is not one of them. A run that the day's units cut outside the crawl (the
+  cloud watchdog may start one after the crawl spent them) ends with one WARNING line, no traceback. When none
   of the long-video playlists could be read and 5 or more were missing, that is an ERROR too: YouTube may have dropped
   them.
 - Black list of TA (countries, languages and words of India, Pakistan, Indonesia, the Philippines and Nigeria): a
@@ -5024,6 +5025,9 @@ def main(argv=()) -> None:
             sys.exit(1)
     except Exception as err:
         log_spend()  # a run that failed has spent quota too
+        if units_gone(err):  # e.g. the cloud watchdog started a run after the crawl spent them: the refusal said it all
+            log.warning("Единицы на сутки кончились (%s): запуск окончен, остальное сделает следующий", error_reason(err))
+            sys.exit(1)
         # the traceback only shows "HTTP Error 403: Forbidden"; error_reason() has the API's reason
         log.exception("Посмотрите причину ниже: запуск не удался (%s)", error_reason(err))
         sys.exit(1)

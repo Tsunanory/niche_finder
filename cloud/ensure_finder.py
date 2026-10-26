@@ -2,8 +2,9 @@
 
 `python3 ensure_finder.py` checks once; `--watch N` keeps checking every 20 s for N seconds (for the guardian agent).
 Prints one status word per check: ALIVE (running), STARTED (was dead, restarted), DONE (a non-search per-day refusal
-was logged this quota day: nothing left to spend), NOENV (.env missing), CRASHLOOP (died again within 10 minutes of
-a restart: not restarted, look at run_all.out), PAUSED (file cron_probe/PAUSED exists: never started).
+or the crawl's end on the day's units was logged this quota day: nothing left to spend), NOENV (.env missing),
+CRASHLOOP (died again within 10 minutes of a restart: not restarted, look at run_all.out), PAUSED (file
+cron_probe/PAUSED exists: never started).
 """
 import datetime as dt
 import fcntl
@@ -19,7 +20,8 @@ RUN = Path("/home/user/niche_finder_run")
 RUNNER = Path(__file__).resolve().with_name("run_all.py")
 PROBE = Path("/home/user/cron_probe")
 LOG = PROBE / "guardian.log"
-REFUSED = re.compile(r"Отказ API: (?!search:)\w+: HTTP \d+.*(Лимит в сутки|quota)", re.I)
+# a per-day refusal outside the search, or the crawl's normal end on the day's units (finder.py logs no ERROR for it)
+REFUSED = re.compile(r"Отказ API: (?!search:)\w+: HTTP \d+.*(Лимит в сутки|quota)|остановка: единицы за сутки кончились", re.I)
 
 
 def now() -> dt.datetime:

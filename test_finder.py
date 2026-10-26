@@ -64,6 +64,7 @@ ALL_NAME, ALL_KEY = "Все каналы", "all"  # the tab of every channel fou
 NO_OP_STATS = {"keywords": 0, "skipped_keywords": 0, "videos": 0, "qualified": 0, "channels": 0, "anomalies": 0,
                "new": 0, "crawled": 0, "quota_hit": True, "stale": False, "table": False, "recent": False,
                "idle": False, "tabs": [0, 0, 0, 0], "banned": 0, "small": {}}
+UNITS_GONE_END = "Единицы на сутки кончились (%s): запуск окончен, остальное сделает следующий"
 QUOTA_INFO = "Ничего делать не нужно: квота поиска на сегодня уже израсходована (%s), новых данных нет"
 RECENT_INFO = "Ничего делать не нужно: полный поиск уже был %.1f ч назад, следующий не раньше чем через %d ч после него"
 SEARCH_STOPPED = "Ничего делать не нужно: поиск остановлен на фразе %d из %d (%s), продолжаю с найденным: видео %d"
@@ -6132,6 +6133,20 @@ class MainTest(unittest.TestCase):
             records = self.main_exits(level="INFO")  # the exit code is still 1
         self.assertEqual(records, [(logging.INFO, COUNTER_INFO % (2, 4)),
                                    (logging.ERROR, "Посмотрите причину ниже: запуск не удался (backendError)")])
+
+    def test_a_run_refused_for_the_days_units_ends_in_one_line_without_a_traceback(self):
+        """The cloud watchdog may start a run after the crawl spent the day's units: the refusal line says it all."""
+        for limit, traceback in (("defaultPerDayPerProject", False), (None, False), ("DefaultPerMinutePerProject", True)):
+            with self.subTest(limit=limit), \
+                    mock.patch.object(finder, "run", side_effect=http_error(403, "quotaExceeded", limit)), \
+                    self.assertLogs("finder", level="INFO") as logs, self.assertRaises(SystemExit) as raised:
+                finder.main()
+            reason = finder.error_reason(http_error(403, "quotaExceeded", limit))
+            last = ((logging.ERROR, "Посмотрите причину ниже: запуск не удался (%s)" % reason) if traceback
+                    else (logging.WARNING, UNITS_GONE_END % reason))
+            self.assertEqual(raised.exception.code, 1)
+            self.assertEqual([(r.levelno, r.getMessage()) for r in logs.records], [(logging.INFO, COUNTER_INFO % (0, 0)), last])
+            self.assertEqual(bool(logs.records[-1].exc_info), traceback)
 
     def test_the_refusals_of_the_run_are_the_last_lines_of_a_run_and_come_right_after_the_spend_line_on_every_exit(self):
         finder.REFUSALS.extend(["search: HTTP 429, rateLimitExceeded defaultSearchListPerDayPerProject; "
