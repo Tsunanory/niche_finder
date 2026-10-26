@@ -32,6 +32,7 @@ AGE = finder.ANOMALY_HEAD.index("Возраст (дни)")
 ADDED = finder.ANOMALY_HEAD.index("Дата добавления")
 ALL = "Все каналы"  # the tab of every channel ever found (T8); written out here, not taken from finder, so a rename there fails a test
 SMALL = "До монеты"  # the Sheet's first tab: small channels that start growing sharply
+BOTS = "Стали ботами"  # the tab after «Справка»: channels that were clean and got caught by a bot rule
 SMALL_WATCHED = "До монеты: каналов под наблюдением"  # rows of the status tab
 SMALL_NEW = "До монеты: новых в последнем прогоне (на вкладке не раньше следующего)"
 
@@ -131,7 +132,7 @@ class FullTableTest(unittest.TestCase):
     def test_the_run_sheets_are_unchanged_and_the_tabs_are_not_limited_by_max_run_sheets(self):
         with mock.patch.object(finder, "MAX_RUN_SHEETS", 1):
             sheets, tabs = self.tabs()
-        runs = sheets[8:-1]
+        runs = sheets[8:-2]  # then «Стали ботами» and «Справка»
         self.assertEqual([name for name, _, _ in runs], [finder.label(finder.stamp(self.third))])
         self.assertEqual(urls_of(runs[0][2]), sorted([url("C"), url("D")]))  # that run's own channels only
         self.assertEqual(len(tabs[0]) - 1, 3)
@@ -201,6 +202,19 @@ class AllChannelsTabTest(unittest.TestCase):
                 con.execute("DROP TABLE " + table)
         self.assertEqual(self.sheets()[7], ("До монеты", finder.SMALL_WIDTHS, [finder.SMALL_HEAD]))  # build_sheets creates them
 
+    def test_the_bots_tab_stands_right_before_the_help_and_is_header_only_while_no_channel_turned_bot(self):
+        sheets = self.sheets()
+        self.assertEqual([name for name, _, _ in sheets[-2:]], ["Стали ботами", finder.HELP_TAB])
+        self.assertEqual(sheets[-2], ("Стали ботами", finder.BOTS_WIDTHS, [finder.BOTS_HEAD]))
+
+    def test_a_channel_that_was_clean_and_got_caught_is_on_the_bots_tab_and_on_no_other(self):
+        make_db(self.db, (self.first, "R", {"bot": "", "views": 50_000}), (self.second, "R", {"bot": "купленные лайки"}))
+        for banned, rows in (([], [[url("R"), finder.label(finder.stamp(self.first))[:10], finder.label(finder.stamp(self.second))[:10],
+                                    "купленные лайки", 2500, 2500]]), ([cid("R")], [])):
+            sheets = self.sheets(banned=banned)
+            self.assertEqual(sheets[-2][2], [finder.BOTS_HEAD, *rows])
+            self.assertNotIn(url("R"), urls_of(sheets[2][2]))   # the bot is hidden from every tab, the bots tab keeps its history
+
     def test_a_channel_that_fits_none_of_the_four_tabs_is_on_it(self):
         sheets = self.sheets()
         self.assertEqual(urls_of(sheets[2][2]), sorted(url(letter) for letter in "ABLNO"))
@@ -255,6 +269,15 @@ class AllChannelsTabTest(unittest.TestCase):
         self.assertEqual((bodies[0]["key"], bodies[0]["name"], bodies[0]["mode"]), ("small", "До монеты", "replace"))
         self.assertEqual(bodies[0]["rows"], [finder.SMALL_HEAD])  # no small channel rises: the header only, so the owner sees the tab from day one
 
+    def test_bodies_bots_last_after_the_help_even_without_rows(self):
+        bodies = finder.sheet_bodies(self.sheets())
+        self.assertEqual((bodies[-2]["key"], bodies[-1]["key"], bodies[-1]["name"], bodies[-1]["mode"]),
+                         ("help", "bots", "Стали ботами", "replace"))
+        self.assertEqual(finder.SHEET_TABS[-2:], (("help", "Справка"), ("bots", "Стали ботами")))  # the status tab comes after them
+        self.assertEqual(bodies[-1]["rows"], [finder.BOTS_HEAD])  # no channel turned bot: the header only, so the owner sees the tab from day one
+        self.assertEqual((bodies[-1]["widths"], bodies[-1]["formats"], len(bodies[-1]["notes"])),
+                         ([45, 16, 16, 40, 14, 14], ["General", "@", "@", "@", "#,##0", "#,##0"], 6))
+
     def test_its_columns_are_the_columns_of_the_four_tabs_and_it_shares_their_help(self):
         config = json.loads((REPO / "sheet_columns.json").read_text(encoding="utf-8"))["tabs"]
         self.assertEqual(config["all"], config["anomalies_1"])
@@ -265,9 +288,10 @@ class AllChannelsTabTest(unittest.TestCase):
 
     def test_the_help_tells_the_owners_rules(self):
         self.assertIn("SHORTS_PER_VIDEO", " ".join(finder.COLUMN_HELP["anomalies"]["Всего видео"]))
-        self.assertIn("90", finder.COLUMN_HELP["anomalies"]["*"][1])
+        self.assertIn("в любом возрасте", finder.COLUMN_HELP["anomalies"]["*"][1])
+        self.assertIn("26.10.2026", finder.COLUMN_HELP["anomalies"]["*"][1])
         self.assertIn("SHORTS_PER_VIDEO", finder.COLUMN_HELP["help"]["Вкладка"][1])
-        self.assertIn("Отсеяны правилами: шортсы, старые со «*», накрутка (не показаны)", finder.COLUMN_HELP["sync"]["Что"][1])
+        self.assertIn("Отсеяны правилами: шортсы, «*», накрутка (не показаны)", finder.COLUMN_HELP["sync"]["Что"][1])
         self.assertIn("left_out", finder.__doc__)
 
     def test_the_help_of_the_status_tab_names_the_two_rows_of_the_small_channels(self):
@@ -294,8 +318,9 @@ class AllChannelsTabTest(unittest.TestCase):
 
 
 class LeftOutTest(unittest.TestCase):
-    """The owner's rules of 2026-10-16: a channel with more Shorts than long videos, and an old channel (created 90 or more
-    days ago) with more subscribers than its top video has views (the "*"), are on no channel tab; the run sheets keep them."""
+    """The owner's rules of 2026-10-16 and 2026-10-26: a channel with more Shorts than long videos, one with more subscribers
+    than its top video has views (the "*", at any age), and one with under 10 views a subscriber are on no channel tab; the run
+    sheets keep them."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -309,31 +334,34 @@ class LeftOutTest(unittest.TestCase):
         tabs = {name: set(urls_of(rows)) for name, _, rows in sheets[2:7]}
         return tabs, set(urls_of(sheets[8][2]))
 
-    def test_an_old_channel_with_the_star_is_on_no_tab_but_stays_on_its_run_sheet(self):
+    def test_a_channel_with_the_star_is_on_no_tab_but_stays_on_its_run_sheet(self):
         tabs, run = self.shown((NOW, "S", {"old": True, "subs": 5000, "top": 4999}),  # more subscribers than top views
-                               (NOW, "K", {"old": True, "subs": 5000, "top": 5000}))  # as many: no star, it stays
+                               (NOW, "K", {"old": True, "subs": 5000, "top": 5000}),  # as many: no star, it stays
+                               (NOW, "Y", {"age": 10, "subs": 5000, "top": 4999}))    # young with the star: out since 2026-10-26
         self.assertEqual(tabs[ALL], {url("K")})
         self.assertEqual(tabs["Аномалии 3"], {url("K")})
         self.assertEqual(tabs["Аномалии 4"], {url("K")})
-        self.assertEqual(run, {url("S"), url("K")})
+        self.assertEqual(tabs["Аномалии 1"], set())
+        self.assertEqual(run, {url("S"), url("K"), url("Y")})
 
-    def test_a_young_channel_with_the_star_stays(self):
-        tabs, _ = self.shown((NOW, "Y", {"age": 89, "subs": 5000, "top": 100}))
-        self.assertEqual(tabs[ALL], {url("Y")})
-        self.assertEqual(tabs["Аномалии 1"], {url("Y")})
+    def test_the_star_hides_a_channel_at_any_age_even_the_day_before_it_is_old(self):
+        tabs, _ = self.shown((NOW, "Y", {"age": 89, "subs": 5000, "top": 100}), (NOW, "Z", {"created": 90, "subs": 5000, "top": 100}),
+                             (NOW, "K", {}))
+        self.assertEqual(tabs[ALL], {url("K")})
 
-    def test_old_is_counted_at_the_newest_run_so_a_channel_no_run_checks_again_still_ages(self):
-        """Z was 85 days old at its last check, 10 days before the newest run: 95 then, so old, and out."""
-        tabs, _ = self.shown((NOW - timedelta(days=10), "Z", {"age": 85, "subs": 5000, "top": 100}),
-                             (NOW - timedelta(days=10), "W", {"age": 79, "subs": 5000, "top": 100}),  # 89 at the newest run
-                             (NOW, "K", {}))  # the newest run
+    def test_a_snapshot_with_a_star_is_out_whatever_the_newest_run_is(self):
+        """The age no longer matters, so neither does the newest run: Z was starred 10 days before it."""
+        tabs, _ = self.shown((NOW - timedelta(days=10), "Z", {"age": 5, "subs": 5000, "top": 100}),
+                             (NOW - timedelta(days=10), "W", {"age": 5, "subs": 5000, "top": 5000}), (NOW, "K", {}))
         self.assertEqual(tabs[ALL], {url("W"), url("K")})
 
-    def test_without_a_later_run_the_age_is_the_snapshots_own(self):
-        tabs, _ = self.shown((NOW - timedelta(days=10), "Z", {"age": 85, "subs": 5000, "top": 100}),
-                             (NOW - timedelta(days=10), "Q", {"created": 90, "subs": 5000, "top": 100}))
-        self.assertEqual(tabs[ALL], {url("Z")})
-        self.assertEqual(tabs["Аномалии 1"], {url("Z")})
+    def test_under_10_views_a_subscriber_is_on_no_tab_whatever_the_verdict(self):
+        tabs, run = self.shown((NOW, "N", {"subs": 5000, "views": 49_999, "bot": ""}),        # 9.99 a subscriber, judged clean: out
+                               (NOW, "K", {"subs": 5000, "views": 50_000, "bot": ""}),        # exactly 10: stays
+                               (NOW, "U", {"subs": 5000, "views": None, "bot": ""}),          # unknown count: no reason
+                               (NOW, "B", {"subs": 5000, "views": 5_000_000, "bot": "купленные лайки"}))
+        self.assertEqual(tabs[ALL], {url("K"), url("U")})
+        self.assertEqual(run, {url(letter) for letter in "NKUB"})
 
     def test_a_channel_without_top_views_has_no_star_and_stays(self):
         tabs, _ = self.shown((NOW, "N", {"old": True, "subs": 5000, "top": None}))
@@ -1135,7 +1163,7 @@ class SyncOkTest(SyncCase):
         self.assertEqual([r[0] for r in sync["rows"][1:]],
                          ["Состояние", "Проверено", "Последняя удачная выгрузка", "Каналов в базе", "Каналов в таблице",
                           "Из них на вкладках «Аномалии 1–4»", "В чёрном списке каналов (не показаны)",
-                          "Отсеяны правилами: шортсы, старые со «*», накрутка (не показаны)", SMALL_WATCHED, SMALL_NEW, "Прогон",
+                          "Отсеяны правилами: шортсы, «*», накрутка (не показаны)", SMALL_WATCHED, SMALL_NEW, "Прогон",
                           "Следующая отметка не позже"])
         self.assertEqual(len(sync["notes"]), 2)
         self.assertTrue(all(len(r) == 2 for r in sync["rows"]))
@@ -1250,7 +1278,7 @@ class SyncOkTest(SyncCase):
                               " subs INTEGER NOT NULL, first_video_at TEXT NOT NULL, top_views INTEGER, top_title TEXT,"
                               " top_published_at TEXT, source TEXT, white TEXT, PRIMARY KEY (run_at, channel_id));")
             con.execute("INSERT INTO runs VALUES (?, 1)", (finder.stamp(self.before),))
-            con.execute("INSERT INTO snapshots VALUES (?, ?, ?, 1500, ?, 5, 't', ?, 'поиск', NULL)",
+            con.execute("INSERT INTO snapshots VALUES (?, ?, ?, 1500, ?, 1500, 't', ?, 'поиск', NULL)",  # as many top views as subscribers: no "*"
                         (finder.stamp(self.before), cid("A"), url("A"), finder.stamp(self.before), finder.stamp(self.before)))
         (self.folder / "finder.db").unlink()
         db.rename(self.folder / "finder.db")
@@ -1291,14 +1319,16 @@ class SyncOkTest(SyncCase):
     def test_the_status_counts_the_channels_the_owners_rules_leave_out(self):
         self.add_channels("M", shorts=99)                            # more Shorts than long videos
         self.add_channels("S", old=True, subs=5000, top=10)          # old with the "*"
+        self.add_channels("Y", subs=5000, top=10)                    # young with the "*" (out since 2026-10-26)
+        self.add_channels("V", subs=5000, views=49_999, bot="")      # under 10 views a subscriber (out since 2026-10-26)
         self.add_channels("X", old=True, subs=5000, top=10)          # and on the black list too: counted there only
         self.lists["channels"] = [cid("X")]
         self.assertTrue(self.cycle())
         state = self.state()
         self.assertEqual((state["channels_in_db"], state["channels_in_sheet"], state["banned"], state["left_out"]),
-                         (5, 2, 1, 2))
+                         (7, 2, 1, 4))
         status = status_of(self.sheet.calls[-1])
-        self.assertEqual(status["Отсеяны правилами: шортсы, старые со «*», накрутка (не показаны)"], "2")
+        self.assertEqual(status["Отсеяны правилами: шортсы, «*», накрутка (не показаны)"], "4")
         self.assertEqual(self.sheet.tabs[ALL], {url("A").casefold(), url("B").casefold()})
 
     def test_the_status_counts_the_bot_channels_with_the_rules_the_same_set_as_the_tabs_leave_out(self):
@@ -1308,7 +1338,7 @@ class SyncOkTest(SyncCase):
         self.assertTrue(self.cycle())
         state = self.state()
         self.assertEqual((state["channels_in_db"], state["channels_in_sheet"], state["left_out"]), (4, 2, 2))
-        self.assertEqual(status_of(self.sheet.calls[-1])["Отсеяны правилами: шортсы, старые со «*», накрутка (не показаны)"], "2")
+        self.assertEqual(status_of(self.sheet.calls[-1])["Отсеяны правилами: шортсы, «*», накрутка (не показаны)"], "2")
         self.assertEqual(self.sheet.tabs[ALL], {url("A").casefold(), url("B").casefold()})
 
     def test_the_status_counts_a_channel_that_only_the_batch_rule_hides_the_same_as_the_tabs(self):
@@ -1936,7 +1966,7 @@ class SyncSheetCheckTest(SyncCase):
     """A tab other than the anomaly tabs is checked against the xlsx export that is read every cycle: it must be there and
     hold the rows of its body. One that is missing, emptied or cut (by hand, or by a script that died in it) is written again."""
 
-    TABS = {"small": SMALL, "phrases": "Фразы", "suggest": "Подсказки", "help": "Справка"}
+    TABS = {"small": SMALL, "phrases": "Фразы", "suggest": "Подсказки", "help": "Справка", "bots": BOTS}
 
     def setUp(self):
         super().setUp()
@@ -1982,6 +2012,23 @@ class SyncSheetCheckTest(SyncCase):
                 self.assertTrue(self.cycle(minutes=minutes))
                 self.assertEqual(self.written(since), [])
                 self.assertEqual(self.state()["dirty"], {})  # it is whole again
+
+    def test_sync_bots_tab_row_check(self):
+        """«Стали ботами» is checked by its row count: its channels are hidden from every link tab, no link check could see them."""
+        make_db(self.folder / "finder.db", (NOW - timedelta(days=2), "R", {"bot": "", "views": 50_000}), (NOW - timedelta(minutes=30), "R", {"bot": "купленные лайки"}))
+        self.assertTrue(self.cycle())
+        self.assertEqual(self.sheet.rows[BOTS], 2)  # the header and R
+        self.assertEqual(self.sheet.tabs[ALL], {url("A").casefold(), url("B").casefold()})  # R is on no link tab
+        self.sheet.rows[BOTS] = 1
+        since = len(self.sheet.calls)
+        self.assertTrue(self.cycle(minutes=2))  # no lost-history alarm
+        self.assertEqual(self.written(since), ["bots"])  # that tab alone, at once
+        self.assertIsNone(self.alarm_file())
+        self.assertEqual(self.state()["dirty"], {"bots": 1})
+        since = len(self.sheet.calls)
+        self.assertTrue(self.cycle(minutes=4))
+        self.assertEqual(self.written(since), [])
+        self.assertEqual(self.state()["dirty"], {})
 
     def test_a_tab_written_this_cycle_is_not_judged_by_the_read_before_its_write(self):
         self.assertTrue(self.cycle())
@@ -2062,20 +2109,21 @@ class ReadSheetRowsTest(unittest.TestCase):
     def book(self, **named):
         tabs = [(name, [HEAD]) for name in [SMALL, ALL, *(name for _, name, _, _ in finder.ANOMALY_TABS)]] + [("Списки", [["Фразы"]])]
         return google_book(tabs + [(named.get(key, name), rows) for (key, name), rows in zip(
-            [("phrases", "Фразы"), ("suggest", "Подсказки"), ("help", "Справка")], self.ROWS)])
+            [("phrases", "Фразы"), ("suggest", "Подсказки"), ("help", "Справка"), ("bots", BOTS)], self.ROWS)])
 
-    ROWS = ([["Фраза"], ["a"], [None, None], ["b"]], [["Подсказка"]], [["Вкладка"], ["x"], ["y"], ["z"]])
+    ROWS = ([["Фраза"], ["a"], [None, None], ["b"]], [["Подсказка"]], [["Вкладка"], ["x"], ["y"], ["z"]],
+            [["Ссылка на канал"], ["https://www.youtube.com/@r"]])
 
     def test_the_rows_with_text_are_counted_a_blank_row_is_not(self):
         links, rows = self.read(self.book())
-        self.assertEqual(rows, {SMALL: 1, "Фразы": 3, "Подсказки": 1, "Справка": 4})
+        self.assertEqual(rows, {SMALL: 1, "Фразы": 3, "Подсказки": 1, "Справка": 4, BOTS: 2})
         self.assertEqual(sorted(links), sorted([ALL, *(name for _, name, _, _ in finder.ANOMALY_TABS)]))
 
     def test_a_renamed_tab_is_found_by_its_place_and_a_missing_one_counts_zero(self):
         _, rows = self.read(self.book(suggest="Идеи"))
         self.assertEqual(rows["Подсказки"], 1)
         _, rows = self.read(google_book([("Sheet1", [])]))
-        self.assertEqual(rows, {SMALL: 0, "Фразы": 0, "Подсказки": 0, "Справка": 0})
+        self.assertEqual(rows, {SMALL: 0, "Фразы": 0, "Подсказки": 0, "Справка": 0, BOTS: 0})
 
     def test_text_rows_counts_the_rows_with_some_text(self):
         self.assertEqual(finder.text_rows({"rows": [["a"], [""], [None, " "], [0], ["", "b"], []]}), 3)
@@ -2137,7 +2185,7 @@ class ScriptReadTest(unittest.TestCase):
                                                            if key != "lists"]}])
         self.assertEqual(links, {ALL: {"https://www.youtube.com/@z"}, "Аномалии 1": {"https://www.youtube.com/@a"},
                                  **{name: set() for _, name, _, _ in finder.ANOMALY_TABS[1:]}})
-        self.assertEqual(rows, {SMALL: 0, "Фразы": 3, "Подсказки": 0, "Справка": 0})
+        self.assertEqual(rows, {SMALL: 0, "Фразы": 3, "Подсказки": 0, "Справка": 0, BOTS: 0})
 
     def test_read_sheet_counts_small_rows(self):
         """«До монеты» holds channels that have no snapshot: its rows are counted like those of «Фразы», its links are never
@@ -2150,6 +2198,14 @@ class ScriptReadTest(unittest.TestCase):
         self.assertIsNone(finder.lost_history(links, [("Z", "https://www.youtube.com/@z")]))
         (links, rows), *_ = self.read(json.dumps({"small": [["Score", "Канал"], ["1", "x"]]}).encode())  # no link column: no alarm either
         self.assertEqual(rows[SMALL], 2)
+
+    def test_read_sheet_counts_the_rows_of_the_bots_tab(self):
+        """«Стали ботами» lists channels the tabs hide: its rows are counted, never read as links, and no link column is demanded."""
+        bots = [["Ссылка на канал", "Когда был нормальным"], ["https://www.youtube.com/@R", "2026-10-20"], ["", ""]]
+        (links, rows), _, exports = self.read(json.dumps({"bots": bots, "all": [["Ссылка на канал"], ["https://www.youtube.com/@z"]]}).encode())
+        self.assertEqual((rows[BOTS], exports), (2, []))
+        self.assertNotIn(BOTS, links)
+        self.assertIsNone(finder.lost_history(links, [("Z", "https://www.youtube.com/@z")]))  # the hidden channel is no lost history
 
     def test_a_channel_tab_without_the_link_column_is_an_alarm_as_with_the_export(self):
         err, _, exports = self.read(json.dumps({"all": [["Score", "Канал"], ["1", "x"]]}).encode())

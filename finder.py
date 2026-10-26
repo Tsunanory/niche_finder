@@ -59,10 +59,12 @@ their long videos, in four tabs by age and by how many long videos they have, an
   more days before the run of its snapshot. "Все каналы" holds EVERY channel ever found in its latest snapshot (same
   columns, same order), minus the black list of channels, whatever its age or its number of long videos: a channel of 400
   videos, or a row of before v4, fits none of the four tabs and is only there. The four tabs are the part of it that
-  their rules take. The owner's rules (left_out) take three kinds of channel off all five, never off the run sheets:
+  their rules take. The owner's rules (left_out) take four kinds of channel off all five, never off the run sheets:
   one with more Shorts than long videos (SHORTS_PER_VIDEO; the "Shorts" tab, one unit per saved channel, and
-  fill_shorts reads it once for the rows of before), an old one with the "*" (more subscribers than top-video views),
-  both 2026-10-16, and one that a bot rule caught (2026-10-23, the next paragraph).
+  fill_shorts reads it once for the rows of before), one with the "*" (more subscribers than top-video views; old
+  channels only from 2026-10-16, any age since 2026-10-26), one with fewer total views than BOT_VIEWS_PER_SUB (10) per
+  subscriber (2026-10-26: bought subscribers, whatever the videos), and one that a bot rule caught (2026-10-23, the next
+  paragraph). The "*" and the views rule act on every stored row at read time, so no re-check is needed for them.
 - Bots (owner, 2026-10-23; they replace the rule of 50 views per subscriber): four rules look for bought numbers, all
   from calls the run makes anyway. bot_reason reads the long videos a check lists, with their likes: H2 "купленные лайки"
   (likes over BOT_LIKES of the views on a video a few days old, or on several, or twice the views), H3 "купленные
@@ -77,6 +79,12 @@ their long videos, in four tabs by age and by how many long videos they have, an
   own newest snapshot: one that no run checks again stays off (bot_ids: the same set for the tabs, the run's counts and the
   sync's status). H5, a views counter that falls while no video is gone, is only logged: a Sheet column for it is not
   approved.
+- Стали ботами (owner, 2026-10-26): a channel that was clean at one measure and is caught at a later one is kept in the
+  tab «Стали ботами» (BOTS_TAB, after «Справка»), built by bots_sheet from the history in `snapshots` and `small` (no table
+  of its own): every measure is judged by bot_rule (its own bot rule, BOT_VIEWS_PER_SUB, the "*", bot_batch), and the tab
+  holds the link, the day of the last clean measure, the day of the first catch after it, the rule, and the subscribers
+  then and now. It keeps a channel that turns clean again, and a measure with unknown channel views counts as neither. The
+  sync checks it by its row count, never by its links.
 - До монеты (owner, 2026-10-22): a channel under MIN_SUBS (1000) subscribers, with the count visible, young by the same
   90-day rule, that one of our phrases found (a qualified video of 20+ minutes in the result; the crawl adds none) is
   kept in its own tables (`small`, `small_videos`, `small_finds`, `small_out`), never in `snapshots`: a snapshot makes
@@ -140,7 +148,7 @@ their long videos, in four tabs by age and by how many long videos they have, an
   (see `sheets_webhook.gs`) every run mirrors its workbook there ("До монеты" = the small channels that start growing
   sharply, the first tab; "Все каналы" = every channel's latest snapshot, the full table, the second tab; the four tabs
   "Аномалии 1" to "Аномалии 4" = the part of it that fits their rules; then
-  "Списки", "Фразы", "Подсказки" and "Справка"; the per-run sheets stay in the workbook only; the table is pushed once after the
+  "Списки", "Фразы", "Подсказки", "Справка" and "Стали ботами"; the per-run sheets stay in the workbook only; the table is pushed once after the
   search and again after the crawl, each tab in a call of its own (the Apps Script kills a run at 6 minutes, and a push
   of all tabs in one call can leave a tab empty); each push first reads the channel tabs back and is held back, with an
   error line and the file `SYNC_ALARM`, when the Sheet cannot be read or holds a channel the database does not know: a fresh or wrong
@@ -158,7 +166,7 @@ their long videos, in four tabs by age and by how many long videos they have, an
   list's, smoothed with 5 pseudo-searches; 1.0 = an average phrase) and the channels per 100 videos of the visit;
   "Все каналы" and the four tabs of every channel's latest snapshot, "До монеты", then one sheet per run, newest first, with every channel's subscribers, age, long
   videos, score, most viewed 20+ minute music video as of that run, white-list tag, source, first-added date, and
-  tabs), `finder.db` (snapshots, phrase visits, view metrics, and 30 days of suggestion hits), `finder.log` (with the
+  tabs; "Стали ботами" before "Справка"), `finder.db` (snapshots, phrase visits, view metrics, and 30 days of suggestion hits), `finder.log` (with the
   API calls each run spent), `last_ok.txt` (the last successful run, for the 30-hour alarm).
 - Suggestions: "Подсказки" ranks tag phrases shared by at least two anomaly channels over the last 14 days by how many
   times more often than the usual share their channels are anomalies ("Чаще обычного ×", smoothed with 10 pseudo-channels
@@ -202,7 +210,7 @@ their long videos, in four tabs by age and by how many long videos they have, an
   as "keep"; SHEETS_TIMEOUT = 400 s covers the 6 minutes the script may run); then it checks that every channel of the
   payload is in the Sheet (above all in «Все каналы», which holds every channel found). Only the script's "ok" counts as a write: a call that got no answer or an error page is no
   alarm by itself, but the tab is written again next cycle and its second failure in a row is an alarm. A tab short of
-  channels («Все каналы», an anomaly tab) or of rows («До монеты», «Фразы», «Подсказки», «Справка», counted in the same export) is written again
+  channels («Все каналы», an anomaly tab) or of rows («До монеты», «Фразы», «Подсказки», «Справка», «Стали ботами», counted in the same export) is written again
   by the next cycles (SYNC_REWRITES). The record of the tabs written (state.json) belongs to one Sheet and script: with
   another SHEETS_ID or SHEETS_WEBHOOK_URL every tab is written again. Every SYNC_HEARTBEAT (30 minutes) it writes
   its status tab alone, no data. It does not push
@@ -252,6 +260,7 @@ from xml.sax.saxutils import escape
 BASE = Path(os.environ.get("FINDER_HOME") or Path(__file__).resolve().parent)  # the data folder: .env, finder.db, the lists cache; FINDER_HOME lets another checkout of the code work on the run folder's data
 MIN_SUBS = 1000
 SMALL_TAB = ("small", "До монеты")  # (key, name) of the Sheet's first tab: channels under MIN_SUBS that start growing sharply (owner, 2026-10-22)
+BOTS_TAB = ("bots", "Стали ботами")  # (key, name) of the tab after «Справка»: channels that were clean at one measure and caught by a bot rule at a later one (owner, 2026-10-26)
 SMALL_RISE = 2.0              # «резкий рост»: subscribers (or the channel's views) gained a day at least this many times its own pace (subs / age) ...
 SMALL_MIN_SUBS_A_DAY = 5      # ... and at least this many subscribers a day ...
 SMALL_MIN_VIEWS_A_DAY = 250   # ... or, for the views, at least this many a day (250 = 5 subs x 50 views)
@@ -261,6 +270,7 @@ MAX_VIDEOS = 270  # long videos (those of the "Videos" tab): a channel with this
 FEW_VIDEOS = 30  # the tabs 1 and 3 hold the channels with at most this many
 SHORTS_PER_VIDEO = 1  # a channel with more Shorts than this many per long video is on no channel tab: «много шортсов и мало видео» (owner, 2026-10-16)
 MIN_VIEWS_PER_SUB = 50   # only for a snapshot no bot rule has judged yet (bot NULL, rows of before 2026-10-23): the old rule (owner, 2026-10-20) until fill_bots reads the channel
+BOT_VIEWS_PER_SUB = 10   # fewer total channel views than this many per subscriber: bought subscribers, whatever the videos (owner, 2026-10-26)
 BOT_DAYS = 60            # a channel caught by a bot rule stays off the tabs until its own newest snapshot is this many days past the one that caught it (owner, 2026-10-23); one no run checks again stays off
 BOT_DEAD_SUBS = 0.2      # H1: the median 20+ min video (7+ days old) gets under this share of the subscribers ...
 BOT_DEAD_BEST = 10       # ... and even the best one under this many times the subscribers
@@ -739,11 +749,11 @@ SYNC_TAB = "Синхронизация"  # the status tab, the last of the Sheet
 SYNC_HEAD = ["Что", "Значение"]
 SYNC_WIDTHS = [40, 90]
 HELP_TITLES = {"anomalies": "Все каналы, Аномалии 1–4", "small": SMALL_TAB[1], "runs": "Листы запусков (только в файле)", "lists": LISTS_TAB,
-               "phrases": "Фразы", "suggest": "Подсказки", "help": HELP_TAB, "sync": SYNC_TAB}  # the column «Вкладка» of «Справка»
+               "phrases": "Фразы", "suggest": "Подсказки", "help": HELP_TAB, "bots": BOTS_TAB[1], "sync": SYNC_TAB}  # the column «Вкладка» of «Справка»
 TAB_GROUPS = {**{key: "anomalies" for key, _ in CHANNEL_TABS}, SMALL_TAB[0]: "small", "lists": "lists", "phrases": "phrases",
-              "suggest": "suggest", "help": "help", "sync": "sync"}  # the key of a pushed tab -> its group in COLUMN_HELP and COLUMN_FORMATS
+              "suggest": "suggest", "help": "help", BOTS_TAB[0]: "bots", "sync": "sync"}  # the key of a pushed tab -> its group in COLUMN_HELP and COLUMN_FORMATS
 SHEET_TABS = (SMALL_TAB, *CHANNEL_TABS, ("lists", LISTS_TAB), ("phrases", "Фразы"),
-              ("suggest", "Подсказки"), ("help", HELP_TAB))  # the tabs of a data push, in the Sheet's order (the status tab comes after them)
+              ("suggest", "Подсказки"), ("help", HELP_TAB), BOTS_TAB)  # the tabs of a data push, in the Sheet's order (the status tab comes after them)
 WARNED_COLUMNS: set = set()  # (tab name, header, ...) already said in this process: a column that waits for the owner is said once
 
 # Every column of every tab, by group: (what it is, how it is counted, when it is empty), in plain Russian. The keys are the
@@ -763,8 +773,9 @@ COLUMN_HELP = {
             "Предупреждение: подписчиков больше, чем просмотров у лучшего видео. Подписчики, скорее всего, старые, "
             "а не от новых видео.",
             "Звезда стоит, если просмотры топ-видео меньше числа подписчиков (то же самое, что Охват меньше 1). "
-            "Старого канала (создан 90 и больше дней назад) со звездой в таблице нет: решение владельца 16.10.2026.",
-            "Пусто, если у топ-видео просмотров не меньше, чем подписчиков. Так у большинства строк.",
+            "Канала со «*» нет на вкладках, в любом возрасте (решение владельца 26.10.2026; до этого только старые): "
+            "звезда видна только на листах запусков в файле.",
+            "Пусто, если у топ-видео просмотров не меньше, чем подписчиков. Так у всех строк на вкладках.",
         ),
         "Heat": (
             "Жар канала: одно число, которое говорит, насколько сильно канал несёт прямо сейчас. 1,0 это обычный канал. "
@@ -795,7 +806,7 @@ COLUMN_HELP = {
             "Сколько просмотров у лучшего видео на одного подписчика. Показывает, смотрят ли видео сильнее, "
             "чем подписчиков у канала.",
             "Просмотры топ-видео ÷ подписчики. Обычное значение 25 (REACH_NORM). Меньше 1: подписчиков больше, "
-            "чем просмотров (рядом будет «*»). 100 и больше: Heat уже на потолке. "
+            "чем просмотров (рядом будет «*», а такого канала на вкладках нет). 100 и больше: Heat уже на потолке. "
             "Пример: 142995 ÷ 1410 = 101. Округлено до 3 значащих цифр.",
             "Всегда заполнено.",
         ),
@@ -996,8 +1007,10 @@ COLUMN_HELP = {
             "просмотров почти без лайков, меньше 1 на 1000); мёртвые подписчики (у канала с 1000+ подписчиков обычное "
             "видео набирает меньше 20 % от числа подписчиков, а лучшее меньше 10×); подписчики пачкой (между замерами "
             "через 48+ часов пришло 50+ подписчиков, у малых 30+, и на каждые 100 новых просмотров 5+ новых подписчиков). "
-            "Каналов, где Shorts больше, чем видео, и старых каналов (созданы 90 и больше дней назад), у которых подписчиков "
-            "больше, чем просмотров у лучшего видео, тоже нет.",
+            "Каналов, где Shorts больше, чем видео, тоже нет. Меньше 10 просмотров канала на подписчика — канал не "
+            "показывается (BOT_VIEWS_PER_SUB=10, решение владельца 26.10.2026). Канала со «*» нет на вкладках, в любом "
+            "возрасте (решение владельца 26.10.2026; до этого только старые): у него подписчиков больше, чем просмотров у "
+            "лучшего видео.",
             "Пусто, если YouTube не дал число просмотров канала.",
         ),
         "Найден фразами": (
@@ -1018,8 +1031,9 @@ COLUMN_HELP = {
         "Вкладки": (
             "Номера вкладок «Аномалии 1–4», правилам которых подходит эта строка. Колонка есть только на листах запусков в файле "
             "аномалии.xlsx (в Google-таблицу листы запусков не уходят). Канала, которого нет в таблице по решению владельца "
-            "(Shorts больше, чем видео, старый со «*» или накрутка: купленные лайки, купленные просмотры, мёртвые подписчики "
-            "или подписчики пачкой, см. «Просмотров на подписчика» на вкладке «До монеты»), нет и на этих вкладках, хотя номера здесь стоят.",
+            "(Shorts больше, чем видео, «*», меньше 10 просмотров канала на подписчика или накрутка: купленные лайки, купленные "
+            "просмотры, мёртвые подписчики или подписчики пачкой, см. «Просмотров на подписчика» на вкладке «До монеты»), нет и на "
+            "этих вкладках, хотя номера здесь стоят.",
             "1: молодой канал, до 30 видео. 2: молодой, до 269 видео. 3: старый канал с первым длинным видео моложе 90 дней, "
             "до 30 видео. 4: старый, до 269 видео. Канал с 30 видео и меньше стоит на двух вкладках, например «1, 2».",
             "Пусто у строк до версии v4 (нет числа видео): они не стоят ни на одной из вкладок «Аномалии 1–4», только на «Все каналы».",
@@ -1349,8 +1363,9 @@ COLUMN_HELP = {
             "Берётся из списка вкладок скрипта. «Все каналы» и четыре вкладки «Аномалии» устроены одинаково и описаны одной "
             "строкой на колонку. «Все каналы» это каждый найденный канал, какого бы он ни был возраста и сколько бы ни было "
             "у него видео; вкладки «Аномалии» это те из них, что подошли их правилам. На всех пяти нет каналов из чёрного "
-            "списка каналов и трёх видов каналов по решению владельца (16.10.2026 и 23.10.2026): у кого Shorts больше, чем видео на вкладке "
-            "«Видео» (SHORTS_PER_VIDEO=1), и старых (созданы 90 и больше дней назад) со «*»; и по решению 23.10.2026 каналов "
+            "списка каналов и четырёх видов каналов по решению владельца (16.10.2026, 23.10.2026 и 26.10.2026): у кого Shorts больше, "
+            "чем видео на вкладке «Видео» (SHORTS_PER_VIDEO=1); со «*» (подписчиков больше, чем просмотров у лучшего видео), в любом "
+            "возрасте; у кого меньше 10 просмотров канала на подписчика (BOT_VIEWS_PER_SUB=10); и каналов "
             "с накруткой: купленные лайки, купленные просмотры, мёртвые подписчики или подписчики пачкой (см. «Просмотров на "
             "подписчика» на вкладке «До монеты»), такой канал не показывается, пока у него нет чистого замера через 60 дней после пойманного (BOT_DAYS=60; канал, который прогоны больше не проверяют, скрыт насовсем). Листы запусков в файле хранят всех.",
             "Всегда заполнено.",
@@ -1376,11 +1391,45 @@ COLUMN_HELP = {
             "Всегда заполнено.",
         ),
     },
+    "bots": {
+        "Ссылка на канал": (
+            "Канал, который сначала был нормальным, а потом его поймало правило против ботов и накрутки. Такой канал скрыт со всех "
+            "остальных вкладок, а здесь остаётся навсегда.",
+            "Ссылка на канал на YouTube.",
+            "Всегда заполнено.",
+        ),
+        "Когда был нормальным": (
+            "Дата последнего замера, где ни одно правило против ботов канал не ловило.",
+            "ГГГГ-ММ-ДД.",
+            "Всегда заполнено.",
+        ),
+        "Когда стал ботом": (
+            "Дата первого замера после этого, где правило канал поймало.",
+            "ГГГГ-ММ-ДД.",
+            "Всегда заполнено.",
+        ),
+        "Какое правило поймало": (
+            "Почему канал считается ботом.",
+            "Одно из: купленные лайки, купленные просмотры, мёртвые подписчики, подписчики пачкой, мало просмотров на подписчика "
+            "(меньше 10), подписчиков больше, чем просмотров у лучшего видео («*»).",
+            "Всегда заполнено.",
+        ),
+        "Подписчики тогда": (
+            "Подписчики на дату «Когда был нормальным».",
+            "Число от YouTube.",
+            "Всегда заполнено.",
+        ),
+        "Подписчики сейчас": (
+            "Подписчики в последнем замере канала.",
+            "Число от YouTube.",
+            "Всегда заполнено.",
+        ),
+    },
     "sync": {
         "Что": (
             "Название строки: что именно сообщает синхронизация.",
             "Двенадцать строк по порядку: Состояние, Проверено, Последняя удачная выгрузка, Каналов в базе, Каналов в таблице, "
-            "Из них на вкладках «Аномалии 1–4», В чёрном списке каналов (не показаны), Отсеяны правилами: шортсы, старые со «*», "
+            "Из них на вкладках «Аномалии 1–4», В чёрном списке каналов (не показаны), Отсеяны правилами: шортсы, «*», "
             "накрутка (не показаны), До монеты: каналов под наблюдением, До монеты: новых в последнем прогоне (на вкладке не "
             "раньше следующего), Прогон, Следующая отметка не позже.",
             "Всегда заполнено.",
@@ -1391,8 +1440,8 @@ COLUMN_HELP = {
             "Каналов в базе: все каналы, у которых есть замер. Каналов в таблице: сколько строк на вкладке «Все каналы» "
             "(все каналы из базы, кроме чёрного списка и отсеянных правилами). Из них на вкладках «Аномалии 1–4»: сколько каналов "
             "подошло правилам хотя бы одной из четырёх вкладок. В чёрном списке каналов (не показаны): каналы из базы, которых в "
-            "таблице нет по решению владельца. Отсеяны правилами: каналы из базы, у которых Shorts больше, чем видео, или старые "
-            "со «*», или с накруткой: купленные лайки, купленные просмотры, мёртвые подписчики или подписчики пачкой (см. "
+            "таблице нет по решению владельца. Отсеяны правилами: каналы из базы, у которых Shorts больше, чем видео, или со «*», "
+            "или меньше 10 просмотров канала на подписчика, или с накруткой: купленные лайки, купленные просмотры, мёртвые подписчики или подписчики пачкой (см. "
             "«Просмотров на подписчика» на вкладке «До монеты»); канал из чёрного списка считается только там. "
             "До монеты: каналов под наблюдением: сколько каналов меньше чем с 1000 подписчиков замерено в последнем прогоне "
             "(их перемеряют каждый прогон; на вкладку «До монеты» из них попадают те, что резко растут). "
@@ -1423,6 +1472,9 @@ COLUMN_FORMATS = {
         "Разгон подписчиков": "0.0#", "Просмотров канала за сутки": "#,##0", "Разгон просмотров": "0.0#",
         "Возраст (дни)": "0", "Всего видео": "0", "Видео-лидер прироста": "General", "Дата видео-лидера": "@",
         "Его просмотров за сутки": "#,##0", "Просмотров на подписчика": "#,##0", "Найден фразами": "@", "Дата добавления": "@"},
+    "bots": {
+        "Ссылка на канал": "General", "Когда был нормальным": "@", "Когда стал ботом": "@", "Какое правило поймало": "@",
+        "Подписчики тогда": "#,##0", "Подписчики сейчас": "#,##0"},
     "phrases": {
         "Дата поиска": "@", "Фраза": "@", "Дата добавления": "@", "Поисков всего": "0", "Видео всего": "#,##0",
         "Видео с просмотрами": "#,##0", "Просмотров в среднем": "#,##0", "Просмотры к норме": "0.00", "key_score": "0.00",
@@ -1532,7 +1584,7 @@ def sheet_bodies(sheets: list[tuple[str, list[float], list[list]]]) -> list[dict
     """The tabs of the Google Sheet as the Apps Script takes them, in their final order, built without any network.
 
     `sheets` is the workbook's (see push_sheets): «До монеты» comes first, then the channel tabs, each found in it by its
-    name, not by its place (the run sheets come after them). Each tab carries only the columns that sheet_columns.json approves for
+    name, not by its place (the run sheets come after them), and «Стали ботами» is last (after «Справка»). Each tab carries only the columns that sheet_columns.json approves for
     its key, in the approved order, with `formats` (one Sheets pattern per column) and `notes` (the help of the header
     cell), both found by the header text. «Списки» only gets its notes: its content is the people's.
     """
@@ -1548,7 +1600,8 @@ def sheet_bodies(sheets: list[tuple[str, list[float], list[list]]]) -> list[dict
     lists = {"key": "lists", "name": LISTS_TAB, "mode": "keep",
              "notes": [column_note("lists", header) for header in approved.get("lists", {}).get("approved", [])]}
     bodies = [*(tab(key, named[name]) for key, name in (SMALL_TAB, *CHANNEL_TABS) if name in named), lists, tab("phrases", phrases),
-              tab("suggest", suggestion), tab("help", help_sheet(shown))]
+              tab("suggest", suggestion), tab("help", help_sheet(shown)),
+              tab(BOTS_TAB[0], named[BOTS_TAB[1]]) if BOTS_TAB[1] in named else None]
     return [body for body in bodies if body]
 
 
@@ -1569,10 +1622,10 @@ def push_sheets(sheets: list[tuple[str, list[float], list[list]]]) -> None:
     """Mirror the workbook into the shared Google Sheet through its Apps Script web app; never fatal.
 
     `sheets` is the workbook's: "Фразы", "Подсказки", then «Все каналы» (every channel's latest snapshot) and the four anomaly
-    tabs (the part of it that fits their rules), then «До монеты», then the runs, which stay in the workbook only (and «Справка»
-    at the end). The tabs go: «До монеты» (the channels under 1000 subscribers that start growing: the first thing a visitor
+    tabs (the part of it that fits their rules), then «До монеты», then the runs, which stay in the workbook only (and «Стали
+    ботами» and «Справка» at the end). The tabs go: «До монеты» (the channels under 1000 subscribers that start growing: the first thing a visitor
     opens), «Все каналы», the four anomaly tabs, "Списки" (people edit it, so the script only sets its place), "Фразы",
-    "Подсказки", "Справка". Every tab carries a stable key besides its name, and the script finds a tab by it, so people may rename a
+    "Подсказки", "Справка", «Стали ботами» (the channels that were clean and got caught by a bot rule). Every tab carries a stable key besides its name, and the script finds a tab by it, so people may rename a
     tab. Each tab but "Списки" is written in a call of its own (lone_call), all of them, every time, so a push that failed,
     or that ran twice, is repaired by the next one. The first call that does not get "ok" ends the push: a dead network
     would otherwise cost one SHEETS_TIMEOUT per tab at the end of the run. What each tab holds is sheet_bodies': only the
@@ -2911,12 +2964,6 @@ LATEST = ("SELECT s.* FROM snapshots s JOIN (SELECT channel_id, MAX(run_at) AS r
           " USING (channel_id, run_at)")  # each channel's newest snapshot, whichever run it is from
 
 
-def newest_run(con: sqlite3.Connection) -> datetime | None:
-    """The time of the newest run of the database; None when it has none."""
-    newest = con.execute("SELECT MAX(run_at) FROM runs").fetchone()[0]
-    return datetime.fromisoformat(newest) if newest else None
-
-
 def fill_shorts(con: sqlite3.Connection) -> int:
     """Read the Shorts count (shorts_count, one unit) of each channel whose latest snapshot has none: the rows of before
     2026-10-16, and those of the channels no run checks again, which would never get one. Each count goes into that
@@ -3274,6 +3321,9 @@ SMALL_HEAD = ["Score", "Ссылка на канал", "Подписчики", "
               "Разгон просмотров", "Возраст (дни)", "Всего видео", "Видео-лидер прироста", "Дата видео-лидера",
               "Его просмотров за сутки", "Просмотров на подписчика", "Найден фразами", "Дата добавления"]  # the tab «До монеты» (the owner approved them 2026-10-22)
 SMALL_WIDTHS = [9, 45, 13, 12, 12, 14, 12, 14, 12, 50, 16, 14, 14, 50, 16]
+BOTS_HEAD = ["Ссылка на канал", "Когда был нормальным", "Когда стал ботом", "Какое правило поймало", "Подписчики тогда",
+             "Подписчики сейчас"]  # the tab «Стали ботами» (the owner approved them 2026-10-26)
+BOTS_WIDTHS = [45, 16, 16, 40, 14, 14]
 
 
 def heat_cells(s: dict, run_time: datetime, trail: list) -> list:
@@ -3469,6 +3519,25 @@ def bot_reason(subs: int, channel_views: int | None, seen: list, now: datetime) 
     return None
 
 
+def bot_rule(s: dict, batch: bool) -> str | None:
+    """The verdict on ONE measure `s` (a snapshot or a `small` row: a dict with subs, channel_views, top_views and bot) by
+    the rules the tabs apply (owner, 2026-10-26): the first that holds of the row's own bot rule (bot_reason's, when
+    non-empty), "мало просмотров на подписчика" (under BOT_VIEWS_PER_SUB), the "*" (top views under the subscribers), and
+    "подписчики пачкой" when `batch` (bot_batch says so for the trail up to this measure). None: clean. "?": nothing caught
+    it but the channel's views are unknown, so it is not called clean either (tab «Стали ботами» takes only a measure that
+    was clean as the last good one)."""
+    views = s["channel_views"]
+    if s["bot"]:
+        return s["bot"]
+    if views is not None and views < BOT_VIEWS_PER_SUB * s["subs"]:
+        return "мало просмотров на подписчика"
+    if s["top_views"] is not None and s["top_views"] < s["subs"]:
+        return "подписчиков больше, чем просмотров у лучшего видео («*»)"
+    if batch:
+        return "подписчики пачкой"
+    return "?" if views is None else None
+
+
 def bot_batch(trail: list, min_subs: int) -> bool:
     """H4, a batch of subscribers: True when, at any measure of the last BOT_DAYS days before the channel's newest, the
     subscribers grew by a batch against the newest measure at least 48 hours older, with hardly any views behind them.
@@ -3514,22 +3583,19 @@ def judged_bot(s: dict, bots: set[str]) -> str | None:
     return "бот" if s["channel_id"] in bots else None if s["bot"] is None else ""
 
 
-def left_out(s: dict, as_of: datetime | None = None) -> bool:
-    """True for a channel whose latest snapshot `s` no channel tab shows (owner, 2026-10-16): more Shorts than
-    SHORTS_PER_VIDEO per long video, or old with more subscribers than its top video has views (the "*"): its subscribers
-    came from before, not from these videos. Old: created MAX_AGE_DAYS or more before `as_of` (the newest run of the
-    database), or before the run of `s` when that is later: a channel that no run checks again any more still ages. Also a
-    channel that a bot rule caught (owner, 2026-10-23): s["bot"] is judged_bot's answer (a name: out; "": judged clean; for a
-    small channel a bool). While there is no verdict (None, or no key: a row of before 2026-10-23 until fill_bots reads the
-    channel) the old rule stands in: fewer total views than MIN_VIEWS_PER_SUB per subscriber (owner, 2026-10-20); an unknown
-    count is no reason."""
+def left_out(s: dict) -> bool:
+    """True for a channel whose latest snapshot `s` no channel tab shows: more Shorts than SHORTS_PER_VIDEO per long video
+    (owner, 2026-10-16); more subscribers than its top video has views (the "*"), at any age: its subscribers came from
+    before, not from these videos; fewer total views than BOT_VIEWS_PER_SUB per subscriber, whatever the videos (both
+    owner, 2026-10-26; the star was for old channels only until then); or a channel that a bot rule caught (owner,
+    2026-10-23): s["bot"] is judged_bot's answer (a name: out; "": judged clean; for a small channel a bool). While there
+    is no verdict (None, or no key: a row of before 2026-10-23 until fill_bots reads the channel) the old rule stands in
+    for the views: fewer than MIN_VIEWS_PER_SUB per subscriber (owner, 2026-10-20). An unknown count is no reason."""
     many_shorts = s["shorts"] is not None and s["videos"] is not None and s["shorts"] > SHORTS_PER_VIDEO * s["videos"]
-    seen = datetime.fromisoformat(s["run_at"])
-    old_subs = (is_old(datetime.fromisoformat(s["first_video_at"]), max(seen, as_of) if as_of else seen)
-                and s["top_views"] is not None and s["top_views"] < s["subs"])
+    star = s["top_views"] is not None and s["top_views"] < s["subs"]
     bot, views = s.get("bot"), s.get("channel_views")
-    few_views = bot is None and views is not None and views < MIN_VIEWS_PER_SUB * s["subs"]
-    return many_shorts or old_subs or bool(bot) or few_views
+    few_views = views is not None and views < (MIN_VIEWS_PER_SUB if bot is None else BOT_VIEWS_PER_SUB) * s["subs"]
+    return many_shorts or star or bool(bot) or few_views
 
 
 def small_sheet(con: sqlite3.Connection, is_banned) -> tuple:
@@ -3580,6 +3646,39 @@ def small_sheet(con: sqlite3.Connection, is_banned) -> tuple:
     return SMALL_TAB[1], SMALL_WIDTHS, [SMALL_HEAD, *(row for _, _, row in sorted(rows, key=lambda x: (-x[0], -x[1])))]
 
 
+def bots_sheet(con: sqlite3.Connection, is_banned) -> tuple:
+    """The tab «Стали ботами» as (name, widths, rows), worked out from the history in `snapshots` and `small` (no table of
+    its own): every channel's measures, oldest first, each judged by bot_rule (H4 by bot_batch over the trail up to it: 50
+    subscribers for a snapshot, 30 for a small channel's row). A channel is listed when some measure was clean and a LATER one
+    is caught: "Когда был нормальным" is the last clean measure before the first catch that follows a clean one, "Когда стал
+    ботом" that catch; it stays listed when it turns clean again (the history does not change). A measure judged "?" is
+    neither clean nor caught. Subscribers then are those of the clean measure, now those of the channel's newest measure.
+    Banned channels are left out. Newest "Когда стал ботом" first, then by link. No such channel: the header only."""
+    measures = defaultdict(list)  # per channel: its snapshots and small rows, as dicts
+    for table in ("snapshots", "small"):
+        for r in con.execute("SELECT run_at, channel_id, url, subs, channel_views, videos, top_views, bot FROM " + table):
+            measures[r["channel_id"]].append({**r, "min_subs": 30 if table == "small" else 50})
+    rows = []
+    for cid, trail in measures.items():
+        trail.sort(key=lambda m: m["run_at"])
+        if is_banned(cid, trail[-1]["url"]):
+            continue
+        points = [(datetime.fromisoformat(m["run_at"]), m["subs"], m["channel_views"], m["videos"]) for m in trail]
+        clean = None
+        # ponytail: bot_batch over each prefix of the trail is O(n²) a channel (1400 channels of 60 measures: about 3 s a
+        # build); let bot_batch hand out its hits once if the sync ever feels it
+        for n, m in enumerate(trail):
+            rule = bot_rule(m, bot_batch(points[:n + 1], m["min_subs"]))
+            if rule is None:
+                clean = m
+            elif rule != "?" and clean:
+                rows.append([trail[-1]["url"], label(clean["run_at"])[:10], label(m["run_at"])[:10], rule, clean["subs"], trail[-1]["subs"]])
+                break
+    rows.sort(key=lambda row: row[0])
+    rows.sort(key=lambda row: row[2], reverse=True)  # a stable sort: the same day stays in the order of the links
+    return BOTS_TAB[1], BOTS_WIDTHS, [BOTS_HEAD, *rows]
+
+
 def build_sheets(db: Path, white_order=(), *, now: datetime | None = None, phrases=(), blocked=None, banned=()) -> list:
     """The workbook as a list of sheets (the form write_xlsx and push_sheets take), read from the database `db`; it
     writes no file, so the sync can build from a copy of the database.
@@ -3587,7 +3686,8 @@ def build_sheets(db: Path, white_order=(), *, now: datetime | None = None, phras
     The sheets are "Фразы", "Подсказки", «Все каналы», the four ANOMALY_TABS, «До монеты» (small_sheet: the small channels
     that grow sharply, from their own tables; the header only while none does), then one sheet per run, newest first, with
     all that run's rows and, in the column "Вкладки", the numbers of the tabs each row fits (none for a row of before
-    v4), and last "Справка", the help of every column. «Все каналы» holds EVERY channel's latest snapshot of all runs,
+    v4), then «Стали ботами» (bots_sheet: the channels that were clean at one measure and caught at a later one, from the history
+    in `snapshots` and `small`; the header only while none was), and last "Справка", the help of every column. «Все каналы» holds EVERY channel's latest snapshot of all runs,
     whatever its age or video count, and each ANOMALY_TAB the part of them that fits its rules (a channel that the newest
     run did not check stays, as it was last seen; MAX_RUN_SHEETS does not limit them), each worked out against its own
     run's time, and all of them leave out the channels of the black list of channels (`banned`, its raw entries) and those
@@ -3645,16 +3745,16 @@ def build_sheets(db: Path, white_order=(), *, now: datetime | None = None, phras
                          [RUN_HEAD,
                           *([*anomaly_row(s), ", ".join(str(n + 1) for n in s["tabs"])] for s in snapshots)]))
         latest = fill([dict(r) for r in con.execute(LATEST)])
-        as_of = newest_run(con)
         bots = bot_ids(con)
         for s in latest:
             s["bot"] = judged_bot(s, bots)  # the one set of the tabs, the run's counts and the sync's status
-        kept = [s for s in latest if not is_banned(s["channel_id"], s["url"]) and not left_out(s, as_of)]  # fill() has sorted them
+        kept = [s for s in latest if not is_banned(s["channel_id"], s["url"]) and not left_out(s)]  # fill() has sorted them
         tabs = [(ALL_TAB[1], ANOMALY_WIDTHS, [ANOMALY_HEAD, *map(anomaly_row, kept)]),
                 *((tab_name, ANOMALY_WIDTHS, [ANOMALY_HEAD, *(anomaly_row(s) for s in kept if n in s["tabs"])])
                   for n, (_, tab_name, _, _) in enumerate(ANOMALY_TABS)),
                 small_sheet(con, is_banned)] if names or latest else []
-    return [phrase_sheet, suggestion_sheet, *tabs, *runs, help_sheet()]  # «Справка» is last in the workbook
+        bots = [bots_sheet(con, is_banned)] if tabs else []
+    return [phrase_sheet, suggestion_sheet, *tabs, *runs, *bots, help_sheet()]  # «Справка» is last in the workbook
 
 
 def write_table(folder: Path, push: bool = False, white_order=(), *, now: datetime | None = None,
@@ -4475,8 +4575,8 @@ def export_tabs(sheet_id: str) -> dict[str, list[dict[str, str]]]:
 def read_sheet(sheet_id: str) -> tuple[dict[str, set[str]], dict[str, int]]:
     """(links, rows) of the Sheet: links = {tab name: the normalised links of its «Ссылка на канал» column} for «Все каналы»
     and each of the four anomaly tabs, rows = {tab name: how many of its rows hold some text} for each of the other tabs a
-    data push writes («До монеты», whose channels have no snapshot to be compared with, «Фразы», «Подсказки», «Справка»;
-    «Списки» is the people's).
+    data push writes («До монеты», whose channels have no snapshot to be compared with, «Фразы», «Подсказки», «Справка»,
+    «Стали ботами», whose channels the tabs hide on purpose; «Списки» is the people's).
 
     Read through the Apps Script (script_tabs), else from the xlsx export (export_tabs). A tab that is not there holds
     nothing (no link, 0 rows), and so does one with no cell at all (the script clears a tab before it writes it, and may
@@ -4497,7 +4597,7 @@ def read_sheet(sheet_id: str) -> tuple[dict[str, set[str]], dict[str, int]]:
             if key == "lists":
                 continue
             rows = tabs.get(key, [])
-            if key not in dict(CHANNEL_TABS):  # «До монеты» too: its channels have no snapshot, a link check would call them lost
+            if key not in dict(CHANNEL_TABS):  # «До монеты» and «Стали ботами» too: the first has no snapshot, the second hides its channels from every link tab, so a link check would call them lost
                 filled[name] = len(rows)
                 continue
             column = next((letter for letter, text in rows[0].items() if text.strip() == LINK_HEADER), None) if rows else None
@@ -4570,7 +4670,7 @@ def sync_status_sheet(state: dict) -> tuple:
             ["Каналов в таблице", number("channels_in_sheet")],
             ["Из них на вкладках «Аномалии 1–4»", number("channels_in_tabs")],
             ["В чёрном списке каналов (не показаны)", number("banned")],
-            ["Отсеяны правилами: шортсы, старые со «*», накрутка (не показаны)", number("left_out")],
+            ["Отсеяны правилами: шортсы, «*», накрутка (не показаны)", number("left_out")],
             ["До монеты: каналов под наблюдением", number("small_watched")],
             ["До монеты: новых в последнем прогоне (на вкладке не раньше следующего)", number("small_new")],
             ["Прогон", "идёт" if state.get("finder_running") else "не идёт"],
@@ -4687,7 +4787,7 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
         prepare(con)  # on the copy only: the run's database is never written
         stored = con.execute("SELECT DISTINCT channel_id, url FROM snapshots").fetchall()
         con.row_factory = sqlite3.Row
-        latest, as_of = [dict(r) for r in con.execute(LATEST)], newest_run(con)
+        latest = [dict(r) for r in con.execute(LATEST)]
         bots = bot_ids(con)
         for s in latest:
             s["bot"] = judged_bot(s, bots)  # the set build_sheets uses, so that the status agrees with the tabs
@@ -4719,7 +4819,7 @@ def sync_check(folder: Path, now: datetime, old: dict, new: dict) -> None:
                channels_in_tabs=len(set().union(*(links for name, links in payload.items() if name != ALL_TAB[1]))),
                banned=banned_count,  # ponytail: over every url a channel ever had, while the tabs ban by the latest one
                small_watched=small_watched, small_new=small_new,
-               left_out=sum(left_out(s, as_of) and not banned(s["channel_id"], s["url"]) for s in latest))  # a banned one counts there only
+               left_out=sum(left_out(s) and not banned(s["channel_id"], s["url"]) for s in latest))  # a banned one counts there only
     def read():
         """read_sheet; an unreadable Sheet is a SyncSkip until SYNC_READ_STRIKES cycles in a row could not read it."""
         try:

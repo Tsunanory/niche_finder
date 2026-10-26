@@ -23,7 +23,7 @@ SAMPLE = {"Score": 47.0, "*": "", "Heat": 0.763, "Разгон": None, "Охва
           "Белый список ЦА": "США", "Найден через": "поиск", "Дата добавления": "2026-10-10",
           "Найден фразами": "a (1 видео в сутки)", "Score по просмотрам": 1046.6, "Лайков на 1000 просмотров": 0.5, "VPH": 5.3}
 CODE_HEADS = {**{key: finder.ANOMALY_HEAD for key, _ in finder.CHANNEL_TABS}, "small": finder.SMALL_HEAD, "phrases": finder.PHRASE_HEAD,
-              "suggest": finder.SUGGEST_HEAD, "help": finder.HELP_HEAD}
+              "suggest": finder.SUGGEST_HEAD, "help": finder.HELP_HEAD, "bots": finder.BOTS_HEAD}
 WAITING = "В поиске с"  # the auto-keys column: in the code, listed as pending, not yet approved by the owner
 WAITING_SAID = "Новая колонка «%s» (вкладка «Подсказки») ждёт одобрения владельца: в Google-таблицу не попадает" % WAITING
 ASK_THE_OWNER = ("Новая колонка без разрешения владельца: %s. Сначала спросите владельца. Впишите заголовок в «pending» "
@@ -41,7 +41,8 @@ def workbook(anomaly_head=None, suggest_head=None):
     return [("Фразы", finder.PHRASE_WIDTHS, [finder.PHRASE_HEAD, [None] * len(finder.PHRASE_HEAD)]),
             ("Подсказки", finder.SUGGEST_WIDTHS, [suggest, ["term"] * len(suggest)]),
             *(anomaly_sheet(head, name) for _, name in finder.CHANNEL_TABS),  # «Все каналы», then the four tabs
-            (finder.SMALL_TAB[1], finder.SMALL_WIDTHS, [finder.SMALL_HEAD])]  # «До монеты», as build_sheets puts it: no small channel rises, the header only
+            (finder.SMALL_TAB[1], finder.SMALL_WIDTHS, [finder.SMALL_HEAD]),  # «До монеты», as build_sheets puts it: no small channel rises, the header only
+            (finder.BOTS_TAB[1], finder.BOTS_WIDTHS, [finder.BOTS_HEAD])]  # «Стали ботами»: no channel turned bot, the header only
 
 
 def body_of(bodies, key):
@@ -64,7 +65,7 @@ class HelpTest(unittest.TestCase):
         gs = (REPO / "sheets_webhook.gs").read_text(encoding="utf-8")
         lists_head = re.findall(r"'([^']+)'", re.search(r"const LISTS_HEAD = \[(.*?)\];", gs).group(1))
         self.assertEqual({group: list(columns) for group, columns in finder.COLUMN_HELP.items()},
-                         {"anomalies": finder.ANOMALY_HEAD, "small": finder.SMALL_HEAD, "runs": ["Вкладки"],
+                         {"anomalies": finder.ANOMALY_HEAD, "small": finder.SMALL_HEAD, "bots": finder.BOTS_HEAD, "runs": ["Вкладки"],
                           "lists": [*lists_head, "Дата добавления", "Как пользоваться"],
                           "phrases": finder.PHRASE_HEAD, "suggest": finder.SUGGEST_HEAD, "help": finder.HELP_HEAD,
                           "sync": finder.SYNC_HEAD})
@@ -162,6 +163,46 @@ class HelpTest(unittest.TestCase):
                     self.assertNotIn("меньше 50", text, (group, header))
         self.assertNotIn("MIN_VIEWS_PER_SUB", finder.__doc__)
 
+    def test_the_bots_tab_has_the_header_the_owner_approved_on_2026_10_26_and_its_group(self):
+        head = ["Ссылка на канал", "Когда был нормальным", "Когда стал ботом", "Какое правило поймало", "Подписчики тогда", "Подписчики сейчас"]
+        self.assertEqual(finder.BOTS_HEAD, head)
+        self.assertEqual(CONFIG["bots"], {"approved": head, "pending": []})
+        self.assertEqual((finder.TAB_GROUPS["bots"], finder.HELP_TITLES["bots"]), ("bots", "Стали ботами"))
+        self.assertEqual(list(CONFIG)[-3:], ["help", "bots", "sync"])   # the tabs of the Sheet in their order, the status tab last
+        self.assertEqual(list(finder.COLUMN_FORMATS["bots"].items()),
+                         [("Ссылка на канал", "General"), ("Когда был нормальным", "@"), ("Когда стал ботом", "@"),
+                          ("Какое правило поймало", "@"), ("Подписчики тогда", "#,##0"), ("Подписчики сейчас", "#,##0")])
+
+    def test_the_help_of_the_bots_tab_is_the_text_the_owner_approved(self):
+        help = finder.COLUMN_HELP["bots"]
+        self.assertEqual(help["Ссылка на канал"], (
+            "Канал, который сначала был нормальным, а потом его поймало правило против ботов и накрутки. Такой канал скрыт со всех "
+            "остальных вкладок, а здесь остаётся навсегда.", "Ссылка на канал на YouTube.", "Всегда заполнено."))
+        self.assertEqual(help["Когда был нормальным"], (
+            "Дата последнего замера, где ни одно правило против ботов канал не ловило.", "ГГГГ-ММ-ДД.", "Всегда заполнено."))
+        self.assertEqual(help["Когда стал ботом"], (
+            "Дата первого замера после этого, где правило канал поймало.", "ГГГГ-ММ-ДД.", "Всегда заполнено."))
+        self.assertEqual(help["Какое правило поймало"], (
+            "Почему канал считается ботом.",
+            "Одно из: купленные лайки, купленные просмотры, мёртвые подписчики, подписчики пачкой, мало просмотров на подписчика "
+            "(меньше 10), подписчиков больше, чем просмотров у лучшего видео («*»).", "Всегда заполнено."))
+        self.assertEqual(help["Подписчики тогда"], ("Подписчики на дату «Когда был нормальным».", "Число от YouTube.", "Всегда заполнено."))
+        self.assertEqual(help["Подписчики сейчас"], ("Подписчики в последнем замере канала.", "Число от YouTube.", "Всегда заполнено."))
+
+    def test_the_texts_that_told_the_star_of_old_channels_only_say_any_age_now(self):
+        star = finder.COLUMN_HELP["anomalies"]["*"][1]
+        self.assertIn("Канала со «*» нет на вкладках, в любом возрасте (решение владельца 26.10.2026; до этого только старые)", star)
+        self.assertNotIn("Старого канала", star)
+        for where in (finder.COLUMN_HELP["help"]["Вкладка"][1], finder.COLUMN_HELP["runs"]["Вкладки"][0],
+                      finder.COLUMN_HELP["sync"]["Значение"][1]):
+            self.assertNotIn("старые со «*»", where)
+            self.assertNotIn("старый со «*»", where)
+            self.assertIn("«*»", where)
+            self.assertIn("меньше 10 просмотров канала на подписчика", where)
+        self.assertIn("(BOT_VIEWS_PER_SUB=10)", finder.COLUMN_HELP["help"]["Вкладка"][1])
+        self.assertIn("Отсеяны правилами: шортсы, «*», накрутка (не показаны)", finder.COLUMN_HELP["sync"]["Что"][1])
+        self.assertIn("«Стали ботами»", finder.__doc__)
+
     def test_the_help_of_the_subscribers_column_points_to_the_small_tab(self):
         how = finder.COLUMN_HELP["anomalies"]["Подписчики"][1]
         self.assertIn("(MIN_SUBS=1000).", how)
@@ -187,7 +228,7 @@ class HelpTest(unittest.TestCase):
 
 class FormatsTest(SheetCase):
     def test_every_header_has_a_format_and_no_format_is_left_over(self):
-        for group in ("anomalies", "small", "phrases", "suggest", "help"):
+        for group in ("anomalies", "small", "bots", "phrases", "suggest", "help"):
             self.assertEqual(list(finder.COLUMN_FORMATS[group]), list(finder.COLUMN_HELP[group]), group)
 
     def test_the_patterns_are_sheets_patterns_and_a_date_is_text(self):
@@ -394,17 +435,28 @@ class BodyTest(SheetCase):
                          [("small", "До монеты", "replace"), ("all", "Все каналы", "replace"), ("anomalies_1", "Аномалии 1", "replace"), ("anomalies_2", "Аномалии 2", "replace"),
                           ("anomalies_3", "Аномалии 3", "replace"), ("anomalies_4", "Аномалии 4", "replace"),
                           ("lists", "Списки", "keep"), ("phrases", "Фразы", "replace"), ("suggest", "Подсказки", "replace"),
-                          ("help", "Справка", "replace")])
+                          ("help", "Справка", "replace"), ("bots", "Стали ботами", "replace")])  # the status tab comes after them
 
     def test_the_small_tab_is_found_by_its_name_whatever_its_place_and_is_first_even_without_rows(self):
         phrases, suggestion, *rest = workbook()
-        self.assertEqual(rest[-1][0], "До монеты")
-        for sheets in ([phrases, suggestion, *rest], [phrases, suggestion, rest[-1], *rest[:-1]]):  # after the tabs, or before them
+        small, bots = rest[-2:]
+        self.assertEqual((small[0], bots[0]), ("До монеты", "Стали ботами"))
+        for sheets in ([phrases, suggestion, *rest], [phrases, suggestion, small, *rest[:-2], bots]):  # after the tabs, or before them
             bodies = finder.sheet_bodies(sheets)
             self.assertEqual((bodies[0]["key"], bodies[0]["rows"]), ("small", [finder.SMALL_HEAD]))  # header only
             self.assertEqual(bodies[1]["key"], "all")
-        without = finder.sheet_bodies([phrases, suggestion, *rest[:-1]])  # a workbook that has none: no such tab, the rest as before
+        without = finder.sheet_bodies([phrases, suggestion, *rest[:-2], bots])  # a workbook that has none: no such tab, the rest as before
         self.assertEqual([b["key"] for b in without], [b["key"] for b in finder.sheet_bodies(workbook()) if b["key"] != "small"])
+
+    def test_the_bots_tab_is_found_by_its_name_and_is_last_wherever_the_workbook_has_it(self):
+        phrases, suggestion, *rest = workbook()
+        bots = rest[-1]
+        for sheets in ([phrases, suggestion, *rest], [phrases, suggestion, bots, *rest[:-1]]):
+            bodies = finder.sheet_bodies(sheets)
+            self.assertEqual((bodies[-1]["key"], bodies[-1]["rows"]), ("bots", [finder.BOTS_HEAD]))
+            self.assertEqual(bodies[-2]["key"], "help")
+        without = finder.sheet_bodies([phrases, suggestion, *rest[:-1]])  # a workbook that has none (a database with no run): no such tab
+        self.assertEqual([b["key"] for b in without], [b["key"] for b in finder.sheet_bodies(workbook()) if b["key"] != "bots"])
 
     def test_every_replace_tab_has_a_format_and_a_note_for_each_column_and_lists_has_only_notes(self):
         for body in finder.sheet_bodies(workbook()):
@@ -427,7 +479,7 @@ class BodyTest(SheetCase):
 
     def test_the_body_is_built_without_the_network(self):
         with mock.patch.object(finder.urllib.request, "urlopen", side_effect=AssertionError("network")):
-            self.assertEqual(len(finder.sheet_bodies(workbook())), 10)
+            self.assertEqual(len(finder.sheet_bodies(workbook())), 11)
 
     def test_the_share_goes_out_as_a_percent_text_and_the_counts_as_numbers(self):
         head = finder.SUGGEST_HEAD
