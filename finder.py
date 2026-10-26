@@ -3523,9 +3523,10 @@ def bot_rule(s: dict, batch: bool) -> str | None:
     """The verdict on ONE measure `s` (a snapshot or a `small` row: a dict with subs, channel_views, top_views and bot) by
     the rules the tabs apply (owner, 2026-10-26): the first that holds of the row's own bot rule (bot_reason's, when
     non-empty), "мало просмотров на подписчика" (under BOT_VIEWS_PER_SUB), the "*" (top views under the subscribers), and
-    "подписчики пачкой" when `batch` (bot_batch says so for the trail up to this measure). None: clean. "?": nothing caught
-    it but the channel's views are unknown, so it is not called clean either (tab «Стали ботами» takes only a measure that
-    was clean as the last good one)."""
+    "подписчики пачкой" when `batch` (bot_batch says so for the trail up to this measure). None: clean, which only a
+    measure that a rule judged can be (bot ""). "?": nothing caught it but the channel's views are unknown, or no rule has
+    judged it (bot NULL: H1-H3 never ran on it), so it is not called clean either (tab «Стали ботами» takes only a clean
+    measure as the last good one: a channel judged for the first time today was not "normal" on an old unjudged date)."""
     views = s["channel_views"]
     if s["bot"]:
         return s["bot"]
@@ -3536,7 +3537,7 @@ def bot_rule(s: dict, batch: bool) -> str | None:
         return "подписчиков больше, чем просмотров у лучшего видео («*»)"
     if batch:
         return "подписчики пачкой"
-    return "?" if views is None else None
+    return "?" if views is None or s["bot"] is None else None
 
 
 def bot_batch(trail: list, min_subs: int) -> bool:
@@ -3630,8 +3631,9 @@ def small_sheet(con: sqlite3.Connection, is_banned) -> tuple:
             subs, views, videos = r["subs"], r["channel_views"], d["videos"]
             age = small_age(r["created"], d["oldest_at"], run_time)
             growth = small_growth(trail[cid], run_time, subs, views, age)
+            top = d["top_views"] if d["top_views"] is not None and d["top_views"] < d["subs"] else None  # the "*" is judged at the deep read: later subscribers do not make it
             seen = {"run_at": newest, "first_video_at": r["created"], "shorts": d["shorts"], "videos": videos,
-                    "top_views": d["top_views"], "subs": subs, "channel_views": views,
+                    "top_views": top, "subs": subs, "channel_views": views,
                     "bot": cid in flagged or bot_batch(trail[cid], 30)}
             if not small_rising(growth) or left_out(seen):
                 continue
@@ -3649,11 +3651,11 @@ def small_sheet(con: sqlite3.Connection, is_banned) -> tuple:
 
 def bots_sheet(con: sqlite3.Connection, is_banned) -> tuple:
     """The tab «Стали ботами» as (name, widths, rows), worked out from the history in `snapshots` and `small` (no table of
-    its own): every channel's measures, oldest first, each judged by bot_rule (H4 by bot_batch over the trail up to it: 50
-    subscribers for a snapshot, 30 for a small channel's row). A channel is listed when some measure was clean and a LATER one
-    is caught: "Когда был нормальным" is the last clean measure before the first catch that follows a clean one, "Когда стал
-    ботом" that catch; it stays listed when it turns clean again (the history does not change). A measure judged "?" is
-    neither clean nor caught. Subscribers then are those of the clean measure, now those of the channel's newest measure.
+    its own): every channel's measures, oldest first, each judged by bot_rule (H4 by bot_batch over the trail of its own
+    table up to it, as the tabs hide: the snapshots' points with 50 subscribers, the small rows' points with 30). A channel
+    is listed when some measure was clean and a LATER one is caught: "Когда был нормальным" is the last clean measure before
+    the first catch that follows a clean one, "Когда стал ботом" that catch; it stays listed when it turns clean again
+    (the history does not change). A measure judged "?" is neither clean nor caught. Subscribers then are those of the clean measure, now those of the channel's newest measure.
     Banned channels are left out. Newest "Когда стал ботом" first, then by link. No such channel: the header only."""
     measures = defaultdict(list)  # per channel: its snapshots and small rows, as dicts
     for table in ("snapshots", "small"):
@@ -3664,13 +3666,14 @@ def bots_sheet(con: sqlite3.Connection, is_banned) -> tuple:
         trail.sort(key=lambda m: m["run_at"])
         if is_banned(cid, trail[-1]["url"]):
             continue
-        points = [(datetime.fromisoformat(m["run_at"]), m["subs"], m["channel_views"], m["videos"]) for m in trail]
+        points = {False: [], True: []}  # the points of the snapshots and of the small rows apart: each tab judges the batch on its own trail
         clean = None
         # ponytail: bot_batch over each prefix of the trail is O(n²) a channel (1400 channels of 60 measures: about 3 s a
         # build); let bot_batch hand out its hits once if the sync ever feels it
-        for n, m in enumerate(trail):
+        for m in trail:
+            points[m["small"]].append((datetime.fromisoformat(m["run_at"]), m["subs"], m["channel_views"], m["videos"]))
             # a small row whose videos were not read has no top views and no verdict: it is unknown, as small_sheet never shows it
-            rule = "?" if m["small"] and m["videos"] is None else bot_rule(m, bot_batch(points[:n + 1], 30 if m["small"] else 50))
+            rule = "?" if m["small"] and m["videos"] is None else bot_rule(m, bot_batch(points[m["small"]], 30 if m["small"] else 50))
             if rule is None:
                 clean = m
             elif rule != "?" and clean:

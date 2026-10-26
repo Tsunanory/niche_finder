@@ -3,10 +3,12 @@ import io
 import json
 import logging
 import math
+import os
 import random
 import re
 import sqlite3
 import tempfile
+import time
 import unittest
 import urllib.error
 import zipfile
@@ -341,11 +343,12 @@ def top(items, ta=None, white=()):
 def young_channels(*specs):
     """A FakeAPI where every (name, subs, video_count, age_days) is an anomaly found by the keyword "t".
 
-    Each channel has one upload, the found 2-hour video itself (as many views as the channel has subscribers: no "*").
+    Each channel has one upload, the found 2-hour video itself (twice as many views as the channel has subscribers: no "*",
+    and its views differ from the subscribers, so that a column built on the wrong one shows).
     """
     return FakeAPI(
         search={("t", None): search_page(["v_" + name for name, *_ in specs])},
-        videos={"v_" + name: video("v_" + name, "C_" + name, "PT2H", views=subs) for name, subs, *_ in specs},
+        videos={"v_" + name: video("v_" + name, "C_" + name, "PT2H", views=2 * subs) for name, subs, *_ in specs},
         channels={"C_" + name: channel("C_" + name, subs, "UU_" + name, video_count=count, title=name, created=ago(age))
                   for name, subs, count, age in specs},
         playlists={("UULF_" + name, None): page([ago(age)], ids=["v_" + name]) for name, _, _, age in specs})
@@ -1693,7 +1696,7 @@ class RunCase(unittest.TestCase):
                 ("b", None): ("error", 403, "quotaExceeded"),
             },
             videos={
-                "v_new": video("v_new", "C_new", "PT2H", title='Rain, "Lofi" & Chill', views=2500, likes=45,  # as many views as subscribers: no "*"
+                "v_new": video("v_new", "C_new", "PT2H", title='Rain, "Lofi" & Chill', views=5000, likes=45,  # twice as many views as subscribers: no "*"
                                published="2026-09-30T00:00:00Z"),
                 "u_new_a": video("u_new_a", "C_new", "PT3M", views=10 ** 6, published="2026-08-20T10:00:00Z"),
                 "v_short": video("v_short", "C_short", "PT15M", published="2026-09-30T00:00:00Z"),
@@ -1702,7 +1705,7 @@ class RunCase(unittest.TestCase):
                 "v_small": video("v_small", "C_small", "PT1H30M", published="2026-09-30T00:00:00Z"),
                 "v_hidden": video("v_hidden", "C_hidden", "PT3H", published="2026-09-30T00:00:00Z"),
                 "v_many": video("v_many", "C_many", "PT2H", published="2026-09-30T00:00:00Z"),
-                "v_young": video("v_young", "C_young", "PT3H", views=1800, published="2026-09-25T00:00:00Z"),  # as many as its subscribers: no "*"
+                "v_young": video("v_young", "C_young", "PT3H", views=3600, published="2026-09-25T00:00:00Z"),  # twice as many as its subscribers: no "*"
             },
             channels={
                 "C_new": channel("C_new", 2500, "UU_new", video_count=12, title="New Lofi Channel",
@@ -2273,15 +2276,15 @@ class RunTest(RunCase):
         self.assertEqual(set(snaps), {"C_new", "C_young"})  # not the old, small, hidden-subscriber or 270-video ones
         self.assertEqual(snaps["C_new"], {
             "run_at": run_at, "channel_id": "C_new", "url": "https://www.youtube.com/@newlofi", "subs": 2500,
-            "first_video_at": "2026-08-20T10:00:00+00:00", "top_views": 2500, "top_title": 'Rain, "Lofi" & Chill',
+            "first_video_at": "2026-08-20T10:00:00+00:00", "top_views": 5000, "top_title": 'Rain, "Lofi" & Chill',
             "top_published_at": "2026-09-30T00:00:00Z", "source": "поиск", "white": None,  # the 3-minute upload never
-            "videos": 2, "oldest_at": "2026-08-20T10:00:00+00:00", "median_views": 2500,  # becomes the top, but is counted
+            "videos": 2, "oldest_at": "2026-08-20T10:00:00+00:00", "median_views": 5000,  # becomes the top, but is counted
             "channel_views": 1234560, "top_likes": 45, "shorts": 0, "bot": ""})
         self.assertEqual(snaps["C_young"], {
             "run_at": run_at, "channel_id": "C_young", "url": url("C_young"), "subs": 1800,
-            "first_video_at": "2026-09-01T00:00:00+00:00", "top_views": 1800, "top_title": "v_young",
+            "first_video_at": "2026-09-01T00:00:00+00:00", "top_views": 3600, "top_title": "v_young",
             "top_published_at": "2026-09-25T00:00:00Z", "source": "поиск", "white": None,
-            "videos": 1, "oldest_at": "2026-09-25T00:00:00+00:00", "median_views": 1800,
+            "videos": 1, "oldest_at": "2026-09-25T00:00:00+00:00", "median_views": 3600,
             "channel_views": None, "top_likes": None, "shorts": 0, "bot": ""})
         # "b" failed before it found anything, so only "a" has a funnel row
         self.assertEqual(self.query("SELECT run_at, keyword, found, blacklisted, ta, live_or_bad, too_short, qualified, channels, anomalies, cut FROM funnel"), [{
@@ -2331,7 +2334,7 @@ class RunTest(RunCase):
         stats = self.run_finder(["a"], NOW)
         self.assertEqual(stats["anomalies"], 2)
         row = self.snapshots()["C_new"]  # the channel still gets its snapshot, from its other uploads
-        self.assertEqual((row["first_video_at"], row["top_views"]), ("2026-08-20T10:00:00+00:00", 2500))
+        self.assertEqual((row["first_video_at"], row["top_views"]), ("2026-08-20T10:00:00+00:00", 5000))
 
     def test_a_run_writes_the_database_the_workbook_and_last_ok_and_nothing_else(self):
         self.run_finder(["a"], NOW)
@@ -2971,10 +2974,10 @@ class RefreshTest(RunCase):
         later = self.snapshots(LATER)
         self.assertEqual((later["C_new"]["subs"], later["C_new"]["top_views"]), (3100, 1500))
         self.assertEqual(self.snapshots(NOW)["C_new"]["subs"], 2500)  # the earlier snapshot is not touched
-        self.assertEqual(self.snapshots(NOW)["C_new"]["top_views"], 2500)
+        self.assertEqual(self.snapshots(NOW)["C_new"]["top_views"], 5000)
         # subscribers, age, long videos, views; the score divides by the root of the videos, so C_young leads now
-        self.assertEqual([r[3:7] for r in self.sheet(LATER)[1:]], [[1800, 37, 1, 1800], [3100, 48, 2, 1500]])
-        self.assertEqual([r[3:7] for r in self.sheet(NOW)[1:]], [[1800, 36, 1, 1800], [2500, 47, 2, 2500]])
+        self.assertEqual([r[3:7] for r in self.sheet(LATER)[1:]], [[1800, 37, 1, 3600], [3100, 48, 2, 1500]])
+        self.assertEqual([r[3:7] for r in self.sheet(NOW)[1:]], [[1800, 36, 1, 3600], [2500, 47, 2, 5000]])
 
     def test_a_stored_channel_old_by_creation_and_by_its_first_long_video_is_not_requested(self):
         self.run_finder(["a"], NOW)
@@ -2995,7 +2998,7 @@ class RefreshTest(RunCase):
         self.fake.search[("e", None)] = search_page(["v_young"])  # C_new is only re-checked
         stats = self.run_finder(["e"], LATER)
         self.assertEqual((stats["channels"], stats["anomalies"]), (2, 2))
-        self.assertEqual(self.snapshots(LATER)["C_new"]["top_views"], 2500)
+        self.assertEqual(self.snapshots(LATER)["C_new"]["top_views"], 5000)
 
     def test_a_stored_channel_that_now_hides_its_subscribers_gets_no_snapshot(self):
         self.run_finder(["a"], NOW)
@@ -3169,13 +3172,13 @@ class WorkbookTest(RunCase):
 
     def test_a_run_sheet_has_the_exact_values_and_the_link_is_a_hyperlink(self):
         self.run_finder(["a"], NOW)
-        # both have as many views as subscribers: no star
-        young = [50, None, url("C_young"), 1800, 36, 1, 1800, "v_young", "2026-09-25", None, "поиск", finder.label(finder.stamp(NOW))[:10],
-                 "a (0.27 видео в сутки, архианомалия)", None, None, 6.2]  # 1800 / 36 / sqrt(1); 1800 views / 291 hours = 6.19 VPH
-        new = [37.6, None, "https://www.youtube.com/@newlofi", 2500, 47, 2, 2500, 'Rain, "Lofi" & Chill', "2026-09-30",
+        # both have twice as many top views as subscribers: no star, and a column built on the subscribers would show
+        young = [50, None, url("C_young"), 1800, 36, 1, 3600, "v_young", "2026-09-25", None, "поиск", finder.label(finder.stamp(NOW))[:10],
+                 "a (0.27 видео в сутки, архианомалия)", None, None, 12.4]  # 1800 / 36 / sqrt(1); 3600 views / 291 hours = 12.37 VPH
+        new = [37.6, None, "https://www.youtube.com/@newlofi", 2500, 47, 2, 5000, 'Rain, "Lofi" & Chill', "2026-09-30",
                None, "поиск", finder.label(finder.stamp(NOW))[:10],
-               "a (0.27 видео в сутки, архианомалия)", 18573.7, 18, 14.6]  # 2500 / 47 / sqrt(2) = 37.61: the two long videos count;
-        # 1234560 views / 47 / sqrt(2) = 18573.7 (no bot rule hits); 45 likes on 2500 views = 18 in a thousand; 2500 views / 171 hours = 14.62 VPH
+               "a (0.27 видео в сутки, архианомалия)", 18573.7, 9, 29.2]  # 2500 / 47 / sqrt(2) = 37.61: the two long videos count;
+        # 1234560 views / 47 / sqrt(2) = 18573.7 (no bot rule hits); 45 likes on 5000 views = 9 in a thousand; 5000 views / 171 hours = 29.24 VPH
         self.assertEqual(self.sheet(NOW), [RUN_HEADER, [*young, "1, 2"], [*new, "1, 2"]])
         for number, rows in ((1, [young, new]), (2, [young, new]), (3, []), (4, [])):  # both are young: tabs 1 and 2
             self.assertEqual([padded(r, 16) for r in self.tab(number)], [ANOMALY_HEADER, *rows], number)
@@ -4669,8 +4672,10 @@ class BotRuleTest(unittest.TestCase):
 
     def test_an_empty_or_missing_rule_of_the_row_is_no_verdict(self):
         self.assertIsNone(self.rule(bot=""))
-        self.assertIsNone(self.rule(bot=None, views=50000))  # never judged: the views, the star and the batch still speak
-        self.assertEqual(self.rule(bot=None, views=100), "мало просмотров на подписчика")
+        self.assertEqual(self.rule(bot=None, views=50000), "?")  # never judged: H1-H3 never ran on it, so it is unknown ...
+        self.assertEqual(self.rule(bot=None, views=100), "мало просмотров на подписчика")  # ... but the views, the star and the batch still catch it
+        self.assertEqual(self.rule(bot=None, views=100000, top=1), self.STAR)
+        self.assertEqual(self.rule(bot=None, views=100000, batch=True), "подписчики пачкой")
 
     def test_a_row_no_rule_has_judged_goes_by_the_old_50_views_a_subscriber_as_the_tabs_do(self):
         self.assertEqual(self.rule(bot=None, views=49999), "мало просмотров на подписчика")
@@ -4681,6 +4686,7 @@ class BotRuleTest(unittest.TestCase):
 
     def test_a_row_with_unknown_channel_views_that_nothing_else_catches_is_unknown_not_clean(self):
         self.assertEqual(self.rule(views=None), "?")
+        self.assertEqual(self.rule(views=None, top=None), "?")  # nothing known at all: still unknown
         self.assertEqual(self.rule(views=None, top=1), self.STAR)
         self.assertEqual(self.rule(views=None, batch=True), "подписчики пачкой")
         self.assertEqual(self.rule(views=None, bot="купленные лайки"), "купленные лайки")
@@ -4756,6 +4762,16 @@ class BotsSheetTest(unittest.TestCase):
         self.snap("H", 1, 1000, views=30000, bot="купленные лайки")
         self.assertEqual(self.rows(), [])
 
+    def test_a_snapshot_no_rule_has_judged_is_never_the_last_normal_one(self):
+        # the cloud DB: every snapshot before 2026-10-23 has bot NULL and fill_bots judges only the latest one; nothing about
+        # the channel changed, so it was not "normal until the day it was caught"
+        for days in (8, 6, 4, 2):
+            self.snap("N", days, 1500, views=100000, bot=None)
+        self.snap("N", 0, 1500, views=100000, bot="купленные лайки")   # the same numbers, now judged
+        self.assertEqual(self.rows(), [])
+        self.snap("N", 9, 1500)                          # a judged clean one before them: that is the last normal measure
+        self.assertEqual(self.rows(), [[url(self.cid("N")), self.day(9), self.day(0), "купленные лайки", 1500, 1500]])
+
     def test_a_small_row_whose_videos_were_not_read_is_unknown_not_normal(self):
         self.small("M", 4, 300, views=20000)  # a plain measure: no top views, so the «*» could not be seen
         self.small("M", 1, 310, views=21000, top=200, bot="", videos=3)
@@ -4802,6 +4818,38 @@ class BotsSheetTest(unittest.TestCase):
         self.snap("G", 1, 430, views=10100)          # the same on a snapshot: under 50
         self.assertEqual([r[0] for r in self.rows()], [url(self.cid("F"))])
         self.assertEqual(self.rows()[0][3], "подписчики пачкой")
+
+    def test_a_batch_is_judged_inside_one_table_as_the_tabs_hide(self):
+        self.small("T", 4, 900, views=20000, videos=3, top=5000, bot="")
+        self.snap("T", 1, 1100, views=20300)         # +200 subscribers on +300 views since the small row: a batch only if the two tables were one trail
+        self.assertEqual(self.rows(), [])
+
+    def test_a_batch_with_a_video_gone_or_with_unknown_views_is_no_batch(self):
+        self.snap("V", 8, 1000, views=50000, videos=10)
+        self.snap("V", 1, 1060, views=51000, videos=9)   # 60 subscribers on 1000 views, but a long video was deleted
+        self.snap("W", 8, 1000, views=50000, videos=10)
+        self.snap("W", 1, 1060, views=51000, videos=10)  # the same without the deleted video
+        self.snap("X", 8, 1000, views=50000)
+        self.snap("X", 4, 1000, views=None)
+        self.snap("X", 1, 1060, views=None)              # unknown views are not 0 views
+        self.assertEqual([r[0] for r in self.rows()], [url(self.cid("W"))])
+
+    def test_the_dates_are_the_local_days_of_the_owner_not_the_utc_ones(self):
+        self.addCleanup(time.tzset)                      # after the environment is back
+        for days_back, bot in ((6, ""), (5, "купленные лайки")):
+            when = datetime(2026, 10, 7 - days_back + 1, 20, 30, tzinfo=timezone.utc)  # 20:30 UTC is already the next day at UTC+7
+            self.snap("L", (NOW - when) / timedelta(days=1), 1500, bot=bot)
+        self.assertEqual(self.con.execute("SELECT run_at FROM snapshots ORDER BY run_at").fetchone()[0][:10], "2026-10-02")
+        with mock.patch.dict(os.environ, {"TZ": "Asia/Saigon"}):
+            time.tzset()
+            self.assertEqual(self.rows(), [[url(self.cid("L")), "2026-10-03", "2026-10-04", "купленные лайки", 1500, 1500]])
+
+    def test_a_ban_by_handle_is_checked_against_the_link_of_the_newest_measure(self):
+        self.snap("A", 3, 1500)
+        self.snap("A", 1, 1500, bot="купленные лайки")
+        self.con.execute("UPDATE snapshots SET url = 'https://www.youtube.com/@Lofi' WHERE run_at = ?", (self.at(1),))  # the older link has no handle
+        self.assertEqual(len(self.rows()), 1)
+        self.assertEqual(self.rows(banned=["@lofi"]), [])
 
     def test_a_channel_that_grew_from_small_to_big_is_one_history(self):
         self.small("H", 4, 900, views=20000, videos=3, top=5000, bot="")
@@ -5453,6 +5501,16 @@ class SmallSheetTest(unittest.TestCase):
             self.measure(name, 1, 100, 5000, created=created)
             self.measure(name, 0, 140, 9000, created=created, deep=2, shorts=shorts, top=top)
         self.assertEqual(self.links(), [url(self.cid(n)) for n in "KL"])
+
+    def test_the_star_is_judged_at_the_deep_read_not_on_the_subscribers_of_a_later_row(self):
+        # X: read 12 hours ago with 290 subscribers and a top video of 300 views (no star then); 310 subscribers now, rising
+        # S: read just now with 290 subscribers and a top video of 280 views: the star
+        for name, top in (("X", 300), ("S", 280)):
+            self.measure(name, 1, 150, 5000)
+            self.measure(name, 0.5, 290, 8000, deep=2, top=top)
+        self.measure("X", 0, 310, 9000)
+        self.measure("S", 0, 290, 9000)
+        self.assertEqual(self.links(), [url(self.cid("X"))])
 
     def test_fewer_than_10_views_a_subscriber_hide_a_rising_channel_too(self):
         for name, views in (("V", 1399), ("W", 1400)):  # 9.99 and exactly 10 a subscriber
@@ -6823,11 +6881,11 @@ class SheetsPushTest(RunCase):
                          [(key, name, "replace", with_heat(ANOMALY_WIDTHS, HEAT_WIDTHS), with_heat(ANOMALY_HEADER))
                           for key, name in zip([ALL_KEY, *TAB_KEYS], [ALL_NAME, *TAB_NAMES])])
         self.assertNotIn("Аномалии", [t["name"] for t in payload["sheets"]])  # the old single tab is gone
-        young = with_heat([50, "", '=HYPERLINK("%s")' % url("C_young"), 1800, 36, 1, 1800, "v_young", "2026-09-25", "", "поиск", finder.label(finder.stamp(NOW))[:10],
-                          "a (0.27 видео в сутки, архианомалия)", "", "", 6.2], [0.25, "", 1.0, "", 1.0])  # a first sight has no trend; the reach 1800 / 1800 is 1, far below the norm
-        new = with_heat([37.6, "", '=HYPERLINK("https://www.youtube.com/@newlofi")', 2500, 47, 2, 2500, 'Rain, "Lofi" & Chill',
+        young = with_heat([50, "", '=HYPERLINK("%s")' % url("C_young"), 1800, 36, 1, 3600, "v_young", "2026-09-25", "", "поиск", finder.label(finder.stamp(NOW))[:10],
+                          "a (0.27 видео в сутки, архианомалия)", "", "", 12.4], [0.25, "", 2.0, "", 1.0])  # a first sight has no trend; the reach 3600 / 1800 is 2, far below the norm
+        new = with_heat([37.6, "", '=HYPERLINK("https://www.youtube.com/@newlofi")', 2500, 47, 2, 5000, 'Rain, "Lofi" & Chill',
                          "2026-09-30", "", "поиск", finder.label(finder.stamp(NOW))[:10],
-                         "a (0.27 видео в сутки, архианомалия)", 18573.7, 18.0, 14.6], [0.25, "", 1.0, "", 1.0])
+                         "a (0.27 видео в сутки, архианомалия)", 18573.7, 9.0, 29.2], [0.25, "", 2.0, "", 1.0])
         self.assertEqual([t["rows"][1:] for t in tabs], [[young, new], [young, new], [young, new], [], []])  # both are young: all channels, tabs 1 and 2
 
     def test_older_runs_stay_in_the_workbook_only_and_the_tabs_show_every_channels_latest(self):

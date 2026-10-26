@@ -290,7 +290,7 @@ class RunTests(T.RunCase):
         for video in ("v_new", "v_young"):
             self.fake.videos[video]["snippet"]["tags"] = ["western gothic", "gothic"]
         for name, value in (("AUTO_KEYS_MIN_CHANNELS", 2), ("AUTO_KEYS_MIN_LIFT", 0.0), ("AUTO_KEYS_MIN_VIEWS", 0)):
-            patcher = mock.patch.object(finder, name, value)  # the fake has two channels, 2500 and 1800 views: the defaults need more
+            patcher = mock.patch.object(finder, name, value)  # the fake has two channels, 5000 and 3600 views: the defaults need more
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -303,7 +303,7 @@ class RunTests(T.RunCase):
         lines = [r.getMessage() for r in logs.records if r.getMessage().startswith("Авто-ключи")]
         self.assertEqual(len(lines), 1)
         self.assertEqual(lines[0], "Авто-ключи в поиске (1): gothic; новые в этом запуске: gothic " + REMOVE)  # "western gothic" has the same channels: once
-        self.assertEqual(self.auto(), [{"term": "gothic", "added_at": finder.stamp(T.NOW), "anomaly_channels": 2, "median_views": 2150}])  # the median of 2500 and 1800
+        self.assertEqual(self.auto(), [{"term": "gothic", "added_at": finder.stamp(T.NOW), "anomaly_channels": 2, "median_views": 4300}])  # the median of 5000 and 3600
 
     def test_auto_keys_off_adds_nothing(self):
         with mock.patch.object(finder, "AUTO_KEYS", False), self.assertLogs("finder", level="INFO") as logs:
