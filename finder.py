@@ -3529,7 +3529,8 @@ def bot_rule(s: dict, batch: bool) -> str | None:
     views = s["channel_views"]
     if s["bot"]:
         return s["bot"]
-    if views is not None and views < BOT_VIEWS_PER_SUB * s["subs"]:
+    floor = MIN_VIEWS_PER_SUB if s["bot"] is None else BOT_VIEWS_PER_SUB  # a row no rule has judged goes by the old rule, as in left_out
+    if views is not None and views < floor * s["subs"]:
         return "мало просмотров на подписчика"
     if s["top_views"] is not None and s["top_views"] < s["subs"]:
         return "подписчиков больше, чем просмотров у лучшего видео («*»)"
@@ -3657,7 +3658,7 @@ def bots_sheet(con: sqlite3.Connection, is_banned) -> tuple:
     measures = defaultdict(list)  # per channel: its snapshots and small rows, as dicts
     for table in ("snapshots", "small"):
         for r in con.execute("SELECT run_at, channel_id, url, subs, channel_views, videos, top_views, bot FROM " + table):
-            measures[r["channel_id"]].append({**r, "min_subs": 30 if table == "small" else 50})
+            measures[r["channel_id"]].append({**r, "small": table == "small"})
     rows = []
     for cid, trail in measures.items():
         trail.sort(key=lambda m: m["run_at"])
@@ -3668,7 +3669,8 @@ def bots_sheet(con: sqlite3.Connection, is_banned) -> tuple:
         # ponytail: bot_batch over each prefix of the trail is O(n²) a channel (1400 channels of 60 measures: about 3 s a
         # build); let bot_batch hand out its hits once if the sync ever feels it
         for n, m in enumerate(trail):
-            rule = bot_rule(m, bot_batch(points[:n + 1], m["min_subs"]))
+            # a small row whose videos were not read has no top views and no verdict: it is unknown, as small_sheet never shows it
+            rule = "?" if m["small"] and m["videos"] is None else bot_rule(m, bot_batch(points[:n + 1], 30 if m["small"] else 50))
             if rule is None:
                 clean = m
             elif rule != "?" and clean:

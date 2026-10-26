@@ -4669,8 +4669,12 @@ class BotRuleTest(unittest.TestCase):
 
     def test_an_empty_or_missing_rule_of_the_row_is_no_verdict(self):
         self.assertIsNone(self.rule(bot=""))
-        self.assertIsNone(self.rule(bot=None))        # never judged: the views, the star and the batch still speak
+        self.assertIsNone(self.rule(bot=None, views=50000))  # never judged: the views, the star and the batch still speak
         self.assertEqual(self.rule(bot=None, views=100), "мало просмотров на подписчика")
+
+    def test_a_row_no_rule_has_judged_goes_by_the_old_50_views_a_subscriber_as_the_tabs_do(self):
+        self.assertEqual(self.rule(bot=None, views=49999), "мало просмотров на подписчика")
+        self.assertIsNone(self.rule(bot="", views=49999))  # judged clean: only the 10 a subscriber of every row
 
     def test_unknown_top_views_are_no_star(self):
         self.assertIsNone(self.rule(top=None))
@@ -4747,6 +4751,16 @@ class BotsSheetTest(unittest.TestCase):
                           url(self.cid("S")): "подписчиков больше, чем просмотров у лучшего видео («*»)",
                           url(self.cid("P")): "подписчики пачкой"})
 
+    def test_a_measure_the_old_50_rule_hid_was_not_normal(self):
+        self.snap("H", 4, 1000, views=30000, bot=None)  # never judged, 30 views a subscriber: hidden by the old rule then
+        self.snap("H", 1, 1000, views=30000, bot="купленные лайки")
+        self.assertEqual(self.rows(), [])
+
+    def test_a_small_row_whose_videos_were_not_read_is_unknown_not_normal(self):
+        self.small("M", 4, 300, views=20000)  # a plain measure: no top views, so the «*» could not be seen
+        self.small("M", 1, 310, views=21000, top=200, bot="", videos=3)
+        self.assertEqual(self.rows(), [])
+
     def test_a_channel_caught_from_its_first_measure_was_never_normal_and_is_not_listed(self):
         for days in (5, 3, 1):
             self.snap("B", days, 1500, bot="купленные лайки")
@@ -4776,21 +4790,21 @@ class BotsSheetTest(unittest.TestCase):
         self.assertEqual(self.rows(), [[url(self.cid("D")), self.day(6), self.day(1), "купленные лайки", 1500, 1500]])
 
     def test_a_small_channel_is_listed_from_its_small_rows(self):
-        self.small("E", 4, 200)
-        self.small("E", 2, 230, views=5000)
+        self.small("E", 4, 200, videos=3, top=900, bot="")   # deep reads: only a measure whose videos were read can be normal
+        self.small("E", 2, 230, views=5000, videos=3, top=900, bot="")
         self.small("E", 0, 260, views=1000, videos=3, top=900, bot="")   # 3.8 views a subscriber: caught on the deep read
         self.assertEqual(self.rows(), [[url(self.cid("E")), self.day(2), self.day(0), "мало просмотров на подписчика", 230, 260]])
 
     def test_a_small_channel_needs_a_batch_of_30_not_50(self):
-        self.small("F", 3, 400, views=10000)
-        self.small("F", 1, 430, views=10100)         # 30 subscribers on 100 views
+        self.small("F", 3, 400, views=10000, videos=3, top=5000, bot="")
+        self.small("F", 1, 430, views=10100, videos=3, top=5000, bot="")  # 30 subscribers on 100 views
         self.snap("G", 3, 400, views=10000)
         self.snap("G", 1, 430, views=10100)          # the same on a snapshot: under 50
         self.assertEqual([r[0] for r in self.rows()], [url(self.cid("F"))])
         self.assertEqual(self.rows()[0][3], "подписчики пачкой")
 
     def test_a_channel_that_grew_from_small_to_big_is_one_history(self):
-        self.small("H", 4, 900, views=20000)
+        self.small("H", 4, 900, views=20000, videos=3, top=5000, bot="")
         self.snap("H", 1, 1100, views=800)           # a snapshot now, 0.7 views a subscriber
         self.assertEqual(self.rows(), [[url(self.cid("H")), self.day(4), self.day(1), "мало просмотров на подписчика", 900, 1100]])
 
