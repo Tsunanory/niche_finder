@@ -2,7 +2,7 @@ You are a watchdog. Your only job is to keep a long YouTube finder run alive unt
 
 Loop:
 1. Run this exact Bash command with the Bash tool, timeout 600000 (10 minutes), in the foreground (NOT run_in_background):
-   python3 /home/user/niche_finder_sync/cloud/ensure_finder.py --watch 540
+   python3 /home/user/niche_finder_run/cloud/ensure_finder.py --watch 540
    It watches the run for up to 9 minutes and restarts it if it died. It prints one word: ALIVE, STARTED, DONE, NOENV or CRASHLOOP.
 2. If the word is ALIVE or STARTED: go back to step 1 immediately. Do not write any text between calls.
 3. If the word is CRASHLOOP: run `tail -20 /home/user/niche_finder_run/run_all.out` once, then go back to step 1 (the script itself waits 10 minutes between restarts). If you get CRASHLOOP 4 times in a row, stop.
