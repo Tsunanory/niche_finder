@@ -371,6 +371,8 @@ REVISIT_DAYS = 14  # a channel's featured links, and its playlists, are read aga
 STOP_FILE = "stop"  # a file of this name in the program folder ends the crawl before its next channel (and is deleted)
 CRAWL_ERRORS_IN_A_ROW = 5  # the crawl, and the check of the channels the search found, skip a channel that fails with an error, and stop after this many in a row; 1 = stop at the first error, as before
 FROM_SEARCH = "поиск"  # the source of a channel the search phrases found (the other source is a channel's url)
+EXTRA_FILE = "extra_channels.txt"  # channels the owner hands over (see read_extra); a saved run renames it to *.done
+EXTRA_SOURCE = "список"  # the source of a listed channel whose line names none
 MAX_RUN_SHEETS = 90
 FINDS_SHOWN = 3  # phrases named in the column "Найден фразами" of a channel; 0 leaves the cell empty
 STALE_HOURS = 30  # no successful run for longer than this is an error
@@ -889,7 +891,8 @@ COLUMN_HELP = {
             "Как скрипт нашёл канал.",
             "«поиск»: канал нашла одна из фраз при последней проверке. Иначе это ссылка на другой канал, который показывает "
             "этот канал у себя (избранные каналы или плейлисты): так его нашёл обход. Если канал нашёл обход, "
-            "ссылка остаётся, пока поиск его не найдёт снова.",
+            "ссылка остаётся, пока поиск его не найдёт снова. Другой текст (например «курс: …»): канал дал владелец "
+            "списком в файле extra_channels.txt.",
             "Всегда заполнено (пустое считается как «поиск»).",
         ),
         "Дата добавления": (
@@ -2497,7 +2500,7 @@ def channel_lines(con, now):
     mine = [v for v in first.values() if day(28) <= v[0] <= day(14) and v[3] > v[0]]
     grown = (len(mine), sum(1 for v in mine if v[4] >= 1.3 * v[1]), sum(1 for v in mine if v[2])) if mine else None
     recent = [v for v in first.values() if v[0] >= day(28)]
-    walked = sum(1 for v in recent if v[5] != FROM_SEARCH)
+    walked = sum(1 for v in recent if v[5].startswith("https://"))  # the walk's source is a url; a listed channel's is its label
     crawl = (len(recent) - walked, walked, 100 * walked / len(recent)) if recent else None
     return grown, crawl
 
@@ -3081,6 +3084,28 @@ def playlist_channels(channel_id: str) -> list[str]:
                 ids[str(owner)] = None
     ids.pop(channel_id, None)
     return list(ids)
+
+
+def read_extra(folder: Path) -> dict[str, str]:
+    """{channel id: source} of EXTRA_FILE in `folder`, empty without it. A line is a channel (as channel_key reads it)
+    and, after a space, the source the Sheet shows for it (EXTRA_SOURCE when none); "#" lines and blanks are skipped.
+    A handle is looked up with channels.list (one unit); one that no channel has, or a failed lookup, is a warning."""
+    path = folder / EXTRA_FILE
+    if not path.exists():
+        return {}
+    extra = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        entry, _, source = line.strip().partition(" ")
+        key = None if entry.startswith("#") else channel_key(entry)
+        if key is not None and key.startswith("@"):
+            try:
+                key = str((api("channels", part="id", forHandle=key).get("items") or [{}])[0]["id"])
+            except (*NETWORK_ERRORS, *BAD_ITEM):
+                log.warning("Канал из %s не найден: %s", EXTRA_FILE, entry)
+                continue
+        if key is not None:
+            extra[key] = source.strip() or EXTRA_SOURCE
+    return extra
 
 
 def resolve_channels(entries) -> set[str]:
@@ -4098,10 +4123,11 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
             "SELECT channel_id, source FROM snapshots WHERE %s ORDER BY run_at" % RECHECK,
             {"cutoff": stamp(cutoff)})}
         watched = small_watch(con, cutoff, now)
-        log.info("Известных каналов на перепроверку: %d, это около %d единиц; малых каналов на перемер: %d",
-                 len(known), 3 * len(known), len(watched))
+        extra = read_extra(folder)
+        log.info("Известных каналов на перепроверку: %d, это около %d единиц; малых каналов на перемер: %d; из %s: %d",
+                 len(known), 3 * len(known), len(watched), EXTRA_FILE, len(extra))
         small_found = []
-        big, ta_channels = big_channels([cid for cid in dict.fromkeys([*found_channels, *known, *watched])
+        big, ta_channels = big_channels([cid for cid in dict.fromkeys([*found_channels, *known, *watched, *extra])
                                          if cid not in ta_seen and cid not in banned_ids], ta, white, small_found)
         ta_channels |= ta_seen
         snapshots, stopped = [], set()
@@ -4136,7 +4162,7 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
             top = result["top"]
             ranks[cid] = result["white"]
             if "views" in top and not any(term in top["title"].casefold() for term in terms):
-                source = FROM_SEARCH if cid in found_channels else known.get(cid, FROM_SEARCH)
+                source = FROM_SEARCH if cid in found_channels else known.get(cid) or extra.get(cid, FROM_SEARCH)
                 snapshots.append((stamp(now), cid, ch["url"], ch["subs"], stamp(ch["created"]), top["views"],
                                   top["title"], top["published_at"], source, white_title(white, result["white"]),
                                   result["videos"], result["oldest"], top.get("median"), ch.get("views"), top.get("likes"),
@@ -4205,6 +4231,11 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
                 (folder / PENDING_FILE).unlink(missing_ok=True)  # saved: nothing left to resume
             except OSError:  # Windows: a held file must not kill a saved run; the next run sees the run in the table and skips the file
                 pass
+        if extra:
+            try:
+                (folder / EXTRA_FILE).replace(folder / (EXTRA_FILE + ".done"))  # checked: the next runs recheck or watch them as any other
+            except OSError:
+                log.warning("Не удалось переименовать %s: следующий прогон проверит его каналы ещё раз", EXTRA_FILE)
 
         tagged = sum(bool(candidate_terms(v)) for v in qualified.values())
         tag_share = tagged / len(qualified) if qualified else 0.0
@@ -4233,6 +4264,9 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
         seeds = [(ch["channel_id"], ch["url"], ranks.get(ch["channel_id"], ch["white"]), ch["created"] > cutoff,
                   tuple(roots.get(ch["channel_id"], ())))
                  for ch in big if ch["channel_id"] not in ta_channels]
+        # the listed channels, small ones too, are walked before every other channel: rank -1 is above any white rank
+        seeds = [(cid, url, -1 if cid in extra else rank, young, roots) for cid, url, rank, young, roots in seeds] + [
+            (ch["channel_id"], ch["url"], -1, ch["created"] > cutoff, ()) for ch in small_found if ch["channel_id"] in extra]
         if CRAWL_DEPTH > 0 and seeds:
             write_table(folder, push=True, white_order=white_order, now=now, phrases=keywords, blocked=suggestion_blocked, banned=banned)
             seen = {v["channel_id"] for v in videos.values()} | set(known) | ta_channels | banned_ids

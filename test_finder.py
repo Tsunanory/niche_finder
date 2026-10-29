@@ -5519,6 +5519,44 @@ class SmallSheetTest(unittest.TestCase):
         self.assertEqual(self.links(), [url(self.cid("W"))])
 
 
+class ExtraRunTest(RunCase):
+    """run() checks the channels of EXTRA_FILE as if its phrases found them, walks from them before the rest, and puts
+    the file away once the run is saved."""
+
+    add, find, small = SmallRunTest.add, SmallRunTest.find, SmallRunTest.small
+
+    def setUp(self):
+        super().setUp()
+        self.fake = FakeAPI(search={("t", None): search_page([])})
+
+    def test_listed_channels_are_checked_walked_first_and_the_file_put_away(self):
+        big = "UC" + "big" * 7 + "1"  # an anomaly no phrase finds, listed by its id (a real id has this form)
+        self.fake.channels[big] = channel(big, 2000, "UU_big", title="big", views=30000)
+        self.fake.videos["v_big"] = video("v_big", big, "PT1H30M", views=700, published=ago(5))
+        self.fake.playlists[("UULF_big", None)] = page([ago(5)], ids=["v_big"])
+        self.add("tiny", subs=300)    # under 1000: a small channel to watch, listed by its handle
+        self.add("other", subs=2000)  # the phrase finds this one
+        self.find("other")
+        self.fake.handles = {"@tinyhandle": "C_tiny"}
+        (self.folder / finder.EXTRA_FILE).write_text(
+            big + " курс: Буддийский трот\n# a comment\n\nhttps://www.youtube.com/@TinyHandle\n@nobody\n", encoding="utf-8")
+        with mock.patch.object(finder, "CRAWL_DEPTH", 1):
+            self.run_finder(["t"], NOW)
+        self.assertEqual({r["channel_id"]: r["source"] for r in self.query("SELECT channel_id, source FROM snapshots")},
+                         {big: "курс: Буддийский трот", "C_other": finder.FROM_SEARCH})
+        self.assertEqual([r["channel_id"] for r in self.small()], ["C_tiny"])
+        self.assertEqual(self.fake.sections_requested(), [big, "C_tiny", "C_other"])  # the listed ones first, small too
+        self.assertFalse((self.folder / finder.EXTRA_FILE).exists())
+        self.assertTrue((self.folder / (finder.EXTRA_FILE + ".done")).exists())
+
+    def test_no_file_no_change(self):
+        self.add("other", subs=2000)
+        self.find("other")
+        self.run_finder(["t"], NOW)
+        self.assertEqual([r["channel_id"] for r in self.query("SELECT channel_id FROM snapshots")], ["C_other"])
+        self.assertEqual([ep for ep, p in self.fake.calls if "forHandle" in p], [])
+
+
 class BotRunTest(RunCase):
     """run() stores the bot rule that hit a channel in its snapshot, keeps the channel off the tabs, and logs a falling views counter."""
 
