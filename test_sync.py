@@ -1192,11 +1192,11 @@ class SyncOkTest(SyncCase):
         self.cycle(minutes=31)  # the heartbeat push again
         status = status_of(self.sheet.calls[-1])
         self.assertEqual(status["Прогон"], "не идёт")
-        self.assertEqual(status["Следующая отметка не позже"], "2026-10-14 17:01 +0700")  # 07:01 UTC + 3 h = 10:01 UTC = 17:01 local
+        self.assertEqual(status["Следующая отметка не позже"], "2026-10-14 18:01 +0700")  # 08:01 UTC + 3 h = 11:01 UTC = 18:01 local
 
     def test_the_status_times_say_their_offset_so_that_no_reader_has_to_know_the_zone_of_the_sync(self):
-        for n, (zone, offset, deadline) in enumerate((("UTC", "+0000", "10:01"), ("Europe/Moscow", "+0300", "13:01"),
-                                                      ("America/Los_Angeles", "-0700", "03:01"))):
+        for n, (zone, offset, deadline) in enumerate((("UTC", "+0000", "11:01"), ("Europe/Moscow", "+0300", "14:01"),
+                                                      ("America/Los_Angeles", "-0700", "04:01"))):
             with self.subTest(zone=zone):
                 self.zone(zone)
                 self.running = False
@@ -1243,7 +1243,7 @@ class SyncOkTest(SyncCase):
         self.assertEqual(len(self.status_calls()), written + 1)
         self.assertEqual(len(self.data_pushes()), len(DATA_TABS))  # a status call, no data push
         status = status_of(self.sheet.calls[-1])
-        self.assertEqual((status["Прогон"], status["Следующая отметка не позже"]), ("не идёт", "2026-10-14 17:01 +0700"))
+        self.assertEqual((status["Прогон"], status["Следующая отметка не позже"]), ("не идёт", "2026-10-14 18:01 +0700"))
         self.assertTrue(self.cycle(minutes=6))
         self.assertEqual(len(self.status_calls()), written + 1)  # still not running: nothing to say
         self.running = True
@@ -2364,10 +2364,10 @@ class NextExpectedTest(unittest.TestCase):
     def test_a_running_finder_promises_a_sign_in_45_minutes_else_the_next_daily_run_plus_3_hours(self):
         at = lambda *parts: datetime(*parts, tzinfo=timezone.utc)
         self.assertEqual(finder.next_expected(at(2026, 10, 14, 3, 0), True), at(2026, 10, 14, 3, 45))
-        self.assertEqual(finder.next_expected(at(2026, 10, 14, 3, 0), False), at(2026, 10, 14, 10, 1))
-        self.assertEqual(finder.next_expected(at(2026, 10, 14, 7, 1), False), at(2026, 10, 15, 10, 1))  # the run's own minute is past
-        self.assertEqual(finder.next_expected(at(2026, 10, 14, 8, 0), False), at(2026, 10, 15, 10, 1))
-        self.assertEqual(finder.next_expected(at(2026, 10, 14, 23, 59), False), at(2026, 10, 15, 10, 1))
+        self.assertEqual(finder.next_expected(at(2026, 10, 14, 3, 0), False), at(2026, 10, 14, 11, 1))
+        self.assertEqual(finder.next_expected(at(2026, 10, 14, 8, 1), False), at(2026, 10, 15, 11, 1))  # the run's own minute is past
+        self.assertEqual(finder.next_expected(at(2026, 10, 14, 9, 0), False), at(2026, 10, 15, 11, 1))
+        self.assertEqual(finder.next_expected(at(2026, 10, 14, 23, 59), False), at(2026, 10, 15, 11, 1))
 
     def test_the_time_comes_back_aware_in_the_local_zone(self):
         self.assertIsNotNone(finder.next_expected(NOW, False).tzinfo)
