@@ -193,10 +193,13 @@ their long videos, in four tabs by age and by how many long videos they have, an
   it saves them (a crash, a closed lid, a refusal in the next stage) leaves the file, and the next run uses those pages
   instead of buying the same windows again (PENDING_FILE = "" turns it off). A saved run deletes it. The pages count
   against the budget of the run that uses them only when they were bought on its quota day.
+- Search top-up: Google often refuses the day's searches before the 100th (87-92 of them). Hours later it may serve more, so a run
+  that was refused tries what is left of the budget once more before the crawl; those pages wait in the same file for the next run.
 - A complete run (no search or channel-check error) is done at most once per 20 hours unless a phrase is new (not an auto key); an
   incomplete one does not count, so the next run carries on. The crawl comes after the run is saved and does not change that.
 - The last lines of a run are its summary (with the channels per tab), the API calls it spent and the long-video
-  playlists it read, and, if there were any, the refusals again.
+  playlists it read, and, if there were any, the refusals again. The limit of the day's searches is no refusal: it is the usual
+  end of the search, and the very last line says so as a note.
 - Merge: `python3 finder.py --merge-db PATH` adds what another finder database holds to `finder.db` (insert only: a
   row the target already has is never changed, a row is never deleted; only the columns both tables have are copied).
   It refuses the target itself and a missing file. Never merge `analysis_inputs/finder_union-*.db`: its 2026-10-10
@@ -1894,10 +1897,14 @@ def units_gone(err: Exception) -> bool:
 def note_refusal(endpoint: str, err: urllib.error.HTTPError) -> None:
     """A 429 or a quota error is an ERROR line now, naming the limit and what to do, and a note that log_spend() repeats
     at the end of the run. Any other HTTP error is left to its caller. Not the day's units gone during the crawl: that
-    is where the crawl ends, and crawl() says so."""
+    is where the crawl ends, and crawl() says so. Not the limit of the day's searches either: that is the usual end of the
+    search, so it is a note."""
     if not is_refusal(err) or (IN_CRAWL and units_gone(err)):
         return
     reason = error_reason(err)  # remembered on the exception, so the callers can still ask
+    if endpoint == "search" and "searchlistperday" in reason.casefold():
+        log.info("Заметка: поиски на сутки кончились после %d запросов (%s): это обычный конец поиска", CALLS["search"], reason)
+        return
     note = "%s: HTTP %d, %s; до отказа запросов: поисковых %d, остальных %d; пауза %d с" % (
         endpoint, err.code, reason, CALLS["search"], sum(CALLS.values()) - CALLS["search"], PAUSE)
     REFUSALS.append(note)
@@ -1968,6 +1975,28 @@ def keep_search(folder: Path, found_by: dict, windows: dict, stage: dict) -> Non
             tmp.unlink(missing_ok=True)
         except OSError:  # Windows: a held .tmp must not kill the run; it is overwritten next time
             pass
+
+
+def top_up_search(folder: Path, visits: list[tuple], left: int) -> None:
+    """Try again the `left` searches of the budget that Google refused: hours after a refusal it may serve more (2026-10-09:
+    9 more, 3.8 hours after the refusal at 87), and a refused call costs nothing. `visits` are the phrases of the run's plan it
+    did not read. The run has saved its searches, so the pages wait in PENDING_FILE for the next run. One page a phrase; the
+    first failure ends the try."""
+    at = stamp(wall_now())  # later than the run_at of this run: the next run must not take the pages for saved ones
+    found_by, windows = {}, {}
+    stage = {"pages": Counter(), "head": {}, "exhausted": set(), "cut": set(), "at": {}}
+    for keyword, start, stop, probe in visits[:left]:
+        try:
+            ids, token, _ = search_page(keyword, start.astimezone(timezone.utc).strftime(API_TIME),
+                                        stop.astimezone(timezone.utc).strftime(API_TIME))
+        except NETWORK_ERRORS:
+            break
+        found_by[keyword], windows[keyword] = dict.fromkeys(ids), (start, stop, probe)
+        stage["pages"][keyword], stage["head"][keyword], stage["at"][keyword] = 1, len(ids), at
+        if not token:
+            stage["exhausted"].add(keyword)
+        keep_search(folder, found_by, windows, stage)
+    log.info("Поиск перед обходом: добрано страниц %d из %d, их разберёт следующий запуск", len(found_by), left)
 
 
 def load_search(folder: Path, searched: list[str]) -> dict[str, dict]:
@@ -4260,6 +4289,8 @@ def run(keywords: list[str], blacklist: list[str], folder: Path, now: datetime, 
             small = {}
         fill_shorts(con)  # before the crawl, which spends whatever units are left
         fill_bots(con, now)  # the same: a stored channel no run checks again gets its bot verdict once
+        if quota_hit and PENDING_FILE and before + search_requests < SEARCH_BUDGET:
+            top_up_search(folder, [visit for visit in plan if visit[0] not in found_by], SEARCH_BUDGET - before - search_requests)
         crawled, crawl_credit = 0, Counter()
         seeds = [(ch["channel_id"], ch["url"], ranks.get(ch["channel_id"], ch["white"]), ch["created"] > cutoff,
                   tuple(roots.get(ch["channel_id"], ())))
@@ -5156,6 +5187,8 @@ def main(argv=()) -> None:
                      "/".join(map(str, stats["tabs"])))
         log_scorecard()
         log_spend()  # after the summary: the owner reads the last lines, and the refusals are repeated here
+        if stats["quota_hit"] and not REFUSALS:  # the line the cloud's watchdog shows until the next run
+            log.info("Заметка: поисков %d из %d; Google дальше отказал, это норма", CALLS["search"], SEARCH_BUDGET)
         if stats["keywords"] == 0 and not stats["quota_hit"] and not stats["recent"] and not stats["idle"]:
             sys.exit(1)  # every phrase is blacklisted (run() logged it); a spent quota or a recent run is no failure
         if stats["stale"]:

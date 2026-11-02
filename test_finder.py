@@ -67,6 +67,9 @@ ALL_NAME, ALL_KEY = "Все каналы", "all"  # the tab of every channel fou
 NO_OP_STATS = {"keywords": 0, "skipped_keywords": 0, "videos": 0, "qualified": 0, "channels": 0, "anomalies": 0,
                "new": 0, "crawled": 0, "quota_hit": True, "stale": False, "table": False, "recent": False,
                "idle": False, "tabs": [0, 0, 0, 0], "banned": 0, "small": {}}
+SEARCH_DAY_OVER = "Заметка: поиски на сутки кончились после %d запросов (%s): это обычный конец поиска"
+SEARCH_LAST_NOTE = "Заметка: поисков %d из %d; Google дальше отказал, это норма"
+TOP_UP_INFO = "Поиск перед обходом: добрано страниц %d из %d, их разберёт следующий запуск"
 UNITS_GONE_END = "Единицы на сутки кончились (%s): запуск окончен, остальное сделает следующий"
 QUOTA_INFO = "Ничего делать не нужно: квота поиска на сегодня уже израсходована (%s), новых данных нет"
 RECENT_INFO = "Ничего делать не нужно: полный поиск уже был %.1f ч назад, следующий не раньше чем через %d ч после него"
@@ -497,14 +500,22 @@ class ApiTest(unittest.TestCase):
 
     def test_a_429_is_an_error_naming_its_limit_and_is_kept_for_the_end(self):
         finder.CALLS.update({"search": 4, "videos": 7, "channels": 2})
-        records, err = self.refused(http_error(429, "rateLimitExceeded", "defaultSearchListPerDayPerProject"))
-        note = ("search: HTTP 429, rateLimitExceeded defaultSearchListPerDayPerProject; до отказа запросов: "
+        records, err = self.refused(http_error(429, "rateLimitExceeded", "defaultPerDayPerProject"), endpoint="videos")
+        note = ("videos: HTTP 429, rateLimitExceeded defaultPerDayPerProject; до отказа запросов: "
                 "поисковых 4, остальных 9; пауза 0 с")
         self.assertEqual(records, [(logging.ERROR, "Отказ API: %s. Лимит в сутки: квота на сегодня израсходована, "
                                                    "продолжайте завтра" % note)])
         self.assertEqual(finder.REFUSALS, [note])
+        self.assertEqual(finder.error_reason(err), "rateLimitExceeded defaultPerDayPerProject")  # still asked
+        self.assertEqual(finder.CALLS["videos"], 7)  # a refused call is no spent quota
+
+    def test_the_end_of_the_days_searches_is_a_calm_note_and_no_refusal(self):  # owner, 2026-11-02: it scared him every day
+        finder.CALLS.update({"search": 92})
+        records, err = self.refused(http_error(429, "rateLimitExceeded", "defaultSearchListPerDayPerProject"), level="INFO")
+        self.assertEqual(records, [(logging.INFO, SEARCH_DAY_OVER % (92, "rateLimitExceeded defaultSearchListPerDayPerProject"))])
+        self.assertEqual(finder.REFUSALS, [])
         self.assertEqual(finder.error_reason(err), "rateLimitExceeded defaultSearchListPerDayPerProject")  # still asked
-        self.assertEqual(finder.CALLS["search"], 4)  # a refused call is no spent quota
+        self.assertEqual(finder.CALLS["search"], 92)
 
     def test_a_per_minute_limit_says_to_raise_the_pause(self):
         records, _ = self.refused(http_error(429, "rateLimitExceeded", "SearchQueriesPerMinutePerProject"))
@@ -2100,7 +2111,7 @@ class CursorRunMatrixTests(RunCase):
 
         first_stats = self.run_finder(["a", "b", "c"], NOW)
         first_calls = self.search_calls()
-        self.assertEqual([call["q"] for call in first_calls], ["a", "b", "c"])
+        self.assertEqual([call["q"] for call in first_calls], ["a", "b", "c", "c"])  # c once more before the crawl: a refusal costs nothing
         self.assertTrue(first_stats["quota_hit"])
         self.assertEqual(first_stats["keywords"], 2)
         first_rows = {row["keyword"]: row for row in self.query(
@@ -4089,7 +4100,7 @@ class CrawlTest(RunCase):
                                  "anomalies": 1, "new": 0, "crawled": 1, "quota_hit": True, "stale": True,
                                  "table": True, "recent": False, "idle": False, "tabs": [2, 2, 0, 0], "banned": 0,
                                  "small": {"watched": 0, "rising": 0, "deep": 0}})
-        self.assertEqual(self.searches(), ["t"])  # the one search that was refused
+        self.assertEqual(self.searches(), ["t", "t"])  # the one search that was refused, and once more before the crawl
         self.assertEqual(self.sources(later), {"C_seed": "поиск", "C_kid": url("C_seed")})
         self.assertEqual(self.fake.sections_requested(), ["C_seed", "C_kid"])  # the crawl starts from the known channel
         self.assertEqual(self.query("SELECT run_at, complete FROM runs ORDER BY run_at"),
@@ -6394,8 +6405,8 @@ class MainTest(unittest.TestCase):
               self.assertLogs("finder", level="INFO") as logs):
             finder.main()  # returns normally: exit code 0, so a scheduled re-run is harmless
         self.assertEqual([(r.levelno, r.getMessage()) for r in logs.records],
-                         [(logging.INFO, QUOTA_INFO % "rateLimitExceeded"),
-                          (logging.INFO, COUNTER_INFO % (0, 0))])  # no ERROR, no summary line
+                         [(logging.INFO, QUOTA_INFO % "rateLimitExceeded"), (logging.INFO, COUNTER_INFO % (0, 0)),
+                          (logging.INFO, SEARCH_LAST_NOTE % (0, 100))])  # no ERROR, no summary line
         self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), [".env", "keywords.txt", "last_ok.txt"])
 
     def test_a_recent_complete_run_is_skipped_with_exit_code_0(self):
@@ -6416,8 +6427,8 @@ class MainTest(unittest.TestCase):
         (self.tmp / "last_ok.txt").write_text(finder.stamp(old), encoding="utf-8")
         with mock.patch.object(finder, "api", side_effect=http_error(429, "rateLimitExceeded")):
             records = self.main_exits(level="INFO")
-        self.assertEqual(records, [(logging.INFO, QUOTA_INFO % "rateLimitExceeded"),
-                                   (logging.INFO, COUNTER_INFO % (0, 0)), (logging.ERROR, STALE_ERROR)])
+        self.assertEqual(records, [(logging.INFO, QUOTA_INFO % "rateLimitExceeded"), (logging.INFO, COUNTER_INFO % (0, 0)),
+                                   (logging.INFO, SEARCH_LAST_NOTE % (0, 100)), (logging.ERROR, STALE_ERROR)])
 
     def test_all_keywords_blacklisted_is_a_failure(self):
         (self.tmp / "blacklist.txt").write_text("# terms\nLOFI\n", encoding="utf-8")
@@ -6465,13 +6476,14 @@ class MainTest(unittest.TestCase):
         self.assertEqual([(r.levelno, r.getMessage()) for r in logs.records],
                          [(logging.INFO, "Откройте аномалии.xlsx: аномалий 1 (новых 0), обход добавил 3; "
                                          "каналов 1, видео 0, подошло 0, фраз 0; на вкладках 1/2/3/4: 1/1/0/0"),
-                          (logging.INFO, COUNTER_INFO % (0, 0))])
+                          (logging.INFO, COUNTER_INFO % (0, 0)), (logging.INFO, SEARCH_LAST_NOTE % (0, 100))])
 
     def test_the_calls_this_run_spent_are_logged_before_the_failure_exit_of_a_stale_run(self):
         finder.CALLS.update({"search": 2, "videos": 3, "channels": 1})
         with mock.patch.object(finder, "run", return_value=dict(NO_OP_STATS, stale=True)):
             records = self.main_exits(level="INFO")
-        self.assertEqual(records, [(logging.INFO, COUNTER_INFO % (2, 4)), (logging.ERROR, STALE_ERROR)])
+        self.assertEqual(records, [(logging.INFO, COUNTER_INFO % (2, 4)), (logging.INFO, SEARCH_LAST_NOTE % (2, 100)),
+                                   (logging.ERROR, STALE_ERROR)])
 
     def test_the_calls_this_run_spent_are_logged_before_the_failure_message_when_run_raises(self):
         finder.CALLS.update({"search": 2, "videos": 3, "channels": 1})
@@ -6512,6 +6524,21 @@ class MainTest(unittest.TestCase):
             self.assertEqual(self.main_exits(level="INFO"),
                              [(logging.INFO, COUNTER_INFO % (0, 0)), repeated,
                               (logging.ERROR, "Посмотрите причину ниже: запуск не удался (backendError)")])
+
+    def test_a_run_whose_searches_ended_on_the_day_limit_ends_on_the_calm_note(self):
+        finder.CALLS.update({"search": 92})
+        stats = dict(NO_OP_STATS, keywords=2, table=True)
+        with mock.patch.object(finder, "run", return_value=stats), self.assertLogs("finder", level="INFO") as logs:
+            finder.main()
+        self.assertEqual((logs.records[-1].levelno, logs.records[-1].getMessage()), (logging.INFO, SEARCH_LAST_NOTE % (92, 100)))
+
+    def test_a_loud_refusal_stays_the_very_last_line_with_no_calm_note(self):
+        finder.REFUSALS.append("search: HTTP 429, rateLimitExceeded; до отказа запросов: поисковых 5, остальных 0; пауза 3 с")
+        stats = dict(NO_OP_STATS, keywords=2, table=True)
+        with mock.patch.object(finder, "run", return_value=stats), self.assertLogs("finder", level="INFO") as logs:
+            finder.main()
+        self.assertEqual(logs.records[-1].levelno, logging.ERROR)
+        self.assertFalse(any(r.getMessage().startswith("Заметка") for r in logs.records))
 
     def test_the_long_playlists_of_the_run_are_counted_right_after_the_spend_line(self):
         finder.LONG_PLAYLISTS.update({"read": 248, "missing": 3})
@@ -9249,6 +9276,86 @@ class ResumeSearchTest(RunCase):
         self.assertEqual(self.searches(), ["a"])
         newest = self.query("SELECT * FROM funnel WHERE keyword = 'a' ORDER BY run_at DESC LIMIT 1")[0]
         self.assertGreaterEqual(newest["window_from"], first["window_to"])
+
+
+class TopUpSearchTest(RunCase):
+    """Google may serve more searches hours after its refusal (2026-10-09: 9 more, 3.8 hours after the refusal at 87), so the
+    run tries what is left of the budget before the crawl. The pages wait in PENDING_FILE for the next run."""
+
+    LATER = NOW + timedelta(hours=5)
+
+    def setUp(self):
+        super().setUp()
+        self.fake.search = {("a", None): search_page(["v_new"]), ("b", None): search_page(["v_young"]),
+                            ("c", None): search_page(["v_old"])}
+
+    def refuse(self, *attempts):
+        """The search calls numbered `attempts` (from 1) are refused, by the limit of the day's searches."""
+        inner, count = self.fake, []
+
+        def fake(endpoint, **params):
+            if endpoint == "search":
+                count.append(1)
+                if len(count) in attempts:
+                    inner.calls.append((endpoint, params))
+                    raise http_error(429, "rateLimitExceeded", "defaultSearchListPerDayPerProject")
+            return inner(endpoint, **params)
+
+        fake.calls = inner.calls
+        self.fake = fake
+
+    def run_later(self, keywords=("a", "b", "c")):
+        with mock.patch.object(finder, "wall_now", return_value=self.LATER), self.assertLogs("finder", level="INFO") as logs:
+            self.run_finder(list(keywords), NOW)
+        return [r.getMessage() for r in logs.records]
+
+    def kept(self):
+        return json.loads((self.folder / finder.PENDING_FILE).read_text(encoding="utf-8"))
+
+    def test_a_refused_search_is_tried_again_and_the_pages_wait_for_the_next_run(self):
+        self.refuse(2)
+        lines = self.run_later()
+        first, refused, *rest = self.searches()
+        self.assertEqual(list(self.funnel()), [first])  # this run saved what it read before the refusal
+        self.assertEqual(rest[0], refused)  # the refused phrase goes first
+        self.assertEqual(sorted(self.kept()), sorted(rest))
+        self.assertEqual({v["pages"] for v in self.kept().values()}, {1})
+        self.assertEqual({v["at"] for v in self.kept().values()}, {finder.stamp(self.LATER)})
+        self.assertIn(TOP_UP_INFO % (2, 99), lines)
+        self.fake.calls.clear()
+        self.run_finder(["a", "b", "c"], NOW + timedelta(days=1))
+        self.assertEqual([q for q in self.searches() if q in rest], [])  # not bought twice
+        self.assertLessEqual(set(rest), set(self.funnel()))  # read as if bought now
+        self.assertFalse((self.folder / finder.PENDING_FILE).exists())
+
+    def test_a_second_refusal_ends_the_try_at_once_and_leaves_no_file(self):
+        self.refuse(2, 3)
+        lines = self.run_later()
+        self.assertEqual(len(self.searches()), 3)
+        self.assertFalse((self.folder / finder.PENDING_FILE).exists())
+        self.assertIn(TOP_UP_INFO % (0, 99), lines)
+
+    def test_it_never_buys_more_than_the_budget_left(self):
+        self.refuse(2)
+        with mock.patch.object(finder, "SEARCH_BUDGET", 2):
+            lines = self.run_later()
+        self.assertEqual(len(self.kept()), 1)
+        self.assertIn(TOP_UP_INFO % (1, 1), lines)
+
+    def test_the_searches_of_an_earlier_run_of_the_quota_day_are_no_budget_left(self):
+        self.run_finder(["a"], NOW)
+        self.fake.calls.clear()
+        self.refuse(2)
+        with mock.patch.object(finder, "SEARCH_BUDGET", 2):
+            self.run_finder(["b", "c"], NOW + timedelta(hours=1))
+        self.assertEqual(len(self.searches()), 2)  # the one that passed and the refused one, no third
+        self.assertFalse((self.folder / finder.PENDING_FILE).exists())
+
+    def test_a_run_nobody_refused_buys_nothing_more(self):
+        lines = self.run_later()
+        self.assertEqual(len(self.searches()), 3)
+        self.assertFalse((self.folder / finder.PENDING_FILE).exists())
+        self.assertFalse(any(line.startswith("Поиск перед обходом") for line in lines))
 
 
 class ResumedPagesBudgetTest(RunCase):
