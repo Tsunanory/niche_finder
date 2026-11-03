@@ -332,3 +332,73 @@ class CrawlStopsTest(tf.RunCase):
         self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.SIG_IGN))  # as nohup ... & leaves it
         self.run_main()
         self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+
+
+class QuotaLineTest(unittest.TestCase):
+    """cloud/quota_line.py: the one line of what is left of the quota day that the cloud's watchdog adds to its reply."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("quota_line", Path(finder.__file__).with_name("cloud") / "quota_line.py")
+        cls.quota = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.quota)
+
+    NOON = datetime(2026, 11, 3, 12, 0, tzinfo=timezone.utc)  # 04:00 PST: the quota day began at 08:00 UTC, the next one is 20 h away
+
+    def test_what_is_left_of_each_bucket_and_the_hours_to_the_reset(self):
+        ledger = {"day": "2026-11-03", "search": 88, "units": 4210, "search_limit": 100, "unit_limit": 10000}
+        self.assertEqual(self.quota.line(ledger, self.NOON),
+                         "Квота (счёт облака), осталось: поисков 12 из 100, единиц 5790 из 10000; сброс через 20 ч")
+
+    def test_a_bucket_google_refused_is_empty_and_says_where_google_stopped(self):
+        ledger = {"day": "2026-11-03", "search": 92, "units": 4210, "search_limit": 100, "unit_limit": 10000, "search_over": 92}
+        self.assertIn("поисков 0 из 100 (Google отказал после 92), единиц 5790 из 10000", self.quota.line(ledger, self.NOON))
+        ledger.update(units_over=9987, units=9987)
+        self.assertIn("единиц 0 из 10000 (Google отказал после 9987)", self.quota.line(ledger, self.NOON))
+
+    def test_a_count_never_goes_below_zero(self):
+        ledger = {"day": "2026-11-03", "search": 104, "units": 10050, "search_limit": 100, "unit_limit": 10000}
+        self.assertIn("поисков 0 из 100, единиц 0 из 10000", self.quota.line(ledger, self.NOON))
+
+    def test_a_ledger_of_an_earlier_day_means_nothing_spent_today(self):
+        ledger = {"day": "2026-11-02", "search": 92, "units": 9987, "search_limit": 100, "unit_limit": 10000, "search_over": 92}
+        self.assertIn("поисков 100 из 100, единиц 10000 из 10000", self.quota.line(ledger, self.NOON))
+
+    def test_the_limits_come_from_the_ledger_and_default_to_the_daily_ones(self):
+        self.assertIn("поисков 95 из 100, единиц 9990 из 10000", self.quota.line({"day": "2026-11-03", "search": 5, "units": 10}, self.NOON))
+        self.assertIn("поисков 45 из 50, единиц 90 из 100", self.quota.line(
+            {"day": "2026-11-03", "search_limit": 50, "unit_limit": 100, "search": 5, "units": 10}, self.NOON))
+
+    def test_a_ledger_with_things_that_are_no_numbers_still_gives_a_line(self):
+        for ledger in ({"day": "2026-11-03", "search": None}, {"day": "2026-11-03", "search": "5"},
+                       {"day": "2026-11-03", "search_limit": "100"}, {"day": "2026-11-03", "search_over": "x"},
+                       {"day": "2026-11-03", "units": True}, {"day": ["x"]}):
+            with self.subTest(ledger=ledger):
+                self.assertTrue(self.quota.line(ledger, self.NOON).startswith("Квота (счёт облака), осталось: поисков "))
+
+    def test_no_ledger_is_said_plainly(self):
+        for ledger in (None, {}, [], "x"):
+            with self.subTest(ledger=ledger):
+                self.assertEqual(self.quota.line(ledger, self.NOON), "Квота: счёта облака ещё нет")
+
+    def test_the_reset_is_never_zero_hours_away(self):
+        ledger = {"day": "2026-11-03", "search": 1, "units": 1}
+        self.assertTrue(self.quota.line(ledger, datetime(2026, 11, 4, 7, 59, tzinfo=timezone.utc)).endswith("сброс через 1 ч"))
+        self.assertTrue(self.quota.line(ledger, datetime(2026, 11, 3, 8, 0, tzinfo=timezone.utc)).endswith("сброс через 24 ч"))
+
+    def test_the_day_is_the_one_finder_names_all_year_through(self):
+        pacific_day = lambda at: self.quota.pacific_day(at)
+        at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        while at.year == 2026:
+            self.assertEqual(pacific_day(at), finder.pacific_day(at), at)
+            at += timedelta(minutes=30)
+
+    def test_main_prints_the_line_of_the_file_and_never_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "quota_ledger.json"
+            with mock.patch.object(self.quota, "LEDGER", path):
+                self.assertEqual(self.quota.report(self.NOON), "Квота: счёта облака ещё нет")  # no file
+                path.write_text("{broken", encoding="utf-8")
+                self.assertEqual(self.quota.report(self.NOON), "Квота: счёта облака ещё нет")
+                path.write_text(json.dumps({"day": "2026-11-03", "search": 1, "units": 2}), encoding="utf-8")
+                self.assertIn("поисков 99 из 100, единиц 9998 из 10000", self.quota.report(self.NOON))

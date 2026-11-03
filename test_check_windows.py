@@ -10,6 +10,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 import finder
+finder.LEDGER_FILE = ""  # the quota day's count belongs to the real run: a test must not write it into the checkout (unittest does not load conftest.py)
 
 with TemporaryDirectory() as folder, patch.object(finder, "BASE", Path(folder)), \
         patch.object(finder, "read_lines", side_effect=AssertionError("unexpected file read")), \

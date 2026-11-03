@@ -195,6 +195,9 @@ their long videos, in four tabs by age and by how many long videos they have, an
   against the budget of the run that uses them only when they were bought on its quota day.
 - Search top-up: Google often refuses the day's searches before the 100th (87-92 of them). Hours later it may serve more, so a run
   that was refused tries what is left of the budget once more before the crawl; those pages wait in the same file for the next run.
+- Quota ledger: every whole API answer is counted in `quota_ledger.json` (LEDGER_FILE) by bucket, searches and units, for the
+  Pacific quota day, over every run and restart; a bucket Google refuses is marked. cloud/quota_line.py turns it into the line
+  of what is left that the cloud's watchdog adds to its reply. It is only the project's own count: other users of the key are not in it.
 - A complete run (no search or channel-check error) is done at most once per 20 hours unless a phrase is new (not an auto key); an
   incomplete one does not count, so the next run carries on. The crawl comes after the run is saved and does not change that.
 - The last lines of a run are its summary (with the channels per tab), the API calls it spent and the long-video
@@ -285,6 +288,7 @@ MAX_AGE_DAYS = 90
 MIN_DURATION = 1200  # 20 minutes; there is no upper limit
 MUSIC_CATEGORY = "10"
 SEARCH_BUDGET = 100        # search.list calls per run: the project's daily limit
+UNIT_BUDGET = 10000        # the other bucket of the quota day: units of every call that is no search
 INDEX_LAG_HOURS = 48       # a window ends this long before the run: YouTube indexes late (not measured; the safe side)
 FIRST_WINDOW_DAYS = 30     # the window of a phrase never searched: the probe
 PROBE_PAGES = 2            # the probe reads at most this many pages: a sample when the phrase is wider
@@ -425,6 +429,7 @@ TAGS_FILE = "tags_ta.txt"  # what each tag of the black list of TA stands for: i
 WHITE_TAGS_FILE = "tags_white.txt"  # the same for the white list of TA, whose tags are in priority order
 LISTS_CACHE = "lists_cache.json"  # the lists of the last good read of the tab, for when it cannot be read
 PENDING_FILE = "pending_search.json"  # the search pages of a run that has not saved them yet, for the next run to use; "" turns it off
+LEDGER_FILE = "quota_ledger.json"  # the quota day's whole answers by bucket, over every run and restart: what the cloud's report says is left; "" turns it off
 CALLS = Counter()  # API answers that came back whole, by endpoint; per process, so one scheduled run is one count
 RETRIED = Counter()  # calls made again after a failure that may pass, by endpoint; said at the end of the run
 LONG_PLAYLISTS = Counter()  # long-video playlists of this process: "read" (they exist) and "missing" (a 404)
@@ -1855,6 +1860,40 @@ def same_quota_day(at: str, now: datetime) -> bool:
     return quota_day_start(then) == quota_day_start(now) if PACIFIC_QUOTA_DAY else now - then < timedelta(hours=24)
 
 
+def pacific_day(now: datetime) -> str:
+    """The date in Pacific time: the name of the quota day `now` falls in."""
+    now = now.astimezone(timezone.utc)
+    return (now - timedelta(hours=pacific_offset(now))).strftime("%Y-%m-%d")
+
+
+def count_quota(endpoint: str = "", over: str = "") -> None:
+    """Add one whole answer to LEDGER_FILE, the count of the quota day over every run and restart (CALLS is per process);
+    over="search" or "units" marks that bucket as refused by Google, with the count it ended on. The count starts again at
+    midnight Pacific time. Only a report for cloud/quota_line.py: it never raises."""
+    if not LEDGER_FILE:
+        return
+    path, day = BASE / LEDGER_FILE, pacific_day(wall_now())
+    try:
+        ledger = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        ledger = None
+    if not isinstance(ledger, dict) or ledger.get("day") != day:
+        ledger = {"day": day, "search": 0, "units": 0}
+    ledger.update(search_limit=SEARCH_BUDGET, unit_limit=UNIT_BUDGET)
+    if endpoint:
+        bucket = "search" if endpoint == "search" else "units"
+        ledger[bucket] = (ledger[bucket] if isinstance(ledger.get(bucket), int) else 0) + 1
+        ledger.pop(bucket + "_over", None)  # an answer after a refusal: Google gave more
+    if over:
+        ledger[over + "_over"] = ledger[over] if isinstance(ledger.get(over), int) else 0
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(ledger), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+
+
 def api(endpoint: str, **params) -> dict:
     """One YouTube Data API call, after the pause. The single place every call goes through, so a 429 or a spent quota
     is made loud here, whoever asked. A call that fails for a reason that may pass is made again (RETRIES): a 5xx, a
@@ -1879,6 +1918,7 @@ def api(endpoint: str, **params) -> dict:
                 raise
         else:
             CALLS[endpoint] += 1  # only a whole answer counts: a refused or cut one spent no quota
+            count_quota(endpoint)
             return answer
         RETRIED[endpoint] += 1
 
@@ -1899,10 +1939,15 @@ def note_refusal(endpoint: str, err: urllib.error.HTTPError) -> None:
     at the end of the run. Any other HTTP error is left to its caller. Not the day's units gone during the crawl: that
     is where the crawl ends, and crawl() says so. Not the limit of the day's searches either: that is the usual end of the
     search, so it is a note."""
-    if not is_refusal(err) or (IN_CRAWL and units_gone(err)):
+    if not is_refusal(err):
         return
     reason = error_reason(err)  # remembered on the exception, so the callers can still ask
-    if endpoint == "search" and "searchlistperday" in reason.casefold():
+    day_over = endpoint == "search" and "searchlistperday" in reason.casefold()
+    if day_over or units_gone(err):
+        count_quota(over="search" if day_over else "units")
+    if IN_CRAWL and units_gone(err):
+        return
+    if day_over:
         log.info("Заметка: поиски на сутки кончились после %d запросов (%s): это обычный конец поиска", CALLS["search"], reason)
         return
     note = "%s: HTTP %d, %s; до отказа запросов: поисковых %d, остальных %d; пауза %d с" % (

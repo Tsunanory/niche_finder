@@ -23,6 +23,7 @@ from xml.etree import ElementTree as ET
 import finder
 
 finder.PAUSE = 0  # the 3-second pause before every API call is for the real API
+finder.LEDGER_FILE = ""  # the quota day's count belongs to the real run: a test must not write it into the checkout (unittest does not load conftest.py)
 
 REPO = Path(__file__).resolve().parent  # the shipped blacklist.txt and tags_ta.txt live here (read only)
 NOW = datetime(2026, 10, 7, 3, 0, tzinfo=timezone.utc)
@@ -1681,6 +1682,127 @@ class QuotaDayTest(unittest.TestCase):
         self.assertEqual(finder.searches_today(con, datetime(2026, 10, 10, 12, 0, tzinfo=timezone.utc)), 35)
         self.assertEqual(finder.searches_today(con, datetime(2026, 10, 10, 6, 0, tzinfo=timezone.utc)), 75)
         con.close()
+
+
+class QuotaLedgerTest(unittest.TestCase):
+    """The quota day's calls by bucket, counted in LEDGER_FILE over every run and restart: the cloud's report of what is left."""
+    DAY_OVER = "defaultSearchListPerDayPerProject"
+
+    def setUp(self):
+        for state in (finder.CALLS, finder.REFUSALS):
+            state.clear()
+            self.addCleanup(state.clear)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ledger = Path(tmp.name) / "quota_ledger.json"
+        for patcher in (mock.patch.object(finder, "BASE", Path(tmp.name)), mock.patch.object(finder, "LEDGER_FILE", "quota_ledger.json"),
+                        mock.patch.object(finder, "API_KEY", "k")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        clock = mock.patch.object(finder, "wall_now", return_value=datetime(2026, 11, 3, 12, 0, tzinfo=timezone.utc))
+        self.clock = clock.start()
+        self.addCleanup(clock.stop)
+
+    def call(self, endpoint):
+        with mock.patch.object(finder.urllib.request, "urlopen", return_value=io.BytesIO(b"{}")):
+            finder.api(endpoint, id="x")
+
+    def refuse(self, endpoint, error, logged=True):
+        with mock.patch.object(finder.urllib.request, "urlopen", mock.Mock(side_effect=error)), \
+                (self.assertLogs if logged else self.assertNoLogs)("finder", level="INFO"), \
+                self.assertRaises(urllib.error.HTTPError):
+            finder.api(endpoint, id="x")
+
+    def read(self):
+        return json.loads(self.ledger.read_text(encoding="utf-8"))
+
+    def test_every_whole_answer_is_counted_in_its_bucket_with_the_limits(self):
+        for endpoint in ("search", "videos", "channels", "videos"):
+            self.call(endpoint)
+        self.assertEqual(self.read(), {"day": "2026-11-03", "search": 1, "units": 3, "search_limit": 100, "unit_limit": 10000})
+
+    def test_the_count_goes_on_after_a_restart_and_starts_again_at_midnight_pacific_time(self):
+        self.call("videos")
+        finder.CALLS.clear()  # a new process: the file keeps the day's count
+        self.call("search")
+        self.assertEqual((self.read()["search"], self.read()["units"]), (1, 1))
+        self.clock.return_value = datetime(2026, 11, 4, 7, 59, tzinfo=timezone.utc)  # 23:59 PST: still the 3rd
+        self.call("videos")
+        self.assertEqual((self.read()["day"], self.read()["units"]), ("2026-11-03", 2))
+        self.clock.return_value = datetime(2026, 11, 4, 8, 0, tzinfo=timezone.utc)  # midnight PST
+        self.call("videos")
+        self.assertEqual(self.read(), {"day": "2026-11-04", "search": 0, "units": 1, "search_limit": 100, "unit_limit": 10000})
+
+    def test_the_day_is_the_pacific_date_in_summer_time_too(self):
+        for at, day in ((datetime(2026, 10, 10, 6, 59, tzinfo=timezone.utc), "2026-10-09"),  # 23:59 PDT on the 9th
+                        (datetime(2026, 10, 10, 7, 30, tzinfo=timezone.utc), "2026-10-10")):  # 00:30 PDT: with winter time it would still be the 9th
+            with self.subTest(at=at):
+                self.clock.return_value = at
+                self.call("videos")
+                self.assertEqual(self.read()["day"], day)
+
+    def test_a_refusal_counts_nothing_and_a_spent_bucket_is_marked_with_the_count_it_ended_on(self):
+        self.call("search")
+        self.call("search")
+        self.refuse("search", http_error(429, "rateLimitExceeded", self.DAY_OVER))
+        self.call("videos")
+        self.refuse("videos", http_error(403, "quotaExceeded", "defaultPerDayPerProject"))
+        self.assertEqual(self.read(), {"day": "2026-11-03", "search": 2, "units": 1, "search_limit": 100,
+                                       "unit_limit": 10000, "search_over": 2, "units_over": 1})
+
+    def test_an_answer_after_a_refusal_takes_the_mark_off_that_bucket(self):  # the search top-up: Google served more
+        self.call("search")
+        self.refuse("search", http_error(429, "rateLimitExceeded", self.DAY_OVER))
+        self.refuse("videos", http_error(403, "quotaExceeded", "defaultPerDayPerProject"))
+        self.call("search")
+        self.assertEqual((self.read()["search"], self.read().get("search_over"), self.read().get("units_over")), (2, None, 0))
+
+    def test_a_per_minute_refusal_or_another_error_marks_no_bucket(self):
+        self.call("search")
+        self.refuse("search", http_error(429, "rateLimitExceeded", "defaultSearchListPerMinutePerProject"))
+        self.refuse("videos", http_error(403, "forbidden"), logged=False)
+        self.assertNotIn("search_over", self.read())
+        self.assertNotIn("units_over", self.read())
+
+    def test_a_new_day_forgets_the_marks_of_the_old_one(self):
+        self.call("search")
+        self.refuse("search", http_error(429, "rateLimitExceeded", self.DAY_OVER))
+        self.clock.return_value = datetime(2026, 11, 4, 8, 0, tzinfo=timezone.utc)
+        self.call("search")
+        self.assertEqual(self.read(), {"day": "2026-11-04", "search": 1, "units": 0, "search_limit": 100, "unit_limit": 10000})
+
+    def test_a_broken_ledger_starts_again_and_a_failed_write_never_breaks_a_call(self):
+        for broken in ("not json", "[]", ""):
+            with self.subTest(broken=broken):
+                self.ledger.write_text(broken, encoding="utf-8")
+                self.call("videos")
+                self.assertEqual(self.read()["units"], 1)
+        with mock.patch.object(finder.os, "replace", side_effect=OSError("disk full")):
+            self.call("videos")  # the answer still comes back: the count is only a report
+
+    def test_with_no_file_name_nothing_is_read_or_written(self):
+        with mock.patch.object(finder, "LEDGER_FILE", ""), mock.patch.object(finder.Path, "write_text") as write, \
+                mock.patch.object(finder.Path, "read_text") as read:
+            self.call("videos")
+            self.refuse("search", http_error(429, "rateLimitExceeded", self.DAY_OVER))
+        write.assert_not_called()
+        read.assert_not_called()
+        self.assertFalse(self.ledger.exists())
+
+    def test_the_units_refusal_that_ends_the_crawl_marks_the_bucket_too(self):  # note_refusal returns early there, after the mark
+        self.call("videos")
+        with mock.patch.object(finder, "IN_CRAWL", True):
+            self.refuse("videos", http_error(403, "quotaExceeded", "defaultPerDayPerProject"), logged=False)
+        self.assertEqual((self.read()["units"], self.read()["units_over"]), (1, 1))
+
+    def test_a_count_that_is_no_number_starts_again_at_zero(self):
+        self.ledger.write_text(json.dumps({"day": "2026-11-03", "search": "5", "units": None, "search_over": "x"}), encoding="utf-8")
+        self.call("search")
+        self.call("videos")
+        self.assertEqual((self.read()["search"], self.read()["units"], self.read().get("search_over")), (1, 1, None))
+        self.ledger.write_text(json.dumps({"day": "2026-11-03", "search": "5", "units": None}), encoding="utf-8")
+        self.refuse("search", http_error(429, "rateLimitExceeded", self.DAY_OVER))
+        self.assertEqual(self.read()["search_over"], 0)
 
 
 class RunCase(unittest.TestCase):

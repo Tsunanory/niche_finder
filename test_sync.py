@@ -23,6 +23,7 @@ from pathlib import Path
 from unittest import mock
 
 import finder
+finder.LEDGER_FILE = ""  # the quota day's count belongs to the real run: a test must not write it into the checkout (unittest does not load conftest.py)
 
 REPO = Path(__file__).resolve().parent
 NOW = datetime(2026, 10, 14, 3, 0, tzinfo=timezone.utc)
