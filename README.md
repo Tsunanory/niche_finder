@@ -16,7 +16,7 @@
 git clone -b v2-table https://github.com/Tsunanory/niche_finder.git && cd niche_finder && cp .env.example .env
 ```
 
-Ветка `v2-table` обязательна: в `main` старая версия.
+Рабочая ветка `v2-table`: свежий код появляется сначала в ней, потом в `main`.
 
 ### 2. Уберите чужие данные
 
