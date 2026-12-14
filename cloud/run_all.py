@@ -1,12 +1,14 @@
 """Run the finder once with the crawl unbounded, so it spends the day's whole quota: 100 searches, then the
 10,000 non-search units on featured links, playlists and channel checks, until the API refuses or the queue empties."""
-import sys
-sys.path.insert(0, "/home/user/niche_finder_run")
 import re
+import sys
 from pathlib import Path
 
+RUN = Path(__file__).resolve().parents[2] / "niche_finder_run"
+sys.path.insert(0, str(RUN))
+
 DROPPED_TAGS = ("South Korea", "Japan")  # not a target audience at all: their blocks leave the white list
-white = Path("/home/user/niche_finder_run/tags_white.txt")
+white = RUN / "tags_white.txt"
 text = white.read_text(encoding="utf-8")
 for tag in DROPPED_TAGS:
     text = re.sub(r"(?ms)^\[%s\]\n.*?(?=^\[|\Z)" % re.escape(tag), "", text)

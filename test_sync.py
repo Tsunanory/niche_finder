@@ -2454,6 +2454,27 @@ class SyncCommandTest(unittest.TestCase):
         self.main("--sync-once", mock.Mock(return_value=True))
         self.assertEqual(finder.SHEET_ID, "DEFAULT")
 
+    def test_no_sheet_is_built_into_the_code_and_without_an_id_the_alarm_says_what_to_write(self):
+        source = (REPO / "finder.py").read_text(encoding="utf-8") + (REPO / "mac" / "numbers_mirror.py").read_text(encoding="utf-8")
+        self.assertNotRegex(source, r"SHEET_ID = \"[A-Za-z0-9-]{30,}")
+        with mock.patch.object(finder, "script_tabs", return_value=(None, "сбой")), mock.patch.object(finder, "export_tabs") as export, \
+                self.assertRaisesRegex(finder.SyncAlarm, "SHEETS_ID"):
+            finder.read_sheet("")
+        export.assert_not_called()
+
+    def test_the_clock_and_the_start_time_come_from_the_env_lines(self):
+        def back(old=os.environ.get("TZ")):
+            os.environ.pop("TZ", None) if old is None else os.environ.update(TZ=old)
+            time.tzset()
+        self.addCleanup(back)
+        with mock.patch.object(finder, "SYNC_NEXT_RUN_UTC", "08:01"):
+            finder.local_settings({"TZ": "Europe/Paris", "SYNC_NEXT_RUN_UTC": "21:30"})
+            self.assertEqual((os.environ["TZ"], finder.SYNC_NEXT_RUN_UTC), ("Europe/Paris", "21:30"))
+            with self.assertLogs("finder", level="WARNING"):
+                finder.local_settings({"SYNC_NEXT_RUN_UTC": "25:00"})
+            finder.local_settings({"TZ": "", "SYNC_NEXT_RUN_UTC": "", "SHEETS_ID": ""})
+            self.assertEqual((os.environ["TZ"], finder.SYNC_NEXT_RUN_UTC), ("Europe/Paris", "21:30"))
+
     def test_no_youtube_key_is_needed_but_the_sheet_address_and_token_are(self):
         (self.folder / ".env").write_text("SHEETS_WEBHOOK_URL=u\n", encoding="utf-8")
         cycle = mock.Mock(return_value=True)

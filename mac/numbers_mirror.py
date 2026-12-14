@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Optional
 from xml.etree import ElementTree as ET
 
-SHEET_ID = "1O1IVeyUJAqI-dtRTaJ9ODCZwHGhD6I4nyRiwYettgdg"
+SHEET_ID = "PASTE_THE_SPREADSHEET_ID"  # mac/install.sh puts SHEETS_ID of .env here, in the installed copy
 EXPORT_URL = "https://docs.google.com/spreadsheets/d/%s/export?format=xlsx" % SHEET_ID
 STATUS_TAB = "Синхронизация"
 STATUS_HEAD = ["Что", "Значение"]

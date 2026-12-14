@@ -1,6 +1,7 @@
 #!/bin/sh
 # Installs the Numbers mirror for the current user: copies the script to Application Support (a launchd job cannot
 # read ~/Desktop without a privacy grant), writes the plist with the real home path and (re)loads the job.
+# The Sheet is the one named by the line SHEETS_ID= in the .env of the project folder.
 # Safe to run again: it replaces the copy and reloads the job.
 set -eu
 
@@ -9,8 +10,13 @@ LABEL=com.niche-finder.numbers-mirror
 APP="$HOME/Library/Application Support/niche-numbers"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 
+ID=$(sed -n 's/^ *SHEETS_ID *= *//p' "$HERE/../.env" 2>/dev/null | tail -n 1 | tr -d " \"'\r")
+case "$ID" in
+  "" | *[!A-Za-z0-9_-]*) echo "Впишите в .env проекта строку SHEETS_ID=...: часть адреса таблицы между /d/ и /edit" >&2; exit 1 ;;
+esac
+
 mkdir -p "$APP" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
-cp "$HERE/numbers_mirror.py" "$APP/numbers_mirror.py"
+sed "s|PASTE_THE_SPREADSHEET_ID|$ID|" "$HERE/numbers_mirror.py" > "$APP/numbers_mirror.py"
 sed "s|__HOME__|$HOME|g" "$HERE/$LABEL.plist" > "$PLIST"
 plutil -lint "$PLIST"
 

@@ -209,8 +209,8 @@ their long videos, in four tabs by age and by how many long videos they have, an
   rows are synthetic, rebuilt from the old Sheet.
 - Sync: `python3 finder.py --sync` (forever) and `--sync-once` (one cycle; exit 0 = OK, 2 = alarm) mirror the database
   to the Google Sheet and check it, as a sidecar of the run: it never calls the YouTube API (no quota), never writes
-  the workbook nor changes a row of `finder.db` (at its start it only merges `history/*.db`, see HISTORY_DIR), and needs only SHEETS_WEBHOOK_URL and SHEETS_WEBHOOK_TOKEN in `.env` (and, to read another
-  Sheet than Sheet v2, a line SHEETS_ID=). Every SYNC_EVERY (120) seconds it copies the database (read only), builds the
+  the workbook nor changes a row of `finder.db` (at its start it only merges `history/*.db`, see HISTORY_DIR), and needs only SHEETS_WEBHOOK_URL and SHEETS_WEBHOOK_TOKEN in `.env` (and, for
+  the spare read of the Sheet when the script does not answer, SHEETS_ID=; see local_settings). Every SYNC_EVERY (120) seconds it copies the database (read only), builds the
   tabs from the copy, reads the Sheet back (one xlsx export; a tab by its name, else by its place, so a renamed tab is
   still read) and writes the tabs that changed since their last write, each in a call of its own (the others ride along
   as "keep"; SHEETS_TIMEOUT = 400 s covers the 6 minutes the script may run); then it checks that every channel of the
@@ -389,13 +389,13 @@ MERGE_TABLES = ("runs", "snapshots", "funnel", "video_views", "finds", "suggest_
                 "small", "small_videos", "small_finds", "small_out")  # what --merge-db copies
 MERGE_BUSY_SECONDS = 120  # --merge-db waits this long for the lock of a live finder that is writing
 HISTORY_DIR = Path(__file__).resolve().with_name("history")  # finder databases of machines that are gone; every sync start merges them (merge_history)
-# Sheet v2, shared "anyone with the link: viewer", so --sync reads it without a login; a line SHEETS_ID= in .env overrides it
-SHEET_ID = "1O1IVeyUJAqI-dtRTaJ9ODCZwHGhD6I4nyRiwYettgdg"
+# The four settings of one machine come from .env (local_settings), never from the code: SHEETS_ID, TZ, SYNC_NEXT_RUN_UTC, and the script's address with its token
+SHEET_ID = ""  # set from SHEETS_ID=: the Sheet, shared "anyone with the link: viewer"; only for the spare read (export_tabs) when the script does not answer
 SYNC_EVERY = 120  # seconds between two cycles of --sync
 SYNC_HEARTBEAT = 30 * 60  # seconds: --sync writes its status tab (and no data) once the last status is this old: it proves the sync is alive
 SYNC_REWRITES = 2  # a tab that is not whole in the Sheet after its write is written again at most this many cycles in a row (the script has a daily quota of run time)
-SYNC_NEXT_RUN_UTC = "08:01"  # when the cloud's daily run starts (after midnight Pacific in winter time too): the sync promises a sign of life 3 hours after it
-SYNC_TZ = "Asia/Ho_Chi_Minh"  # the owner's clock: the dates and times the sync writes; a TZ already set wins (cloud/ensure_sync.sh sets the same)
+SYNC_NEXT_RUN_UTC = "08:01"  # (.env: SYNC_NEXT_RUN_UTC=) when the cloud's daily run starts (after midnight Pacific in winter time too): the sync promises a sign of life 3 hours after it
+SYNC_TZ = "Asia/Ho_Chi_Minh"  # (.env: TZ=) the clock of the dates and times the sync writes; a TZ already set wins (cloud/ensure_sync.sh sets the same)
 SYNC_RUNNING_MINUTES = 45  # while a run is on, the sync promises its next sign of life within this
 SYNC_READ_TIMEOUT = 60  # seconds for one read of the Sheet (a full read through the script takes 5-10 s; on 2026-10-16 one answer hung for good)
 SYNC_READ_TRIES = 3  # reads of the Sheet through the script per check, SYNC_READ_PAUSE seconds apart: one lost answer is no fault
@@ -4700,6 +4700,8 @@ def read_sheet(sheet_id: str) -> tuple[dict[str, set[str]], dict[str, int]]:
     """
     found, filled = {}, {}
     tabs, why = script_tabs()
+    if tabs is None and not sheet_id:
+        raise SyncAlarm("таблица не читается: через скрипт: %s; для запасного чтения впишите SHEETS_ID=... в .env" % why)
     if tabs is None:
         try:
             tabs = export_tabs(sheet_id)
@@ -5090,7 +5092,7 @@ def sync_main(once: bool) -> None:
     """--sync-once (one cycle; exit 0 = OK, 2 = alarm) and --sync (a cycle every SYNC_EVERY seconds until SIGTERM).
     Needs SHEETS_WEBHOOK_URL and SHEETS_WEBHOOK_TOKEN in .env, not YT_API_KEY; logs to sync.log. One instance per data
     folder: a second one logs a line and exits 0."""
-    global SHEETS_URL, SHEETS_TOKEN, SHEET_ID, SYNC_CODE
+    global SHEETS_URL, SHEETS_TOKEN, SYNC_CODE
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         handlers=[logging.FileHandler(BASE / SYNC_LOG, encoding="utf-8"), logging.StreamHandler()])
     lock = sync_lock(BASE)
@@ -5101,7 +5103,7 @@ def sync_main(once: bool) -> None:
         env = read_env(BASE)
         SHEETS_URL = env.get("SHEETS_WEBHOOK_URL", SHEETS_URL)
         SHEETS_TOKEN = env.get("SHEETS_WEBHOOK_TOKEN", SHEETS_TOKEN)
-        SHEET_ID = env.get("SHEETS_ID") or SHEET_ID
+        local_settings(env)
         if not (SHEETS_URL and SHEETS_TOKEN):
             log.error("Впишите в %s строки SHEETS_WEBHOOK_URL=... и SHEETS_WEBHOOK_TOKEN=...: синхронизации нужна таблица",
                       BASE / ".env")
@@ -5184,8 +5186,23 @@ def read_env(folder: Path) -> dict[str, str]:
     return env
 
 
+def local_settings(env: dict[str, str]) -> None:
+    """The optional lines of .env that tie the program to one person's Sheet and clock: SHEETS_ID, SYNC_NEXT_RUN_UTC (HH:MM)
+    and TZ (an IANA name; not on Windows, whose C library misreads such names). A line left out or empty changes nothing."""
+    global SHEET_ID, SYNC_NEXT_RUN_UTC
+    SHEET_ID = env.get("SHEETS_ID") or SHEET_ID
+    start = env.get("SYNC_NEXT_RUN_UTC")
+    if start and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", start):
+        SYNC_NEXT_RUN_UTC = start
+    elif start:
+        log.warning("SYNC_NEXT_RUN_UTC=%s в .env не время вида 08:01: беру %s", start, SYNC_NEXT_RUN_UTC)
+    if env.get("TZ") and hasattr(time, "tzset"):
+        os.environ["TZ"] = env["TZ"]
+        time.tzset()
+
+
 def main(argv=()) -> None:
-    global API_KEY, SHEETS_URL, SHEETS_TOKEN, SHEET_ID
+    global API_KEY, SHEETS_URL, SHEETS_TOKEN
     parser = argparse.ArgumentParser(description="Поиск молодых музыкальных каналов-аномалий на YouTube. Без аргументов: один запуск.")
     what = parser.add_mutually_exclusive_group()
     what.add_argument("--merge-db", metavar="PATH", help="добавить в finder.db строки другой базы finder (только вставка)")
@@ -5207,7 +5224,7 @@ def main(argv=()) -> None:
         API_KEY = env.get("YT_API_KEY", API_KEY)
         SHEETS_URL = env.get("SHEETS_WEBHOOK_URL", SHEETS_URL)
         SHEETS_TOKEN = env.get("SHEETS_WEBHOOK_TOKEN", SHEETS_TOKEN)
-        SHEET_ID = env.get("SHEETS_ID") or SHEET_ID  # the run's push reads the Sheet first (push_allowed), as the sync does
+        local_settings(env)  # the run's push reads the Sheet first (push_allowed), as the sync does
         if not API_KEY:
             log.error("Впишите ключ в %s строкой YT_API_KEY=...: ключа нет", BASE / ".env")
             sys.exit(1)

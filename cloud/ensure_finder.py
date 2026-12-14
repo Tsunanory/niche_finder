@@ -16,9 +16,10 @@ import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-RUN = Path("/home/user/niche_finder_run")
+ROOT = Path(__file__).resolve().parents[2]  # the folder that holds the checkouts (/home/user on the cloud)
+RUN = ROOT / "niche_finder_run"
 RUNNER = Path(__file__).resolve().with_name("run_all.py")
-PROBE = Path("/home/user/cron_probe")
+PROBE = ROOT / "cron_probe"
 LOG = PROBE / "guardian.log"
 # a per-day refusal outside the search, or the crawl's normal end on the day's units (finder.py logs no ERROR for it)
 REFUSED = re.compile(r"Отказ API: (?!search:)\w+: HTTP \d+.*(Лимит в сутки|quota)|остановка: единицы за сутки кончились", re.I)

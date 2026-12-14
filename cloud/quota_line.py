@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-LEDGER = Path("/home/user/niche_finder_run/quota_ledger.json")
+LEDGER = Path(__file__).resolve().parents[2] / "niche_finder_run" / "quota_ledger.json"
 PACIFIC = ZoneInfo("America/Los_Angeles")  # Google refills the quota at midnight Pacific time
 NONE = "Квота: счёта облака ещё нет"
 

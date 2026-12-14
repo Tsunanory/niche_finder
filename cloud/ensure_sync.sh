@@ -4,9 +4,10 @@
 # It never touches the finder run: the sync reads a copy of the run's database and writes only the Google Sheet.
 # The sync runs from its own checkout of origin/v2-table against the run's data folder (FINDER_HOME), so the
 # run's code version does not matter. Called by the cloud routines (daily run and the two watchdogs).
-REPO=/home/user/niche_finder
-SYNC=/home/user/niche_finder_sync
-RUN=/home/user/niche_finder_run
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)  # the folder that holds the checkouts (/home/user on the cloud)
+REPO=$ROOT/niche_finder
+SYNC=$ROOT/niche_finder_sync
+RUN=$ROOT/niche_finder_run
 started=""
 since=""  # when this call started the sync: the line waits for a check after it, not the state of the stopped one
 
@@ -20,7 +21,7 @@ fi
 if ! pgrep -f "finder.py --sync" >/dev/null; then
   git -C "$SYNC" fetch -q origin v2-table 2>/dev/null && git -C "$SYNC" checkout -q --detach origin/v2-table 2>/dev/null
   since=$(date +%s)
-  (cd "$SYNC" && TZ=Asia/Ho_Chi_Minh FINDER_HOME="$RUN" FINDER_SYNC_UPDATE=1 nohup python3 finder.py --sync >/dev/null 2>&1 &)
+  (cd "$SYNC" && TZ="${TZ:-Asia/Ho_Chi_Minh}" FINDER_HOME="$RUN" FINDER_SYNC_UPDATE=1 nohup python3 finder.py --sync >/dev/null 2>&1 &)
   sleep 5
   pgrep -f "finder.py --sync" >/dev/null ||
     { echo "SYNC=ALARM синхронизация не запускается: последние строки $RUN/sync.log: $(tail -n 2 "$RUN/sync.log" 2>/dev/null | tr '\n' ' ' | cut -c1-200)"; exit 2; }

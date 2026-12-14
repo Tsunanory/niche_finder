@@ -5,7 +5,7 @@ minutes; the Sheet holds the FULL table from 2026-10-08 to today; a channel foun
 the finder run itself never stops because of sync; a Numbers file on the Mac Desktop mirrors the Sheet.
 
 Facts the work rests on:
-- Sheet v2 id `1O1IVeyUJAqI-dtRTaJ9ODCZwHGhD6I4nyRiwYettgdg`, shared "anyone with the link: viewer", so it is readable
+- Sheet v2 id `<SHEETS_ID>`, shared "anyone with the link: viewer", so it is readable
   without login: `https://docs.google.com/spreadsheets/d/<id>/gviz/tq?tqx=out:csv&sheet=<tab name>` (one tab as CSV)
   and `.../export?format=xlsx` (whole file).
 - It is written ONLY through the Apps Script web app, deployment v7 = `sheets_webhook.gs` of this branch (its header
